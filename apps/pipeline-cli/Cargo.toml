@@ -1,0 +1,11 @@
+[package]
+name = "pipeline-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+clap.workspace = true
+pipeline-runner = { path = "../pipeline-runner" }
+platform-core = { path = "../../crates/platform-core" }
+[lints]
+workspace = true

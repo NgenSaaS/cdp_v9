@@ -1,0 +1,15 @@
+[package]
+name = "executor-extensions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+executor-api = { path = "../../crates/executor-api" }
+planner = { path = "../../crates/planner" }
+platform-core = { path = "../../crates/platform-core" }
+[features]
+datafusion = []
+polars = []
+streaming = []
+[lints]
+workspace = true

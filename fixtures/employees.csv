@@ -1,0 +1,3 @@
+employee_id,first_name,last_name,status
+1,Ada,Lovelace,ACTIVE
+2,Grace,Hopper,INACTIVE

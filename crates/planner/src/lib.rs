@@ -1,0 +1,622 @@
+//! Capability-aware physical planner; it never changes canonical semantics.
+use connector_api::{ConnectorDescriptor, capability, required_capability, validate_descriptor};
+use pipeline_model::Profile;
+use platform_core::Diagnostic;
+use serde::{Deserialize, Serialize};
+use transformation_ir::CanonicalIr;
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExecutorKind {
+    NativeRust,
+    DataFusion,
+    Polars,
+    Streaming,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhysicalPlan {
+    pub executor: ExecutorKind,
+    pub stages: Vec<String>,
+    pub pushed_down: bool,
+    pub explain: Vec<String>,
+    pub checkpoint_boundaries: Vec<String>,
+    pub partitions: u32,
+    pub resource_estimate: ResourceEstimate,
+}
+
+impl PhysicalPlan {
+    /// Checks invariants shared by persisted plans and executor hand-offs.
+    pub fn validate(&self) -> Result<(), Diagnostic> {
+        if self.partitions == 0 {
+            return Err(Diagnostic::invalid(
+                "physical_plan.partitions",
+                "must be greater than zero",
+            ));
+        }
+        if self.stages != ["read", "transform", "write"] {
+            return Err(Diagnostic::invalid(
+                "physical_plan.stages",
+                "must preserve the read, transform, write stage order",
+            ));
+        }
+        if self.resource_estimate.statistics_complete
+            && (self.resource_estimate.input_rows.is_none()
+                || self.resource_estimate.input_bytes.is_none())
+        {
+            return Err(Diagnostic::invalid(
+                "physical_plan.resource_estimate",
+                "complete statistics require input rows and bytes",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Input statistics supplied by a connector or catalog.  `None` means that the
+/// planner must make no claim about the corresponding value.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStatistics {
+    pub estimated_rows: Option<u64>,
+    pub estimated_bytes: Option<u64>,
+    /// Expected retained rows after filters, in basis points (`0..=10_000`).
+    pub selectivity_basis_points: Option<u16>,
+    pub available_partitions: Option<u32>,
+}
+
+impl PlanStatistics {
+    pub fn validate(&self) -> Result<(), Diagnostic> {
+        if self
+            .selectivity_basis_points
+            .is_some_and(|value| value > 10_000)
+        {
+            return Err(Diagnostic::invalid(
+                "statistics.selectivity_basis_points",
+                "selectivity must be between 0 and 10000 basis points",
+            ));
+        }
+        if self.available_partitions == Some(0) {
+            return Err(Diagnostic::invalid(
+                "statistics.available_partitions",
+                "available partitions must be greater than zero",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Conservative resource estimate. Unknown source statistics are retained as
+/// unknown rather than invented, so a policy cannot be accidentally bypassed
+/// by a fabricated low estimate.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceEstimate {
+    pub input_rows: Option<u64>,
+    pub output_rows: Option<u64>,
+    pub input_bytes: Option<u64>,
+    pub output_bytes: Option<u64>,
+    pub network_bytes: Option<u64>,
+    pub peak_memory_bytes: Option<u64>,
+    pub startup_cost_units: u32,
+    pub statistics_complete: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceLimits {
+    pub max_input_rows: Option<u64>,
+    pub max_input_bytes: Option<u64>,
+    pub max_peak_memory_bytes: Option<u64>,
+    pub require_complete_statistics: bool,
+}
+
+impl ResourceLimits {
+    fn enforce(&self, estimate: &ResourceEstimate) -> Result<(), Diagnostic> {
+        if self.require_complete_statistics && !estimate.statistics_complete {
+            return Err(Diagnostic::capability(
+                "resource policy requires complete row and byte statistics",
+            ));
+        }
+        for (actual, limit, label) in [
+            (estimate.input_rows, self.max_input_rows, "input rows"),
+            (estimate.input_bytes, self.max_input_bytes, "input bytes"),
+            (
+                estimate.peak_memory_bytes,
+                self.max_peak_memory_bytes,
+                "peak memory bytes",
+            ),
+        ] {
+            if let (Some(actual), Some(limit)) = (actual, limit)
+                && actual > limit
+            {
+                return Err(Diagnostic::capability(format!(
+                    "estimated {label} ({actual}) exceeds policy limit ({limit})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanPolicy {
+    pub allowed_executors: Vec<ExecutorKind>,
+    pub max_partitions: u32,
+    pub require_checkpoint_for_incremental: bool,
+    pub resource_limits: ResourceLimits,
+}
+impl Default for PlanPolicy {
+    fn default() -> Self {
+        Self {
+            allowed_executors: vec![ExecutorKind::NativeRust],
+            max_partitions: 1,
+            require_checkpoint_for_incremental: true,
+            resource_limits: ResourceLimits::default(),
+        }
+    }
+}
+
+/// Complete boundary input for a planning request. This keeps validation and
+/// policy evaluation together for callers that do not need the legacy helpers.
+#[derive(Clone, Debug)]
+pub struct PlanRequest<'a> {
+    pub ir: &'a CanonicalIr,
+    pub source: &'a ConnectorDescriptor,
+    pub sink: &'a ConnectorDescriptor,
+    pub profile: Profile,
+    pub override_executor: Option<ExecutorKind>,
+    pub statistics: PlanStatistics,
+    pub policy: PlanPolicy,
+}
+
+impl PlanRequest<'_> {
+    pub fn validate(&self) -> Result<(), Diagnostic> {
+        self.ir
+            .validate()
+            .map_err(|message| Diagnostic::invalid("ir", message))?;
+        validate_descriptor(self.source)?;
+        validate_descriptor(self.sink)?;
+        required_capability(self.source, "read")?;
+        required_capability(self.sink, "write")?;
+        self.statistics.validate()
+    }
+}
+
+fn estimate_resources(statistics: &PlanStatistics, partitions: u32) -> ResourceEstimate {
+    let selectivity = u64::from(statistics.selectivity_basis_points.unwrap_or(10_000));
+    let output_rows = statistics
+        .estimated_rows
+        .map(|rows| rows.saturating_mul(selectivity) / 10_000);
+    let output_bytes = statistics
+        .estimated_bytes
+        .map(|bytes| bytes.saturating_mul(selectivity) / 10_000);
+    let peak_memory_bytes = statistics.estimated_bytes.map(|bytes| {
+        // Native stages process one partition at a time; retain a 20% buffer
+        // for decoded values and operator state.
+        bytes
+            .saturating_add(bytes / 5)
+            .saturating_add(u64::from(partitions).saturating_mul(4096))
+    });
+    ResourceEstimate {
+        input_rows: statistics.estimated_rows,
+        output_rows,
+        input_bytes: statistics.estimated_bytes,
+        output_bytes,
+        network_bytes: output_bytes,
+        peak_memory_bytes,
+        startup_cost_units: 10_u32.saturating_add(partitions),
+        statistics_complete: statistics.estimated_rows.is_some()
+            && statistics.estimated_bytes.is_some(),
+    }
+}
+pub fn plan(
+    ir: &CanonicalIr,
+    source: &ConnectorDescriptor,
+    sink: &ConnectorDescriptor,
+    profile: Profile,
+    override_executor: Option<ExecutorKind>,
+) -> Result<PhysicalPlan, Diagnostic> {
+    ir.validate().map_err(|m| Diagnostic::invalid("ir", m))?;
+    required_capability(sink, "write")?;
+    let executor = override_executor.unwrap_or(match profile {
+        Profile::Analytical => ExecutorKind::DataFusion,
+        Profile::Realtime => ExecutorKind::Streaming,
+        _ => ExecutorKind::NativeRust,
+    });
+    if matches!(executor, ExecutorKind::DataFusion | ExecutorKind::Polars)
+        && !matches!(profile, Profile::Analytical | Profile::AiMl)
+    {
+        return Err(Diagnostic::capability(
+            "analytical executor requires analytical or ai_ml profile",
+        ));
+    }
+    let pushed_down = capability(source, "predicate_pushdown")
+        .is_some_and(|item| item.supported && item.limitations.is_empty());
+    let partitions = capability(source, "partitioned_read")
+        .filter(|item| item.supported)
+        .map_or(1, |item| {
+            item.parameters
+                .iter()
+                .find_map(|parameter| parameter.strip_prefix("max_partitions="))
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(1)
+        });
+    Ok(PhysicalPlan {
+        executor,
+        stages: vec!["read".into(), "transform".into(), "write".into()],
+        pushed_down,
+        explain: vec![
+            format!("selected executor from profile: {profile:?}"),
+            format!("predicate pushdown: {pushed_down}"),
+        ],
+        checkpoint_boundaries: if capability(source, "incremental_read")
+            .is_some_and(|item| item.supported)
+        {
+            vec!["after_sink_commit".into()]
+        } else {
+            vec![]
+        },
+        partitions,
+        resource_estimate: estimate_resources(&PlanStatistics::default(), partitions),
+    })
+}
+
+pub fn plan_with_statistics(
+    ir: &CanonicalIr,
+    source: &ConnectorDescriptor,
+    sink: &ConnectorDescriptor,
+    profile: Profile,
+    override_executor: Option<ExecutorKind>,
+    statistics: &PlanStatistics,
+    policy: &PlanPolicy,
+) -> Result<PhysicalPlan, Diagnostic> {
+    statistics.validate()?;
+    let mut physical = plan_with_policy(ir, source, sink, profile, override_executor, policy)?;
+    if let Some(available) = statistics.available_partitions {
+        physical.partitions = physical.partitions.min(available).max(1);
+    }
+    physical.resource_estimate = estimate_resources(statistics, physical.partitions);
+    policy
+        .resource_limits
+        .enforce(&physical.resource_estimate)?;
+    physical.explain.push(format!(
+        "resource estimate: rows={:?}, bytes={:?}, output_bytes={:?}, peak_memory_bytes={:?}, complete={}",
+        physical.resource_estimate.input_rows,
+        physical.resource_estimate.input_bytes,
+        physical.resource_estimate.output_bytes,
+        physical.resource_estimate.peak_memory_bytes,
+        physical.resource_estimate.statistics_complete,
+    ));
+    physical.validate()?;
+    Ok(physical)
+}
+
+/// Validates all planning inputs, constructs a physical plan, evaluates policy
+/// and resources, and emits a deterministic explain trail.
+pub fn plan_pipeline(request: &PlanRequest<'_>) -> Result<PhysicalPlan, Diagnostic> {
+    request.validate()?;
+    let mut physical = plan_with_statistics(
+        request.ir,
+        request.source,
+        request.sink,
+        request.profile.clone(),
+        request.override_executor.clone(),
+        &request.statistics,
+        &request.policy,
+    )?;
+    physical.explain.push(format!(
+        "validated connectors: source={}, sink={}",
+        request.source.identity, request.sink.identity
+    ));
+    physical.validate()?;
+    Ok(physical)
+}
+
+pub fn plan_with_policy(
+    ir: &CanonicalIr,
+    source: &ConnectorDescriptor,
+    sink: &ConnectorDescriptor,
+    profile: Profile,
+    override_executor: Option<ExecutorKind>,
+    policy: &PlanPolicy,
+) -> Result<PhysicalPlan, Diagnostic> {
+    let mut physical = plan(ir, source, sink, profile, override_executor)?;
+    if !policy.allowed_executors.contains(&physical.executor) {
+        return Err(Diagnostic::capability(
+            "selected executor is prohibited by plan policy",
+        ));
+    }
+    if physical.partitions > policy.max_partitions {
+        return Err(Diagnostic::capability(
+            "planned partitions exceed policy limit",
+        ));
+    }
+    if policy.require_checkpoint_for_incremental
+        && capability(source, "incremental_read").is_some_and(|item| item.supported)
+        && physical.checkpoint_boundaries.is_empty()
+    {
+        return Err(Diagnostic::capability(
+            "incremental source requires a checkpoint boundary",
+        ));
+    }
+    physical.explain.push(format!(
+        "policy: executor={:?}, max_partitions={}, require_checkpoint_for_incremental={}",
+        physical.executor, policy.max_partitions, policy.require_checkpoint_for_incremental
+    ));
+    Ok(physical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use connector_api::Capability;
+    use platform_core::Identifier;
+    use transformation_ir::{CanonicalIr, IrNode, Operator};
+    fn descriptor(name: &str, caps: Vec<Capability>) -> ConnectorDescriptor {
+        ConnectorDescriptor {
+            identity: name.into(),
+            version: "1".into(),
+            capabilities: caps,
+        }
+    }
+    fn cap(name: &str) -> Capability {
+        Capability {
+            name: name.into(),
+            supported: true,
+            parameters: vec![],
+            limitations: vec![],
+            evidence: vec!["test".into()],
+        }
+    }
+    #[test]
+    fn rejected_override_cannot_bypass_profile() {
+        let ir = CanonicalIr {
+            version: "v1".into(),
+            nodes: vec![IrNode {
+                node_id: Identifier::parse("scan").unwrap(),
+                operator: Operator::Scan,
+                inputs: vec![],
+                output_schema: vec![],
+                properties: serde_json::Value::Null,
+                provenance: vec![],
+            }],
+        };
+        assert!(
+            plan(
+                &ir,
+                &descriptor("csv", vec![]),
+                &descriptor("pg", vec![cap("write")]),
+                Profile::Lean,
+                Some(ExecutorKind::DataFusion)
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn policy_limits_partitioning_and_records_explain_evidence() {
+        let ir = CanonicalIr {
+            version: "v1".into(),
+            nodes: vec![IrNode {
+                node_id: Identifier::parse("scan").unwrap(),
+                operator: Operator::Scan,
+                inputs: vec![],
+                output_schema: vec![],
+                properties: serde_json::Value::Null,
+                provenance: vec!["source".into()],
+            }],
+        };
+        let partitioned = Capability {
+            name: "partitioned_read".into(),
+            supported: true,
+            parameters: vec!["max_partitions=4".into()],
+            limitations: vec![],
+            evidence: vec!["test".into()],
+        };
+        let policy = PlanPolicy::default();
+        assert!(
+            plan_with_policy(
+                &ir,
+                &descriptor("csv", vec![partitioned]),
+                &descriptor("pg", vec![cap("write")]),
+                Profile::Lean,
+                None,
+                &policy
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn statistics_produce_deterministic_conservative_estimate() {
+        let ir = CanonicalIr {
+            version: "v1".into(),
+            nodes: vec![IrNode {
+                node_id: Identifier::parse("scan").unwrap(),
+                operator: Operator::Scan,
+                inputs: vec![],
+                output_schema: vec![],
+                properties: serde_json::Value::Null,
+                provenance: vec!["source".into()],
+            }],
+        };
+        let statistics = PlanStatistics {
+            estimated_rows: Some(1_000),
+            estimated_bytes: Some(10_000),
+            selectivity_basis_points: Some(2_500),
+            available_partitions: Some(1),
+        };
+        let plan = plan_with_statistics(
+            &ir,
+            &descriptor("csv", vec![]),
+            &descriptor("pg", vec![cap("write")]),
+            Profile::Lean,
+            None,
+            &statistics,
+            &PlanPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(plan.resource_estimate.output_rows, Some(250));
+        assert_eq!(plan.resource_estimate.output_bytes, Some(2_500));
+        assert_eq!(plan.resource_estimate.peak_memory_bytes, Some(16_096));
+        assert!(plan.resource_estimate.statistics_complete);
+        assert!(plan.explain.last().unwrap().contains("resource estimate"));
+    }
+    #[test]
+    fn resource_policy_rejects_estimate_over_limit_and_unknown_stats_when_required() {
+        let ir = CanonicalIr {
+            version: "v1".into(),
+            nodes: vec![IrNode {
+                node_id: Identifier::parse("scan").unwrap(),
+                operator: Operator::Scan,
+                inputs: vec![],
+                output_schema: vec![],
+                properties: serde_json::Value::Null,
+                provenance: vec!["source".into()],
+            }],
+        };
+        let source = descriptor("csv", vec![]);
+        let sink = descriptor("pg", vec![cap("write")]);
+        let capped = PlanPolicy {
+            resource_limits: ResourceLimits {
+                max_input_bytes: Some(99),
+                ..ResourceLimits::default()
+            },
+            ..PlanPolicy::default()
+        };
+        assert!(
+            plan_with_statistics(
+                &ir,
+                &source,
+                &sink,
+                Profile::Lean,
+                None,
+                &PlanStatistics {
+                    estimated_bytes: Some(100),
+                    ..PlanStatistics::default()
+                },
+                &capped,
+            )
+            .is_err()
+        );
+        let strict = PlanPolicy {
+            resource_limits: ResourceLimits {
+                require_complete_statistics: true,
+                ..ResourceLimits::default()
+            },
+            ..PlanPolicy::default()
+        };
+        assert!(
+            plan_with_statistics(
+                &ir,
+                &source,
+                &sink,
+                Profile::Lean,
+                None,
+                &PlanStatistics::default(),
+                &strict,
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn invalid_statistics_are_rejected_before_planning() {
+        assert!(
+            PlanStatistics {
+                selectivity_basis_points: Some(10_001),
+                ..PlanStatistics::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    #[test]
+    fn plan_is_deterministic_and_round_trips_as_a_public_artifact() {
+        let ir = CanonicalIr {
+            version: "v1".into(),
+            nodes: vec![IrNode {
+                node_id: Identifier::parse("scan").unwrap(),
+                operator: Operator::Scan,
+                inputs: vec![],
+                output_schema: vec![],
+                properties: serde_json::Value::Null,
+                provenance: vec!["source".into()],
+            }],
+        };
+        let source = descriptor("csv", vec![]);
+        let sink = descriptor("pg", vec![cap("write")]);
+        let statistics = PlanStatistics {
+            estimated_rows: Some(3),
+            estimated_bytes: Some(30),
+            ..PlanStatistics::default()
+        };
+        let first = plan_with_statistics(
+            &ir,
+            &source,
+            &sink,
+            Profile::Lean,
+            None,
+            &statistics,
+            &PlanPolicy::default(),
+        )
+        .unwrap();
+        let second = plan_with_statistics(
+            &ir,
+            &source,
+            &sink,
+            Profile::Lean,
+            None,
+            &statistics,
+            &PlanPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(first, second);
+        let artifact = serde_json::to_string(&first).unwrap();
+        let decoded: PhysicalPlan = serde_json::from_str(&artifact).unwrap();
+        assert_eq!(decoded, first);
+        assert!(decoded.validate().is_ok());
+    }
+    #[test]
+    fn physical_plan_invariants_reject_invalid_executor_handoff() {
+        let invalid = PhysicalPlan {
+            executor: ExecutorKind::NativeRust,
+            stages: vec!["write".into(), "read".into()],
+            pushed_down: false,
+            explain: vec![],
+            checkpoint_boundaries: vec![],
+            partitions: 0,
+            resource_estimate: ResourceEstimate::default(),
+        };
+        assert!(invalid.validate().is_err());
+    }
+    #[test]
+    fn pipeline_request_validates_boundaries_and_emits_connector_evidence() {
+        let ir = CanonicalIr {
+            version: "v1".into(),
+            nodes: vec![IrNode {
+                node_id: Identifier::parse("scan").unwrap(),
+                operator: Operator::Scan,
+                inputs: vec![],
+                output_schema: vec![],
+                properties: serde_json::Value::Null,
+                provenance: vec!["source".into()],
+            }],
+        };
+        let source = descriptor("csv", vec![cap("read")]);
+        let sink = descriptor("pg", vec![cap("write")]);
+        let request = PlanRequest {
+            ir: &ir,
+            source: &source,
+            sink: &sink,
+            profile: Profile::Lean,
+            override_executor: None,
+            statistics: PlanStatistics::default(),
+            policy: PlanPolicy::default(),
+        };
+        let physical = plan_pipeline(&request).unwrap();
+        assert!(
+            physical
+                .explain
+                .iter()
+                .any(|item| item.contains("source=csv, sink=pg"))
+        );
+        let bad_source = descriptor("bad", vec![]);
+        let missing_read = PlanRequest {
+            source: &bad_source,
+            ..request
+        };
+        assert!(plan_pipeline(&missing_read).is_err());
+    }
+}

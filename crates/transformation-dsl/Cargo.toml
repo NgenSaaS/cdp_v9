@@ -1,0 +1,11 @@
+[package]
+name = "transformation-dsl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+transformation-ast = { path = "../transformation-ast" }
+platform-core = { path = "../platform-core" }
+serde_json.workspace = true
+[lints]
+workspace = true

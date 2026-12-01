@@ -1,0 +1,17 @@
+[package]
+name = "pipeline-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+pipeline-model = { path = "../../crates/pipeline-model" }
+validation = { path = "../../crates/validation" }
+platform-core = { path = "../../crates/platform-core" }
+transformation-ir = { path = "../../crates/transformation-ir" }
+executor-rust = { path = "../../crates/executor-rust" }
+csv = "1.3"
+postgres = "0.19"
+serde_json.workspace = true
+serde_yaml.workspace = true
+[lints]
+workspace = true

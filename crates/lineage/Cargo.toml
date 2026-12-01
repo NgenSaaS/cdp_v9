@@ -1,0 +1,13 @@
+[package]
+name = "lineage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+transformation-ir = { path = "../transformation-ir" }
+serde.workspace = true
+[dev-dependencies]
+platform-core = { path = "../platform-core" }
+serde_json.workspace = true
+[lints]
+workspace = true

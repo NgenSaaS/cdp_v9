@@ -1,0 +1,5 @@
+.git
+target
+artifacts
+**/*.log
+**/.DS_Store

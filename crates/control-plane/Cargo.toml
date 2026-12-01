@@ -1,0 +1,12 @@
+[package]
+name = "control-plane"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+metadata = { path = "../metadata" }
+pipeline-model = { path = "../pipeline-model" }
+platform-core = { path = "../platform-core" }
+serde.workspace = true
+[lints]
+workspace = true

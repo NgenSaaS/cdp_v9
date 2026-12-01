@@ -1,0 +1,334 @@
+{
+  "package": "Configurable Rust Data Platform TRUE FULL v9",
+  "file_count": 82,
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 917
+    },
+    {
+      "path": "06_Configuration/Capability_Model_TRUE_FULL.md",
+      "bytes": 296
+    },
+    {
+      "path": "06_Configuration/Canonical_IR_TRUE_FULL.md",
+      "bytes": 415
+    },
+    {
+      "path": "06_Configuration/Connector_Contract_TRUE_FULL.md",
+      "bytes": 395
+    },
+    {
+      "path": "06_Configuration/Planner_Contract_TRUE_FULL.md",
+      "bytes": 376
+    },
+    {
+      "path": "06_Configuration/Pipeline_Model_TRUE_FULL.md",
+      "bytes": 1151
+    },
+    {
+      "path": "06_Configuration/Transformation_DSL_TRUE_FULL.md",
+      "bytes": 541
+    },
+    {
+      "path": "06_Configuration/Expression_AST_TRUE_FULL.md",
+      "bytes": 325
+    },
+    {
+      "path": "12_Master_Development/Repository_Blueprint_TRUE_FULL.md",
+      "bytes": 1138
+    },
+    {
+      "path": "12_Master_Development/Master_Development_Prompt_TRUE_FULL.md",
+      "bytes": 1885
+    },
+    {
+      "path": "01_Business/Business_Problem_Statement_TRUE_FULL.pdf",
+      "bytes": 11574
+    },
+    {
+      "path": "01_Business/Business_Problem_Statement_TRUE_FULL.docx",
+      "bytes": 41413
+    },
+    {
+      "path": "00_SOURCE_REFERENCE/Vision_Objectives_and_Business_Capabilities_SOURCE.pdf",
+      "bytes": 5788
+    },
+    {
+      "path": "10_Governance/Security_TRUE_FULL.pdf",
+      "bytes": 1961
+    },
+    {
+      "path": "10_Governance/Metadata_TRUE_FULL.pdf",
+      "bytes": 1954
+    },
+    {
+      "path": "10_Governance/Observability_TRUE_FULL.docx",
+      "bytes": 37061
+    },
+    {
+      "path": "10_Governance/Schema_Evolution_TRUE_FULL.docx",
+      "bytes": 36987
+    },
+    {
+      "path": "10_Governance/Observability_TRUE_FULL.pdf",
+      "bytes": 2012
+    },
+    {
+      "path": "10_Governance/Metadata_TRUE_FULL.docx",
+      "bytes": 37021
+    },
+    {
+      "path": "10_Governance/Lineage_TRUE_FULL.pdf",
+      "bytes": 1973
+    },
+    {
+      "path": "10_Governance/Schema_Evolution_TRUE_FULL.pdf",
+      "bytes": 1913
+    },
+    {
+      "path": "10_Governance/Security_TRUE_FULL.docx",
+      "bytes": 37015
+    },
+    {
+      "path": "10_Governance/Lineage_TRUE_FULL.docx",
+      "bytes": 37027
+    },
+    {
+      "path": "04_Engineering/Development_Plan_TRUE_FULL.docx",
+      "bytes": 38460
+    },
+    {
+      "path": "04_Engineering/Development_Plan_TRUE_FULL.pdf",
+      "bytes": 5897
+    },
+    {
+      "path": "02_Requirements/SRS_TRUE_FULL.pdf",
+      "bytes": 31023
+    },
+    {
+      "path": "02_Requirements/SRS_TRUE_FULL.docx",
+      "bytes": 41232
+    },
+    {
+      "path": "05_ADR/ADR-0002-Canonical-IR.md",
+      "bytes": 329
+    },
+    {
+      "path": "05_ADR/ADR-0007-Explicit-State.md",
+      "bytes": 320
+    },
+    {
+      "path": "05_ADR/ADR-0003-Capability-Planner.md",
+      "bytes": 341
+    },
+    {
+      "path": "05_ADR/ADR-0008-Vendor-Neutrality.md",
+      "bytes": 326
+    },
+    {
+      "path": "05_ADR/ADR-0005-Native-Rust-First.md",
+      "bytes": 316
+    },
+    {
+      "path": "05_ADR/ADR-0001-Narrow-Core.md",
+      "bytes": 330
+    },
+    {
+      "path": "05_ADR/ADR-0004-Profiles.md",
+      "bytes": 307
+    },
+    {
+      "path": "05_ADR/ADR-0006-Optional-Analytical-Engines.md",
+      "bytes": 321
+    },
+    {
+      "path": "09_Data_Engineering/CDC_TRUE_FULL.docx",
+      "bytes": 36987
+    },
+    {
+      "path": "09_Data_Engineering/Lakehouse_TRUE_FULL.pdf",
+      "bytes": 1917
+    },
+    {
+      "path": "09_Data_Engineering/CDC_TRUE_FULL.pdf",
+      "bytes": 1911
+    },
+    {
+      "path": "09_Data_Engineering/Streaming_TRUE_FULL.pdf",
+      "bytes": 2052
+    },
+    {
+      "path": "09_Data_Engineering/Data_Quality_TRUE_FULL.docx",
+      "bytes": 36995
+    },
+    {
+      "path": "09_Data_Engineering/Incremental_TRUE_FULL.pdf",
+      "bytes": 1951
+    },
+    {
+      "path": "09_Data_Engineering/Data_Quality_TRUE_FULL.pdf",
+      "bytes": 1919
+    },
+    {
+      "path": "09_Data_Engineering/Streaming_TRUE_FULL.docx",
+      "bytes": 37007
+    },
+    {
+      "path": "09_Data_Engineering/Incremental_TRUE_FULL.docx",
+      "bytes": 37018
+    },
+    {
+      "path": "09_Data_Engineering/Batch_TRUE_FULL.docx",
+      "bytes": 37013
+    },
+    {
+      "path": "09_Data_Engineering/Lakehouse_TRUE_FULL.docx",
+      "bytes": 36995
+    },
+    {
+      "path": "09_Data_Engineering/Batch_TRUE_FULL.pdf",
+      "bytes": 1936
+    },
+    {
+      "path": "13_Presentations/Development_Roadmap_TRUE_FULL.pptx",
+      "bytes": 37475
+    },
+    {
+      "path": "13_Presentations/Technical_Architecture_TRUE_FULL.pptx",
+      "bytes": 234203
+    },
+    {
+      "path": "13_Presentations/Executive_Architecture_TRUE_FULL.pptx",
+      "bytes": 277327
+    },
+    {
+      "path": "07_Connectors/Connector_Strategy_TRUE_FULL.pdf",
+      "bytes": 3588
+    },
+    {
+      "path": "07_Connectors/Connector_Strategy_TRUE_FULL.docx",
+      "bytes": 37894
+    },
+    {
+      "path": "11_Examples/Streaming.md",
+      "bytes": 112
+    },
+    {
+      "path": "11_Examples/Incremental.md",
+      "bytes": 132
+    },
+    {
+      "path": "11_Examples/MySQL_to_PostgreSQL.md",
+      "bytes": 99
+    },
+    {
+      "path": "11_Examples/AI_ML.md",
+      "bytes": 100
+    },
+    {
+      "path": "11_Examples/CDC.md",
+      "bytes": 99
+    },
+    {
+      "path": "11_Examples/Lakehouse.md",
+      "bytes": 119
+    },
+    {
+      "path": "11_Examples/Join_Aggregate.md",
+      "bytes": 139
+    },
+    {
+      "path": "11_Examples/CSV_to_PostgreSQL.md",
+      "bytes": 426
+    },
+    {
+      "path": "11_Examples/HANA_to_PostgreSQL.md",
+      "bytes": 118
+    },
+    {
+      "path": "03_Architecture/Transformation_Architecture_TRUE_FULL.docx",
+      "bytes": 37460
+    },
+    {
+      "path": "03_Architecture/Execution_Architecture_TRUE_FULL.docx",
+      "bytes": 37213
+    },
+    {
+      "path": "03_Architecture/Architecture_Design_TRUE_FULL.pdf",
+      "bytes": 7273
+    },
+    {
+      "path": "03_Architecture/Planner_Architecture_TRUE_FULL.docx",
+      "bytes": 37270
+    },
+    {
+      "path": "03_Architecture/Connector_Architecture_TRUE_FULL.pdf",
+      "bytes": 2544
+    },
+    {
+      "path": "03_Architecture/Architecture_Design_TRUE_FULL.docx",
+      "bytes": 39671
+    },
+    {
+      "path": "03_Architecture/Deployment_Profiles_TRUE_FULL.pdf",
+      "bytes": 2239
+    },
+    {
+      "path": "03_Architecture/Execution_Architecture_TRUE_FULL.pdf",
+      "bytes": 2251
+    },
+    {
+      "path": "03_Architecture/Transformation_Architecture_TRUE_FULL.pdf",
+      "bytes": 2579
+    },
+    {
+      "path": "03_Architecture/Planner_Architecture_TRUE_FULL.pdf",
+      "bytes": 2349
+    },
+    {
+      "path": "03_Architecture/Deployment_Profiles_TRUE_FULL.docx",
+      "bytes": 37210
+    },
+    {
+      "path": "03_Architecture/Connector_Architecture_TRUE_FULL.docx",
+      "bytes": 37412
+    },
+    {
+      "path": "03_Architecture/images/01_platform_architecture.png",
+      "bytes": 80844
+    },
+    {
+      "path": "03_Architecture/images/02_pipeline_lifecycle.png",
+      "bytes": 61671
+    },
+    {
+      "path": "03_Architecture/images/03_capability_planner.png",
+      "bytes": 66424
+    },
+    {
+      "path": "03_Architecture/images/05_governance.png",
+      "bytes": 61385
+    },
+    {
+      "path": "03_Architecture/images/04_workload_profiles.png",
+      "bytes": 55413
+    },
+    {
+      "path": "14_Reference_Implementation/configurable-rust-data-platform-reference/README.md",
+      "bytes": 145
+    },
+    {
+      "path": "14_Reference_Implementation/configurable-rust-data-platform-reference/Cargo.toml",
+      "bytes": 177
+    },
+    {
+      "path": "14_Reference_Implementation/configurable-rust-data-platform-reference/pipeline.yaml",
+      "bytes": 35
+    },
+    {
+      "path": "14_Reference_Implementation/configurable-rust-data-platform-reference/src/main.rs",
+      "bytes": 311
+    }
+  ]
+}
