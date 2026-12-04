@@ -1143,6 +1143,7 @@ dependencies = [
  "platform-core",
  "serde",
  "serde_json",
+ "sha2",
  "transformation",
 ]
 

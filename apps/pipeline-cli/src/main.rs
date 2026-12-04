@@ -12,8 +12,12 @@ enum Command {
     Validate {
         file: std::path::PathBuf,
     },
+    /// Shows the physical plan, the executor choice and the policy evidence.
     Explain {
         file: std::path::PathBuf,
+        /// Print JSON (pipeline, plan hash, IR and plan) instead of text.
+        #[arg(long)]
+        json: bool,
     },
     #[command(name = "dry-run")]
     DryRun {
@@ -79,7 +83,11 @@ fn main() {
             }
             Err(diagnostics) => print_diagnostics(diagnostics),
         },
-        Command::Explain { file } => match pipeline_cli::explain_yaml(&read_input(&file)) {
+        Command::Explain { file, json } => match if json {
+            pipeline_cli::explain_yaml(&read_input(&file))
+        } else {
+            pipeline_cli::explain_text_yaml(&read_input(&file))
+        } {
             Ok(explain) => println!("{explain}"),
             Err(diagnostics) => print_diagnostics(diagnostics),
         },

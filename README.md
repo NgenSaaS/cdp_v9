@@ -14,6 +14,10 @@ This package expands those principles into substantive multi-section documents, 
 cargo test --workspace
 cargo run -p pipeline-cli -- validate configs/lean-csv-to-postgres.yaml
 
+# The plan, the executor choice (with rejected executors) and the policy checks
+cargo run -p pipeline-cli -- explain configs/lean-csv-to-postgres.yaml          # text
+cargo run -p pipeline-cli -- explain --json configs/lean-csv-to-postgres.yaml   # JSON with the plan hash
+
 # End to end against the Compose PostgreSQL
 docker compose up -d --wait postgres
 export CDP_SECRET_LEAN_PG_URL=postgres://platform:platform@localhost:55432/platform_test
@@ -24,6 +28,8 @@ cargo run -p pipeline-cli -- migrate old-pipeline.yaml > pipeline.yaml
 ```
 
 Pipelines use the `platform/v2` contract (ADR-0010): `profile` (capability set), `lifecycle` (`one_time`, `scheduled`, `continuous`) and optional `execution` (`batch`, `incremental`, `streaming`, `hybrid`), or a `solution` template that fills them in. Credentials are never written inline: `secret://<name>` reads `CDP_SECRET_<NAME>` from the environment, and `secret://<provider>/<key>` names a provider explicitly. See `docs/TARGET_ARCHITECTURE.md` and `docs/IMPLEMENTATION_PLAN.md`.
+
+Transformations can filter, derive and project with SQL-like expressions; see `docs/reference/expressions.md`.
 
 ### File sources
 

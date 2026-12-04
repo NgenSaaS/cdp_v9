@@ -80,6 +80,7 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
         source: &source,
         sink: &sink,
         profile: pipeline.spec.profile,
+        execution: planner::effective_execution(pipeline.spec.lifecycle, pipeline.spec.execution),
         override_executor: None,
         statistics: planner::PlanStatistics::default(),
         policy: planner::PlanPolicy::default(),
@@ -88,15 +89,19 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
     Ok(Planned { pipeline, ir, plan })
 }
 
-/// Compiles and plans without contacting source or sink connectors.
-/// Prints the canonical IR and the physical plan as JSON.
+pub mod explain;
+
+/// Compiles and plans without contacting source or sink connectors, and
+/// returns the explain document as JSON: pipeline, plan hash, IR and plan.
 pub fn explain_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
     let planned = plan_yaml(input)?;
-    serde_json::to_string_pretty(&serde_json::json!({
-        "ir": planned.ir,
-        "plan": planned.plan,
-    }))
-    .map_err(|error| vec![Diagnostic::invalid("explain", error.to_string())])
+    serde_json::to_string_pretty(&explain::explain_json(&planned))
+        .map_err(|error| vec![Diagnostic::invalid("explain", error.to_string())])
+}
+
+/// Like [`explain_yaml`], as readable text.
+pub fn explain_text_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
+    plan_yaml(input).map(|planned| explain::explain_text(&planned))
 }
 
 /// Reads and transforms input according to the plan, without a sink effect.
@@ -585,5 +590,35 @@ mod tests {
             "{}",
             errors[0].message
         );
+    }
+
+    #[test]
+    fn explain_shows_selection_policy_and_a_stable_hash() {
+        let path = scratch_csv("explain-text", "name,amount\nAda,1\n");
+        let yaml = lean_yaml(&path, "[{ type: filter, expression: \"amount > 0\" }]");
+        let text = explain_text_yaml(&yaml).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&explain_yaml(&yaml).unwrap()).unwrap();
+        let again: serde_json::Value = serde_json::from_str(&explain_yaml(&yaml).unwrap()).unwrap();
+        for needle in [
+            "Executor: NativeRust",
+            "rejected DataFusion",
+            "where amount > 0",
+            "pass            allowed_executors",
+            "postgresql table people",
+        ] {
+            assert!(text.contains(needle), "{needle}\n{text}");
+        }
+        assert!(
+            !text.contains("postgres://"),
+            "connection settings never appear"
+        );
+        assert_eq!(json["plan_hash"], again["plan_hash"]);
+        assert_eq!(json["plan"]["selection"]["candidates"][0]["accepted"], true);
+        assert_eq!(json["pipeline"]["execution"], "batch");
+
+        let join = lean_yaml(&path, "[{ type: join, with: other }]");
+        std::fs::remove_file(path).unwrap();
+        // Lean validation rejects joins first; the planner would say PLAT-PLAN-004.
+        assert!(plan_yaml(&join).is_err());
     }
 }
