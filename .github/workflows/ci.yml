@@ -17,8 +17,14 @@ jobs:
   verify:
     name: fmt, clippy, test
     runs-on: ubuntu-latest
+    env:
+      # Full debug info for every test binary filled the runner's disk once
+      # DataFusion joined the workspace (ld died with a Bus error).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
