@@ -14,10 +14,10 @@
 //!   `floor`; mixing with a float converts to float.
 //! * A date or timestamp plus or minus an integer moves it by whole days.
 //! * Zoned timestamps are instants; `hour`, `date_trunc`, `format_date` and
-//!   friends work in the timestamp's own zone.
+//!   friends work in the timestamp's own zone (bundled IANA database, via
+//!   the maintained `jiff` crate).
 use chrono::{
-    DateTime, Datelike, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, TimeZone,
-    Timelike, Utc,
+    DateTime, Datelike, Duration, FixedOffset, Months, NaiveDate, NaiveDateTime, Timelike, Utc,
 };
 use data_batch::arrow::array::{
     Array, ArrayRef, AsArray, BooleanBuilder, Date32Builder, Decimal128Builder, Float64Builder,
@@ -66,20 +66,44 @@ fn type_error(message: String) -> Diagnostic {
         .with_remediation("fix the expression, or cast the column to the type you mean")
 }
 
-/// A zone for local-time calculations.
-#[derive(Clone, Copy)]
-enum Zone {
-    Named(chrono_tz::Tz),
-    Fixed(FixedOffset),
-}
-
-fn zone(name: &str) -> Result<Zone, Diagnostic> {
-    if let Ok(tz) = name.parse::<chrono_tz::Tz>() {
-        return Ok(Zone::Named(tz));
+/// A time zone by IANA name (bundled tz database) or fixed offset such as `+05:30`.
+fn zone(name: &str) -> Result<jiff::tz::TimeZone, Diagnostic> {
+    if let Ok(tz) = jiff::tz::TimeZone::get(name) {
+        return Ok(tz);
     }
     name.parse::<FixedOffset>()
-        .map(Zone::Fixed)
-        .map_err(|_| fail(format!("unknown time zone '{name}'")))
+        .ok()
+        .and_then(|offset| jiff::tz::Offset::from_seconds(offset.local_minus_utc()).ok())
+        .map(jiff::tz::TimeZone::fixed)
+        .ok_or_else(|| fail(format!("unknown time zone '{name}'")))
+}
+
+fn to_civil(naive: NaiveDateTime) -> Result<jiff::civil::DateTime, Diagnostic> {
+    let small = |v: u32| i8::try_from(v).map_err(|_| fail("date out of range"));
+    jiff::civil::DateTime::new(
+        i16::try_from(naive.year()).map_err(|_| fail("date out of range"))?,
+        small(naive.month())?,
+        small(naive.day())?,
+        small(naive.hour())?,
+        small(naive.minute())?,
+        small(naive.second())?,
+        i32::try_from(naive.nanosecond() % 1_000_000_000).unwrap_or(0),
+    )
+    .map_err(|_| fail("date out of range"))
+}
+
+fn from_civil(dt: jiff::civil::DateTime) -> Result<NaiveDateTime, Diagnostic> {
+    let small = |v: i8| u32::try_from(v).unwrap_or(0);
+    NaiveDate::from_ymd_opt(i32::from(dt.year()), small(dt.month()), small(dt.day()))
+        .and_then(|d| {
+            d.and_hms_nano_opt(
+                small(dt.hour()),
+                small(dt.minute()),
+                small(dt.second()),
+                u32::try_from(dt.subsec_nanosecond()).unwrap_or(0),
+            )
+        })
+        .ok_or_else(|| fail("date out of range"))
 }
 
 fn utc_naive(micros: i64) -> Result<NaiveDateTime, Diagnostic> {
@@ -90,29 +114,28 @@ fn utc_naive(micros: i64) -> Result<NaiveDateTime, Diagnostic> {
 
 /// Local wall-clock time of a timestamp.
 fn local(micros: i64, tz: Option<&str>) -> Result<NaiveDateTime, Diagnostic> {
-    let utc =
-        DateTime::from_timestamp_micros(micros).ok_or_else(|| fail("timestamp out of range"))?;
-    Ok(match tz.map(zone).transpose()? {
-        None => utc.naive_utc(),
-        Some(Zone::Named(tz)) => utc.with_timezone(&tz).naive_local(),
-        Some(Zone::Fixed(offset)) => utc.with_timezone(&offset).naive_local(),
-    })
+    let Some(tz) = tz else {
+        return utc_naive(micros);
+    };
+    let instant =
+        jiff::Timestamp::from_microsecond(micros).map_err(|_| fail("timestamp out of range"))?;
+    from_civil(instant.to_zoned(zone(tz)?).datetime())
 }
 
-/// The instant of a local wall-clock time (the earlier one when ambiguous).
+/// The instant of a local wall-clock time (the earlier one when the clocks
+/// went back); a time skipped when the clocks went forward is an error.
 fn from_local(naive: NaiveDateTime, tz: Option<&str>) -> Result<i64, Diagnostic> {
-    let instant = match tz.map(zone).transpose()? {
-        None => Some(naive.and_utc().timestamp_micros()),
-        Some(Zone::Named(tz)) => tz
-            .from_local_datetime(&naive)
-            .earliest()
-            .map(|dt| dt.timestamp_micros()),
-        Some(Zone::Fixed(offset)) => offset
-            .from_local_datetime(&naive)
-            .earliest()
-            .map(|dt| dt.timestamp_micros()),
+    let Some(tz) = tz else {
+        return Ok(naive.and_utc().timestamp_micros());
     };
-    instant.ok_or_else(|| fail("local time does not exist in this time zone"))
+    let ambiguous = zone(tz)?.to_ambiguous_timestamp(to_civil(naive)?);
+    if matches!(ambiguous.offset(), jiff::tz::AmbiguousOffset::Gap { .. }) {
+        return Err(fail("local time does not exist in this time zone"));
+    }
+    ambiguous
+        .earlier()
+        .map(jiff::Timestamp::as_microsecond)
+        .map_err(|_| fail("timestamp out of range"))
 }
 
 fn epoch() -> NaiveDate {
@@ -221,18 +244,12 @@ fn text_of(value: &Scalar) -> Result<Option<String>, Diagnostic> {
             .format("%Y-%m-%dT%H:%M:%S%.f")
             .to_string(),
         Scalar::Ts(micros, Some(tz)) => {
-            let utc = DateTime::from_timestamp_micros(*micros)
-                .ok_or_else(|| fail("timestamp out of range"))?;
-            match zone(tz)? {
-                Zone::Named(z) => utc
-                    .with_timezone(&z)
-                    .format("%Y-%m-%dT%H:%M:%S%.f%:z")
-                    .to_string(),
-                Zone::Fixed(o) => utc
-                    .with_timezone(&o)
-                    .format("%Y-%m-%dT%H:%M:%S%.f%:z")
-                    .to_string(),
-            }
+            let instant = jiff::Timestamp::from_microsecond(*micros)
+                .map_err(|_| fail("timestamp out of range"))?;
+            instant
+                .to_zoned(zone(tz)?)
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string()
         }
     }))
 }

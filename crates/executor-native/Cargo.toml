@@ -13,7 +13,7 @@ pipeline-model = { path = "../pipeline-model" }
 planner = { path = "../planner" }
 platform-core = { path = "../platform-core" }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-chrono-tz = "0.10"
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 futures.workspace = true
 md5 = { package = "md-5", version = "0.11" }
 regex = "1"
