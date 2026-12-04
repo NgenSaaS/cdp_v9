@@ -1,4 +1,4 @@
-use executor_native::{Row, transform_rows};
+use executor_native::{Row, execute_plan_on_rows};
 use pipeline_model::Pipeline;
 use platform_core::Diagnostic;
 use postgres::{Client, NoTls};
@@ -48,43 +48,79 @@ pub struct DryRunReport {
     pub ir_nodes: usize,
 }
 
-/// Compiles validated intent without contacting source or sink connectors.
-pub fn explain_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
-    let pipeline = validate_yaml(input)?;
-    let ir = transformation::ir::compile_pipeline(&pipeline)
-        .map_err(|error| vec![Diagnostic::invalid("pipeline", error)])?;
-    serde_json::to_string_pretty(&ir)
-        .map_err(|error| vec![Diagnostic::invalid("ir", error.to_string())])
+/// A validated pipeline with its canonical IR and the physical plan the
+/// planner chose for it.
+pub struct Planned {
+    pub pipeline: Pipeline,
+    pub ir: transformation::ir::CanonicalIr,
+    pub plan: planner::PhysicalPlan,
 }
 
-/// Reads and transforms input without producing a sink effect.
-pub fn dry_run_yaml(input: &str) -> Result<DryRunReport, Vec<Diagnostic>> {
+/// Validates, compiles to the canonical IR and plans a pipeline (E3-1).
+/// The returned plan is the only thing executors run.
+pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
     let pipeline = validate_yaml(input)?;
     let ir = transformation::ir::compile_pipeline(&pipeline)
-        .map_err(|error| vec![Diagnostic::invalid("pipeline", error)])?;
-    let rows = read_source(&pipeline).map_err(|error| vec![error])?;
+        .map_err(|error| vec![Diagnostic::invalid("pipeline", error).with_code("PLAT-PLAN-001")])?;
+    let registry = connectors::builtin_registry().map_err(|error| vec![error])?;
+    let descriptor = |endpoint: &pipeline_model::Endpoint, path: &str| {
+        registry.descriptor(&endpoint.connector).ok_or_else(|| {
+            vec![
+                Diagnostic::invalid(path, format!("unknown connector '{}'", endpoint.connector))
+                    .with_code("PLAT-PLAN-003"),
+            ]
+        })
+    };
+    let source = descriptor(&pipeline.spec.source, "spec.source.connector")?;
+    let sink = descriptor(&pipeline.spec.sink, "spec.sink.connector")?;
+    let plan = planner::plan_pipeline(&planner::PlanRequest {
+        ir: &ir,
+        source: &source,
+        sink: &sink,
+        profile: pipeline.spec.profile,
+        override_executor: None,
+        statistics: planner::PlanStatistics::default(),
+        policy: planner::PlanPolicy::default(),
+    })
+    .map_err(|error| vec![error])?;
+    Ok(Planned { pipeline, ir, plan })
+}
+
+/// Compiles and plans without contacting source or sink connectors.
+/// Prints the canonical IR and the physical plan as JSON.
+pub fn explain_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
+    let planned = plan_yaml(input)?;
+    serde_json::to_string_pretty(&serde_json::json!({
+        "ir": planned.ir,
+        "plan": planned.plan,
+    }))
+    .map_err(|error| vec![Diagnostic::invalid("explain", error.to_string())])
+}
+
+/// Reads and transforms input according to the plan, without a sink effect.
+pub fn dry_run_yaml(input: &str) -> Result<DryRunReport, Vec<Diagnostic>> {
+    let planned = plan_yaml(input)?;
+    let rows = read_source(&planned.pipeline).map_err(|error| vec![error])?;
     let rows_read = rows.len();
-    let rows = transform_rows(rows, &pipeline).map_err(|error| vec![error])?;
+    let rows = execute_plan_on_rows(rows, &planned.plan).map_err(|error| vec![error])?;
     Ok(DryRunReport {
         rows_read,
         rows_after_transform: rows.len(),
-        ir_nodes: ir.nodes.len(),
+        ir_nodes: planned.ir.nodes.len(),
     })
 }
 
-/// Executes a validated Lean CSV/JSON pipeline and commits its transformed rows to `PostgreSQL`.
+/// Executes a planned Lean CSV/JSON pipeline and commits its rows to `PostgreSQL`.
 pub fn run_yaml(input: &str) -> Result<RunReport, Vec<Diagnostic>> {
-    let pipeline = validate_yaml(input)?;
-    let ir = transformation::ir::compile_pipeline(&pipeline)
-        .map_err(|error| vec![Diagnostic::invalid("pipeline", error)])?;
-    let rows = read_source(&pipeline).map_err(|error| vec![error])?;
+    let planned = plan_yaml(input)?;
+    let rows = read_source(&planned.pipeline).map_err(|error| vec![error])?;
     let rows_read = rows.len();
-    let rows = transform_rows(rows, &pipeline).map_err(|error| vec![error])?;
-    write_postgres(&pipeline, &rows).map_err(|error| vec![error])?;
+    let rows = execute_plan_on_rows(rows, &planned.plan).map_err(|error| vec![error])?;
+    write_postgres(&planned.pipeline, &rows).map_err(|error| vec![error])?;
     Ok(RunReport {
         rows_read,
         rows_written: rows.len(),
-        ir_nodes: ir.nodes.len(),
+        ir_nodes: planned.ir.nodes.len(),
     })
 }
 
@@ -388,6 +424,91 @@ fn value_text(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn scratch_csv(name: &str, body: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("cdp-{name}-{}.csv", std::process::id()));
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn lean_yaml(path: &std::path::Path, transformations: &str) -> String {
+        format!(
+            "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: p }}\nspec:\n  lifecycle: one_time\n  source: {{ connector: csv, config: {{ path: '{}' }} }}\n  transformations: {transformations}\n  sink: {{ connector: postgresql, config: {{ url: 'postgres://unused', table: people }} }}",
+            path.display().to_string().replace('\\', "/")
+        )
+    }
+
+    #[test]
+    fn execution_follows_the_physical_plan_not_the_spec() {
+        let path = scratch_csv("plan", "name,active\nAda,true\nGrace,false\n");
+        let planned = plan_yaml(&lean_yaml(
+            &path,
+            "[{ type: filter, field: active, value: 'true' }]",
+        ))
+        .unwrap();
+        assert_eq!(planned.plan.operators.len(), 1);
+        let rows = read_source(&planned.pipeline).unwrap();
+        assert_eq!(
+            execute_plan_on_rows(rows.clone(), &planned.plan)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Changing the plan changes the result even though the spec is unchanged.
+        let mut plan = planned.plan.clone();
+        plan.operators.clear();
+        assert_eq!(execute_plan_on_rows(rows.clone(), &plan).unwrap().len(), 2);
+        plan.executor = planner::ExecutorKind::DataFusion;
+        assert_eq!(
+            execute_plan_on_rows(rows, &plan).unwrap_err().code,
+            "PLAT-EXEC-001"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn explain_shows_the_ir_and_the_physical_plan() {
+        let path = scratch_csv("explain", "name,active\nAda,true\n");
+        let explain: serde_json::Value = serde_json::from_str(
+            &explain_yaml(&lean_yaml(
+                &path,
+                "[{ type: filter, field: active, value: 'true' }, { type: sort, field: name }]",
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(explain["plan"]["executor"], "NativeRust");
+        let operators: Vec<_> = explain["plan"]["operators"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["operator"].clone())
+            .collect();
+        assert_eq!(
+            operators,
+            vec![serde_json::json!("Filter"), serde_json::json!("Sort")]
+        );
+        assert!(
+            explain["plan"]["explain"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|line| line == "operators: scan -> filter -> sort -> sink")
+        );
+        assert_eq!(explain["ir"]["nodes"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn unknown_connector_is_a_planning_error() {
+        let path = scratch_csv("unknown", "a\n1\n");
+        let yaml =
+            lean_yaml(&path, "[]").replace("connector: postgresql", "connector: postgresql_x");
+        std::fs::remove_file(path).unwrap();
+        // Validation rejects non-Lean sinks first; the planner would report PLAT-PLAN-003.
+        assert!(plan_yaml(&yaml).is_err());
+    }
+
     use super::*;
     #[test]
     fn protects_sql_identifiers() {

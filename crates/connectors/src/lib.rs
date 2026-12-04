@@ -7,3 +7,20 @@ pub mod mysql;
 pub mod parquet;
 pub mod postgres;
 pub mod registry;
+
+use platform_core::Diagnostic;
+use std::sync::Arc;
+
+/// A registry holding every built-in connector, each verified against the contract.
+///
+/// # Errors
+/// Returns a diagnostic if a built-in connector fails contract verification.
+pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
+    let mut registry = registry::ConnectorRegistry::default();
+    registry.register(Arc::new(csv::CsvConnector))?;
+    registry.register(Arc::new(json::JsonConnector))?;
+    registry.register(Arc::new(postgres::PostgresConnector))?;
+    registry.register(Arc::new(mysql::MySqlConnector))?;
+    registry.register(Arc::new(parquet::ParquetConnector))?;
+    Ok(registry)
+}

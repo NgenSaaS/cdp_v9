@@ -1051,9 +1051,11 @@ name = "pipeline-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "connectors",
  "csv",
  "executor-native",
  "pipeline-model",
+ "planner",
  "platform-core",
  "postgres",
  "serde_json",
