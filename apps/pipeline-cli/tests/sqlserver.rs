@@ -118,7 +118,7 @@ fn sqlserver_types_incremental_upsert_and_replace() {
             "2024-03-01 10:00:00.003",
             "00FF",
             "6F9619FF-8B86-D011-B42D-00C04FC964FF",
-            "13:45:30:250",
+            "13:45:30.250",
             "1",
         ]
         .map(|v| Some(v.to_owned())),
