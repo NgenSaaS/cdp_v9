@@ -12,7 +12,9 @@ path = "src/main.rs"
 
 [features]
 # Integration tests against docker compose --profile it (see tests/integration.rs).
-it = []
+it = ["odbc"]
+# ODBC source and sink for Oracle, Db2, SAP HANA and other legacy databases.
+odbc = ["connectors/odbc"]
 
 [dependencies]
 data-batch = { path = "../../crates/data-batch" }

@@ -30,6 +30,8 @@ jobs:
           if grep -rn "NoTls" --include=*.rs crates apps; then
             echo "use connectors::pg::connect, which enforces the TLS policy"; exit 1
           fi
+      - name: ODBC driver manager (the odbc feature links unixODBC)
+        run: sudo apt-get update -q && sudo apt-get install -y -q unixodbc-dev
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Validate example pipelines
@@ -63,12 +65,23 @@ jobs:
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
+      - name: ODBC driver manager and the PostgreSQL ODBC driver
+        run: sudo apt-get update -q && sudo apt-get install -y -q unixodbc-dev odbc-postgresql
+      # Link the test binaries before the services start: with SQL Server and
+      # the other containers running, ld ran out of room (Bus error).
+      - name: Build the integration tests
+        run: cargo test -p pipeline-cli --features it --locked --no-run
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      - run: df -h / && free -h
       - run: ./infra/tls/generate.sh
       - run: docker compose --profile it up -d --wait
       - name: Integration tests
         run: |
           set -a; . infra/it.env; set +a
           CDP_IT_REQUIRE_ALL=1 cargo test -p pipeline-cli --features it --locked -- --test-threads=1
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
       - if: failure()
         run: docker compose --profile it logs --tail=100
       - run: docker compose --profile it down -v
