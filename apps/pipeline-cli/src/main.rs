@@ -102,8 +102,13 @@ fn main() {
             let input = read_input(&file);
             match pipeline_cli::run_yaml(&input) {
                 Ok(report) => println!(
-                    "completed rows_read={} rows_written={} rows_affected={} ir_nodes={}",
-                    report.rows_read, report.rows_written, report.rows_affected, report.ir_nodes
+                    "completed run={} rows_read={} rows_written={} rows_affected={} checkpoint={} ir_nodes={}",
+                    report.run_id,
+                    report.rows_read,
+                    report.rows_written,
+                    report.rows_affected,
+                    report.checkpoint.as_deref().unwrap_or("-"),
+                    report.ir_nodes
                 ),
                 Err(diagnostics) => print_diagnostics(diagnostics),
             }

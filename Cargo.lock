@@ -1231,6 +1231,7 @@ dependencies = [
  "platform-core",
  "postgres",
  "serde_json",
+ "state",
  "transformation",
 ]
 
@@ -1595,6 +1596,7 @@ name = "state"
 version = "0.1.0"
 dependencies = [
  "platform-core",
+ "postgres",
  "serde",
  "serde_json",
 ]

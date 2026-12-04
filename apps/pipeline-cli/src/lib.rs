@@ -38,8 +38,12 @@ pub fn migrate_yaml(input: &str) -> Result<(String, Vec<Diagnostic>), Vec<Diagno
 pub struct RunReport {
     pub rows_read: usize,
     pub rows_written: usize,
-    /// Rows inserted or updated in the target (repeated keys count once).
+    /// Rows inserted or updated in the target (repeated keys count once;
+    /// unchanged rows are not counted).
     pub rows_affected: usize,
+    /// The committed incremental cursor, if any.
+    pub checkpoint: Option<String>,
+    pub run_id: String,
     pub ir_nodes: usize,
 }
 
@@ -138,8 +142,22 @@ pub fn explain_text_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
 /// Reads and transforms input according to the plan, without a sink effect.
 /// Batches are counted and dropped, so memory stays bounded by the batch size.
 pub fn dry_run_yaml(input: &str) -> Result<DryRunReport, Vec<Diagnostic>> {
-    let planned = plan_yaml(input)?;
-    let (stats, rows_out) = execute(&planned, |_| Ok(())).map_err(|error| vec![error])?;
+    dry_run_yaml_with(input, &RunOptions::default())
+}
+
+/// Like [`dry_run_yaml`], resuming from the checkpoint in `options.state`
+/// (read only: no lease is taken and nothing is committed).
+pub fn dry_run_yaml_with(
+    input: &str,
+    options: &RunOptions,
+) -> Result<DryRunReport, Vec<Diagnostic>> {
+    let mut planned = plan_yaml(input)?;
+    let mut store = options.state.open().map_err(|error| vec![error])?;
+    let previous = store
+        .load(planned.pipeline.metadata.name.as_str())
+        .map_err(|error| vec![error])?;
+    resume(&mut planned.pipeline, previous.as_ref());
+    let (stats, rows_out, _) = execute(&planned, |_| Ok(())).map_err(|error| vec![error])?;
     Ok(DryRunReport {
         rows_read: count(stats.records_read),
         rows_after_transform: rows_out,
@@ -147,21 +165,150 @@ pub fn dry_run_yaml(input: &str) -> Result<DryRunReport, Vec<Diagnostic>> {
     })
 }
 
-/// Executes a planned Lean CSV/JSON pipeline and commits its rows to `PostgreSQL`
-/// in one transaction, streaming batch by batch (E1-5).
+/// Where pipeline state (leases and checkpoints) is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StateLocation {
+    /// A directory on this machine (Lean, single node).
+    Directory(std::path::PathBuf),
+    /// A `PostgreSQL` database shared by every runner (`cdp_state` schema).
+    Postgres(String),
+}
+
+impl StateLocation {
+    /// `CDP_STATE_URL` (a `PostgreSQL` URL) if set, else `CDP_STATE_DIR`, else `.cdp-state`.
+    #[must_use]
+    pub fn from_env() -> Self {
+        match std::env::var("CDP_STATE_URL") {
+            Ok(url) if !url.is_empty() => Self::Postgres(url),
+            _ => Self::Directory(
+                std::env::var("CDP_STATE_DIR").map_or_else(|_| ".cdp-state".into(), Into::into),
+            ),
+        }
+    }
+
+    /// Opens the store.
+    ///
+    /// # Errors
+    /// Returns a diagnostic when the store cannot be opened.
+    pub fn open(&self) -> Result<Box<dyn state::store::DurableStore>, Diagnostic> {
+        Ok(match self {
+            Self::Directory(path) => Box::new(state::store::FileStore::open(path)?),
+            Self::Postgres(url) => {
+                let (client, _) = connectors::pg::connect(url, &Value::Null)?;
+                Box::new(state::store::PostgresStore::new(client)?)
+            }
+        })
+    }
+}
+
+/// How a run is carried out.
+#[derive(Clone, Debug)]
+pub struct RunOptions {
+    pub state: StateLocation,
+    /// Test hook: stop as if the process died right after the sink committed
+    /// and before the checkpoint was saved.
+    #[doc(hidden)]
+    pub fail_after_sink: bool,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            state: StateLocation::from_env(),
+            fail_after_sink: false,
+        }
+    }
+}
+
+/// An incremental source without an explicit `after` resumes from the
+/// committed cursor.
+fn resume(pipeline: &mut Pipeline, previous: Option<&state::store::StoredCheckpoint>) {
+    let position = previous.and_then(|c| c.position.clone());
+    if let (Some(position), Some(incremental)) = (
+        position,
+        pipeline
+            .spec
+            .source
+            .config
+            .get_mut("incremental")
+            .and_then(Value::as_object_mut),
+    ) && incremental.get("after").is_none_or(Value::is_null)
+    {
+        incremental.insert("after".into(), Value::String(position));
+    }
+}
+
+fn run_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{nanos:x}-{:x}", std::process::id())
+}
+
+fn now_rfc3339() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let seconds = i64::try_from(seconds).unwrap_or(0);
+    data_batch::arrow::temporal_conversions::timestamp_s_to_datetime(seconds)
+        .map_or_else(String::new, |t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+/// Executes a planned pipeline into `PostgreSQL` (E1-5, E6).
 pub fn run_yaml(input: &str) -> Result<RunReport, Vec<Diagnostic>> {
-    let planned = plan_yaml(input)?;
-    let url = config_string(&planned.pipeline.spec.sink, "url").map_err(|error| vec![error])?;
-    let mut sink = connectors::pg::PostgresSink::new(url, &planned.pipeline.spec.sink.config)
-        .map_err(|error| vec![error])?;
-    let (stats, rows_out) =
-        execute(&planned, |batch| sink.write(batch)).map_err(|error| vec![error])?;
-    let report = sink.commit().map_err(|error| vec![error])?;
+    run_yaml_with(input, &RunOptions::default())
+}
+
+/// Runs a pipeline under its lease:
+/// 1. take the lease (a second runner gets `PLAT-STATE-001`);
+/// 2. resume an incremental source from the committed cursor;
+/// 3. stream source -> plan -> sink, which commits in one transaction;
+/// 4. only then commit the new checkpoint (fenced by the lease token).
+///
+/// A crash between 3 and 4 re-reads from the old cursor next time; keyed
+/// upserts make that rerun change nothing that already arrived.
+pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec<Diagnostic>> {
+    let wrap = |error| vec![error];
+    let mut planned = plan_yaml(input)?;
+    let name = planned.pipeline.metadata.name.as_str().to_owned();
+    let mut store = options.state.open().map_err(wrap)?;
+    let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "local".into());
+    let lease = store
+        .acquire(&name, &format!("{host}:{}", std::process::id()))
+        .map_err(wrap)?;
+    let previous = store.load(&name).map_err(wrap)?;
+    resume(&mut planned.pipeline, previous.as_ref());
+    let url = config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?;
+    let mut sink =
+        connectors::pg::PostgresSink::new(url, &planned.pipeline.spec.sink.config).map_err(wrap)?;
+    let (stats, rows_out, cursor) = execute(&planned, |batch| sink.write(batch)).map_err(wrap)?;
+    let report = sink.commit().map_err(wrap)?;
+    if options.fail_after_sink {
+        return Err(vec![
+            Diagnostic::invalid("run", "simulated crash after the sink commit")
+                .with_code("PLAT-TEST-001"),
+        ]);
+    }
+    let position = cursor.or_else(|| previous.and_then(|c| c.position));
+    let run_id = run_id();
+    let checkpoint = state::store::StoredCheckpoint {
+        version: state::store::CHECKPOINT_VERSION.into(),
+        pipeline: name,
+        position: position.clone(),
+        run_id: run_id.clone(),
+        fencing_token: lease.fencing_token,
+        rows: report.rows_copied,
+        committed_at: now_rfc3339(),
+    };
+    store.commit(&lease, &checkpoint).map_err(wrap)?;
+    store.release(lease).map_err(wrap)?;
     Ok(RunReport {
         rows_read: count(stats.records_read),
         rows_written: rows_out,
         rows_affected: usize::try_from(report.rows_affected).unwrap_or(usize::MAX),
         ir_nodes: planned.ir.nodes.len(),
+        checkpoint: position,
+        run_id,
     })
 }
 
@@ -200,6 +347,15 @@ impl SourceReader {
         }
     }
 
+    /// The largest incremental cursor value read, if the source tracks one.
+    #[must_use]
+    pub fn cursor(&self) -> Option<String> {
+        match self {
+            Self::Postgres(reader) => reader.cursor(),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn stats(&self) -> ReadStats {
         match self {
@@ -229,7 +385,7 @@ impl Iterator for SourceReader {
 fn execute(
     planned: &Planned,
     mut sink: impl FnMut(&RecordBatch) -> Result<(), Diagnostic>,
-) -> Result<(ReadStats, usize), Diagnostic> {
+) -> Result<(ReadStats, usize, Option<String>), Diagnostic> {
     let mut transform = StreamingTransform::new(operators_for_plan(&planned.plan)?);
     let mut source = SourceReader::open(&planned.pipeline)?;
     let mut rows_out = 0;
@@ -248,7 +404,7 @@ fn execute(
     for out in transform.finish()? {
         emit(out)?;
     }
-    Ok((source.stats(), rows_out))
+    Ok((source.stats(), rows_out, source.cursor()))
 }
 
 /// Reads a string config value, resolving `secret://` references through the
