@@ -555,4 +555,35 @@ mod tests {
             "dedup state spans batches"
         );
     }
+
+    #[test]
+    fn expressions_run_end_to_end_and_syntax_errors_stop_planning() {
+        let path = scratch_csv(
+            "expr",
+            "name,amount,country\nAda,120.50,IN\nBob,80,LK\nCy,999,US\n",
+        );
+        let yaml = lean_yaml(
+            &path,
+            "\n    - { type: filter, expression: \"country in ('IN', 'LK') and amount >= 100\" }\n    - type: derive\n      fields: { tag: \"lower(name) || '-' || country\" }",
+        );
+        let planned = plan_yaml(&yaml).unwrap();
+        assert_eq!(
+            planned.plan.operators[1].properties["keep_input"], true,
+            "derive plans as a projection"
+        );
+        let report = dry_run_yaml(&yaml).unwrap();
+        assert_eq!((report.rows_read, report.rows_after_transform), (3, 1));
+
+        let broken = lean_yaml(&path, "[{ type: filter, expression: \"amount >= \" }]");
+        let errors = plan_yaml(&broken).err().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(errors[0].code, "PLAT-PLAN-001");
+        assert!(
+            errors[0]
+                .message
+                .contains("spec.transformations[0].expression"),
+            "{}",
+            errors[0].message
+        );
+    }
 }

@@ -379,23 +379,27 @@ fn validate_lean_runtime(p: &Pipeline, out: &mut Vec<Diagnostic>) {
     for (index, transformation) in p.spec.transformations.iter().enumerate() {
         if !matches!(
             transformation.kind.as_str(),
-            "filter" | "project" | "cast" | "deduplicate" | "sort"
+            "filter" | "project" | "derive" | "cast" | "deduplicate" | "sort"
         ) {
             out.push(Diagnostic::invalid(
                 format!("spec.transformations[{index}].type"),
-                "lean runtime supports filter, project, cast, deduplicate, and sort",
+                "lean runtime supports filter, project, derive, cast, deduplicate, and sort",
             ));
         }
         let predicate_field = Pipeline::transformation_argument(transformation, "predicate")
             .and_then(|value| value.get("field"));
+        let has_expression = ["expression", "condition"]
+            .iter()
+            .any(|key| Pipeline::transformation_argument(transformation, key).is_some());
         if transformation.kind == "filter"
+            && !has_expression
             && Pipeline::transformation_argument(transformation, "field")
                 .or(predicate_field)
                 .is_none()
         {
             out.push(Diagnostic::invalid(
                 format!("spec.transformations[{index}].field"),
-                "filter requires field",
+                "filter requires field or expression",
             ));
         }
     }

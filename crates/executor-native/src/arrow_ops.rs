@@ -10,6 +10,7 @@
 //!   (`PostgreSQL` defaults).
 //! * **Cast** fails the run on the first value that cannot convert.
 //! * **Deduplicate** keeps the first occurrence across the whole stream.
+use crate::expr::Evaluator;
 use data_batch::arrow::array::{
     Array, ArrayRef, BooleanArray, RecordBatch, UInt32Array, new_null_array,
 };
@@ -34,6 +35,13 @@ pub enum Comparison {
     NotEquals,
 }
 
+/// Where a projected column comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProjectSource {
+    Column(String),
+    Expression(Evaluator),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum LeanOperator {
     Filter {
@@ -41,9 +49,13 @@ pub enum LeanOperator {
         comparison: Comparison,
         value: Value,
     },
-    /// `(target, source)` pairs, in output order.
+    /// Keeps rows where a boolean expression is true (E1-4).
+    Where(Evaluator),
+    /// `(target, source)` pairs, in output order. With `keep_input`, input
+    /// columns pass through and targets replace or append (`derive`).
     Project {
-        mapping: Vec<(String, String)>,
+        mapping: Vec<(String, ProjectSource)>,
+        keep_input: bool,
     },
     Cast {
         field: String,
@@ -79,6 +91,7 @@ impl LeanOperator {
         match t.kind.as_str() {
             "filter" => parse_filter(t),
             "project" => parse_project(t),
+            "derive" => parse_derive(t),
             "cast" => parse_cast(t),
             "deduplicate" => parse_deduplicate(t),
             "sort" => parse_sort(t),
@@ -97,7 +110,26 @@ impl LeanOperator {
     }
 }
 
+fn expression_arg(t: &Transformation, path: &str) -> Result<Option<Evaluator>, Diagnostic> {
+    let text = ["expression", "condition"]
+        .iter()
+        .find_map(|name| Pipeline::transformation_argument(t, name));
+    text.map(|value| {
+        let text = value
+            .as_str()
+            .ok_or_else(|| invalid(path, "expression must be a string"))?;
+        Evaluator::parse(text).map_err(|mut d| {
+            d.path = Some(path.into());
+            d
+        })
+    })
+    .transpose()
+}
+
 fn parse_filter(t: &Transformation) -> Result<LeanOperator, Diagnostic> {
+    if let Some(evaluator) = expression_arg(t, "filter.expression")? {
+        return Ok(LeanOperator::Where(evaluator));
+    }
     let predicate = Pipeline::transformation_argument(t, "predicate");
     let pick = |name: &str| {
         Pipeline::transformation_argument(t, name).or_else(|| predicate.and_then(|p| p.get(name)))
@@ -120,21 +152,73 @@ fn parse_filter(t: &Transformation) -> Result<LeanOperator, Diagnostic> {
     })
 }
 
+fn project_source(target: &str, value: &Value) -> Result<ProjectSource, Diagnostic> {
+    let path = format!("project.mapping.{target}");
+    if let Some(column) = value
+        .as_str()
+        .or_else(|| value.get("source").and_then(Value::as_str))
+    {
+        return Ok(ProjectSource::Column(column.to_owned()));
+    }
+    let text = value
+        .get("expression")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            invalid(
+                &path,
+                "each value must name a source column or give an expression",
+            )
+        })?;
+    Evaluator::parse(text)
+        .map(ProjectSource::Expression)
+        .map_err(|mut d| {
+            d.path = Some(path);
+            d
+        })
+}
+
 fn parse_project(t: &Transformation) -> Result<LeanOperator, Diagnostic> {
     let mapping = Pipeline::transformation_argument(t, "mapping")
         .and_then(Value::as_object)
         .ok_or_else(|| invalid("project.mapping", "must be an object"))?
         .iter()
-        .map(|(target, source)| {
-            source
-                .get("source")
-                .and_then(Value::as_str)
-                .or_else(|| source.as_str())
-                .map(|s| (target.clone(), s.to_owned()))
-                .ok_or_else(|| invalid("project.mapping", "each value must name a source column"))
+        .map(|(target, value)| Ok((target.clone(), project_source(target, value)?)))
+        .collect::<Result<_, Diagnostic>>()?;
+    let keep_input = Pipeline::transformation_argument(t, "keep_input")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(LeanOperator::Project {
+        mapping,
+        keep_input,
+    })
+}
+
+/// `derive: { fields: { name: "expression" } }` adds or replaces columns.
+fn parse_derive(t: &Transformation) -> Result<LeanOperator, Diagnostic> {
+    let mapping = Pipeline::transformation_argument(t, "fields")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("derive.fields", "must map column names to expressions"))?
+        .iter()
+        .map(|(target, value)| {
+            let text = value.as_str().ok_or_else(|| {
+                invalid(
+                    &format!("derive.fields.{target}"),
+                    "must be an expression string",
+                )
+            })?;
+            Ok((
+                target.clone(),
+                project_source(target, &serde_json::json!({ "expression": text }))?,
+            ))
         })
-        .collect::<Result<_, _>>()?;
-    Ok(LeanOperator::Project { mapping })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    if mapping.is_empty() {
+        return Err(invalid("derive.fields", "must contain at least one column"));
+    }
+    Ok(LeanOperator::Project {
+        mapping,
+        keep_input: true,
+    })
 }
 
 fn parse_cast(t: &Transformation) -> Result<LeanOperator, Diagnostic> {
@@ -268,20 +352,64 @@ fn filter(
     filter_record_batch(batch, &mask).map_err(|e| arrow_error("filter", &e))
 }
 
-fn project(batch: &RecordBatch, mapping: &[(String, String)]) -> Result<RecordBatch, Diagnostic> {
+fn where_filter(batch: &RecordBatch, evaluator: &Evaluator) -> Result<RecordBatch, Diagnostic> {
+    let mask = evaluator.evaluate(batch)?;
+    let mask = mask
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .ok_or_else(|| exec_error("filter expression must be true or false".into()))?;
+    // Null conditions drop the row, like SQL WHERE.
+    filter_record_batch(batch, mask).map_err(|e| arrow_error("filter", &e))
+}
+
+fn project(
+    batch: &RecordBatch,
+    mapping: &[(String, ProjectSource)],
+    keep_input: bool,
+) -> Result<RecordBatch, Diagnostic> {
     let schema = batch.schema();
-    let mut fields = Vec::with_capacity(mapping.len());
-    let mut columns = Vec::with_capacity(mapping.len());
+    let (mut fields, mut columns): (Vec<Field>, Vec<ArrayRef>) = if keep_input {
+        (
+            schema.fields().iter().map(|f| f.as_ref().clone()).collect(),
+            batch.columns().to_vec(),
+        )
+    } else {
+        (
+            Vec::with_capacity(mapping.len()),
+            Vec::with_capacity(mapping.len()),
+        )
+    };
     for (target, source) in mapping {
-        let index = schema
-            .index_of(source)
-            .map_err(|_| exec_error(format!("project source column '{source}' does not exist")))?;
-        let field = schema.field(index);
-        fields.push(
-            Field::new(target, field.data_type().clone(), field.is_nullable())
-                .with_metadata(field.metadata().clone()),
-        );
-        columns.push(batch.column(index).clone());
+        let (field, column) = match source {
+            ProjectSource::Column(name) => {
+                let index = schema.index_of(name).map_err(|_| {
+                    exec_error(format!("project source column '{name}' does not exist"))
+                })?;
+                let field = schema.field(index);
+                (
+                    Field::new(target, field.data_type().clone(), field.is_nullable())
+                        .with_metadata(field.metadata().clone()),
+                    batch.column(index).clone(),
+                )
+            }
+            ProjectSource::Expression(evaluator) => {
+                let column = evaluator.evaluate(batch).map_err(|mut d| {
+                    d.path = Some(format!("column {target}"));
+                    d
+                })?;
+                (Field::new(target, column.data_type().clone(), true), column)
+            }
+        };
+        match fields.iter().position(|f| f.name() == target) {
+            Some(i) if keep_input => {
+                fields[i] = field;
+                columns[i] = column;
+            }
+            _ => {
+                fields.push(field);
+                columns.push(column);
+            }
+        }
     }
     let options = data_batch::arrow::record_batch::RecordBatchOptions::new()
         .with_row_count(Some(batch.num_rows()));
@@ -417,7 +545,11 @@ fn apply_streaming(
                 comparison,
                 value,
             } => filter(&batch, field, *comparison, value)?,
-            LeanOperator::Project { mapping } => project(&batch, mapping)?,
+            LeanOperator::Where(evaluator) => where_filter(&batch, evaluator)?,
+            LeanOperator::Project {
+                mapping,
+                keep_input,
+            } => project(&batch, mapping, *keep_input)?,
             LeanOperator::Cast { field, to } => cast(&batch, field, to)?,
             LeanOperator::Deduplicate { .. } => dedup
                 .next()
@@ -525,17 +657,45 @@ pub fn output_schema(input: &SchemaRef, ops: &[LeanOperator]) -> Result<SchemaRe
                 }
                 schema
             }
-            LeanOperator::Project { mapping } => {
-                let fields = mapping
-                    .iter()
-                    .map(|(target, source)| {
-                        let field = schema.field(lookup(source)?);
-                        Ok(
+            LeanOperator::Where(evaluator) => {
+                let (_, data_type) = evaluator.resolve(&schema)?;
+                if !matches!(
+                    data_type,
+                    transformation::ast::DataType::Boolean | transformation::ast::DataType::Null
+                ) {
+                    return Err(Diagnostic::invalid(
+                        "filter.expression",
+                        "must be a true/false condition",
+                    )
+                    .with_code("PLAT-EXPR-002"));
+                }
+                schema
+            }
+            LeanOperator::Project {
+                mapping,
+                keep_input,
+            } => {
+                let mut fields: Vec<Field> = if *keep_input {
+                    schema.fields().iter().map(|f| f.as_ref().clone()).collect()
+                } else {
+                    Vec::new()
+                };
+                for (target, source) in mapping {
+                    let field = match source {
+                        ProjectSource::Column(name) => {
+                            let field = schema.field(lookup(name)?);
                             Field::new(target, field.data_type().clone(), field.is_nullable())
-                                .with_metadata(field.metadata().clone()),
-                        )
-                    })
-                    .collect::<Result<Vec<_>, Diagnostic>>()?;
+                                .with_metadata(field.metadata().clone())
+                        }
+                        ProjectSource::Expression(evaluator) => {
+                            Field::new(target, evaluator.output_type(&schema)?, true)
+                        }
+                    };
+                    match fields.iter().position(|f| f.name() == target) {
+                        Some(i) if *keep_input => fields[i] = field,
+                        _ => fields.push(field),
+                    }
+                }
                 Arc::new(Schema::new(fields))
             }
             LeanOperator::Cast { field, to } => {
@@ -758,6 +918,77 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn expression_filter_and_derive() {
+        let input = json!([
+            {"id": "1", "name": " ada ", "amount": "120.50", "country": "IN"},
+            {"id": "2", "name": "bob", "amount": "80", "country": "LK"},
+            {"id": "3", "name": null, "amount": "999", "country": "US"}
+        ]);
+        let out = run(
+            input.clone(),
+            "    - { type: filter, expression: \"country in ('IN', 'LK') and amount >= 50\" }\n    - type: derive\n      fields:\n        name: \"initcap(trim(coalesce(name, 'unknown')))\"\n        band: \"case when cast(amount as decimal(10,2)) > 100 then 'high' else 'low' end\"\n        id: \"cast(id as integer) * 10\"",
+        )
+        .unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["name"], json!("Ada"));
+        assert_eq!(out[0]["band"], json!("high"));
+        assert_eq!(out[1]["band"], json!("low"));
+        assert_eq!(out[1]["id"], json!(20), "derive replaces a column in place");
+        assert_eq!(
+            out[0]["country"],
+            json!("IN"),
+            "derive keeps the input columns"
+        );
+
+        let projected = run(
+            input,
+            "    - type: project\n      mapping:\n        key: id\n        upper_name: { expression: \"upper(name)\" }",
+        )
+        .unwrap();
+        assert_eq!(
+            projected[0].keys().collect::<Vec<_>>(),
+            vec!["key", "upper_name"]
+        );
+        assert_eq!(projected[2]["upper_name"], Value::Null);
+    }
+
+    #[test]
+    fn expression_errors_surface_before_and_during_execution() {
+        let syntax = operators(&pipeline(
+            "    - { type: filter, expression: \"amount >\" }",
+        ))
+        .unwrap_err();
+        assert_eq!(
+            (syntax.code.as_str(), syntax.path.as_deref()),
+            ("PLAT-EXPR-001", Some("filter.expression"))
+        );
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "amount",
+            DataType::Utf8,
+            true,
+        )]));
+        let not_boolean = output_schema(
+            &schema,
+            &operators(&pipeline(
+                "    - { type: filter, expression: \"upper(amount)\" }",
+            ))
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(not_boolean.code, "PLAT-EXPR-002");
+        let bad_value = run(
+            json!([{"amount": "abc"}]),
+            "    - { type: derive, fields: { n: \"cast(amount as integer)\" } }",
+        )
+        .unwrap_err();
+        assert_eq!(
+            (bad_value.code.as_str(), bad_value.path.as_deref()),
+            ("PLAT-EXEC-003", Some("column n"))
+        );
+        assert!(!bad_value.message.contains("abc"));
     }
 
     #[test]
