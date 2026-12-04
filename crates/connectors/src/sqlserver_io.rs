@@ -292,22 +292,35 @@ pub fn connect(url: &str, options: &Value) -> Result<Connection, Diagnostic> {
         .enable_all()
         .build()
         .map_err(|e| connector_error("PLAT-MS-001", format!("cannot start the client: {e}")))?;
-    let mut client = runtime.block_on(open_client(config)).map_err(|e| {
+    let client = runtime.block_on(open_client(config)).map_err(|e| {
         ms_error("PLAT-MS-001", &e)
             .with_path("config.url")
             .with_remediation("check the host, credentials and certificate")
     })?;
-    runtime
-        .block_on(async { client.execute(SESSION, &[]).await })
-        .map_err(|e| ms_error("PLAT-MS-001", &e))?;
-    Ok(Connection {
+    let mut conn = Connection {
         runtime,
         client,
         tls,
-    })
+    };
+    conn.batch(SESSION).map_err(|e| Diagnostic {
+        code: "PLAT-MS-001".into(),
+        ..e
+    })?;
+    Ok(conn)
 }
 
 impl Connection {
+    /// Runs statements as a plain batch in the session's own scope, so `SET`
+    /// options, transactions and `#temp` tables outlive the call (an RPC
+    /// through `sp_executesql` would undo them when it returns).
+    fn batch(&mut self, sql: &str) -> Result<(), Diagnostic> {
+        let client = &mut self.client;
+        self.runtime
+            .block_on(async { client.simple_query(sql).await?.into_results().await })
+            .map(drop)
+            .map_err(|e| ms_error("PLAT-MS-002", &e))
+    }
+
     /// Runs statements without parameters; returns the rows affected.
     ///
     /// # Errors
@@ -1172,14 +1185,14 @@ impl SqlServerSink {
                 ));
             }
         }
-        conn.execute("BEGIN TRANSACTION")?;
+        conn.batch("BEGIN TRANSACTION")?;
         if self.mode == "replace" {
             conn.execute(&format!("DELETE FROM {}", self.table))?;
         }
         if self.mode == "upsert" {
             // UNION ALL drops any IDENTITY property, so key values can be staged.
             let list = self.list("");
-            conn.execute(&format!(
+            conn.batch(&format!(
                 "SELECT TOP 0 {list} INTO {STAGE} FROM {0} UNION ALL SELECT TOP 0 {list} FROM {0}",
                 self.table
             ))?;
@@ -1322,7 +1335,7 @@ impl SqlServerSink {
             return Ok(self.report);
         }
         if let Some(mut conn) = self.conn.take() {
-            conn.execute("COMMIT TRANSACTION")?;
+            conn.batch("COMMIT TRANSACTION")?;
         }
         Ok(self.report)
     }
