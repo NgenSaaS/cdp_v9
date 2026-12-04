@@ -64,7 +64,7 @@ fn postgres_load_is_idempotent_and_upserts() {
     let Some(url) = service_url("CDP_IT_PG_URL") else {
         return;
     };
-    let mut client = postgres::Client::connect(&url, postgres::NoTls).expect("connect");
+    let (mut client, _) = connectors::pg::connect(&url, &serde_json::Value::Null).expect("connect");
     let table = unique("it_people");
     client
         .batch_execute(&format!(

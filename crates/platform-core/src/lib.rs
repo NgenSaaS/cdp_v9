@@ -8,6 +8,11 @@ pub const API_VERSION_V2: &str = "platform/v2";
 /// Current pipeline contract version (ADR-0010).
 pub const API_VERSION_CURRENT: &str = API_VERSION_V2;
 /// Prefix of a secret reference inside configuration values.
+/// How the platform labels UTC timestamps in Arrow. An offset rather than
+/// the name "UTC", because Arrow parses and formats named zones only with
+/// its chrono-tz feature, which the platform does not use.
+pub const UTC_ZONE: &str = "+00:00";
+
 pub const SECRET_URI_PREFIX: &str = "secret://";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -245,6 +250,12 @@ impl Diagnostic {
             remediation: None,
         }
     }
+    #[must_use]
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+
     #[must_use]
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = code.into();

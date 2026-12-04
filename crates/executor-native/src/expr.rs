@@ -1569,7 +1569,7 @@ mod functions {
                 i32::try_from(evaluator.now.div_euclid(MICROS_PER_DAY))
                     .map_err(|_| fail("date out of range"))?,
             ),
-            "now" => Scalar::Ts(evaluator.now, Some("UTC".into())),
+            "now" => Scalar::Ts(evaluator.now, Some(platform_core::UTC_ZONE.into())),
             "date_add" => date_add(&args)?,
             "date_diff" => date_diff(&args)?,
             "date_trunc" => date_trunc(&args)?,
@@ -1600,7 +1600,7 @@ mod functions {
                 let format = args.get(1).map(text).transpose()?;
                 let micros = parse_timestamp(&str_arg(0)?, format.as_deref())
                     .ok_or_else(|| fail("text is not a timestamp in the expected format"))?;
-                Scalar::Ts(micros, Some("UTC".into()))
+                Scalar::Ts(micros, Some(platform_core::UTC_ZONE.into()))
             }
             // Hash
             "md5" => Scalar::Str(hex(&md5::Md5::digest(str_arg(0)?.as_bytes()))),
