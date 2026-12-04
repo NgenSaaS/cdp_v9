@@ -1,0 +1,8 @@
+apiVersion: platform/v1
+kind: Pipeline
+metadata: { name: legacy-enterprise }
+spec:
+  profile: enterprise
+  source: { connector: csv, config: { path: ./in.csv } }
+  transformations: [{ type: filter, field: status, value: OPEN }]
+  sink: { connector: postgresql, config: { url: secret://warehouse, table: orders } }

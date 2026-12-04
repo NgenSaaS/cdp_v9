@@ -9,6 +9,7 @@ pub mod parquet;
 pub mod pg;
 pub mod postgres;
 pub mod registry;
+pub mod secrets;
 
 use platform_core::Diagnostic;
 use std::sync::Arc;
