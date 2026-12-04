@@ -6,6 +6,7 @@ pub mod files;
 pub mod json;
 pub mod mysql;
 pub mod parquet;
+pub mod pg;
 pub mod postgres;
 pub mod registry;
 

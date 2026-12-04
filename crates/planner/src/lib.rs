@@ -1,19 +1,50 @@
 //! Capability-aware physical planner; it never changes canonical semantics.
 use connectors::api::{ConnectorDescriptor, capability, required_capability, validate_descriptor};
-use pipeline_model::Profile;
+pub mod selection;
+
+use pipeline_model::{ExecutionMode, Profile};
 use platform_core::Diagnostic;
+pub use selection::{CandidateEvaluation, ExecutorSelection, effective_execution};
 use serde::{Deserialize, Serialize};
 use transformation::ir::{CanonicalIr, Operator};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExecutorKind {
     NativeRust,
     DataFusion,
-    Polars,
-    Streaming,
+    /// External streaming engine (ADR-0011).
+    RisingWave,
+}
+
+/// One policy rule and how the plan fared against it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyCheck {
+    pub rule: String,
+    /// `pass`, `fail` or `not_applicable`.
+    pub outcome: String,
+    pub detail: String,
+}
+
+impl PolicyCheck {
+    fn new(rule: &str, outcome: &str, detail: impl Into<String>) -> Self {
+        Self {
+            rule: rule.into(),
+            outcome: outcome.into(),
+            detail: detail.into(),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PhysicalPlan {
     pub executor: ExecutorKind,
+    /// How the executor was chosen, with every rejected candidate's reasons.
+    #[serde(default)]
+    pub selection: ExecutorSelection,
+    /// The execution mode the plan was made for.
+    #[serde(default = "default_execution")]
+    pub execution: ExecutionMode,
+    /// Policy rules evaluated while planning.
+    #[serde(default)]
+    pub policy_checks: Vec<PolicyCheck>,
     /// Transformation operators in execution order, taken from the canonical IR
     /// (scan and sink excluded). Executors run these, never the pipeline spec.
     #[serde(default)]
@@ -24,6 +55,10 @@ pub struct PhysicalPlan {
     pub checkpoint_boundaries: Vec<String>,
     pub partitions: u32,
     pub resource_estimate: ResourceEstimate,
+}
+
+fn default_execution() -> ExecutionMode {
+    ExecutionMode::Batch
 }
 
 /// One transformation step of a physical plan.
@@ -96,6 +131,21 @@ pub fn linear_operators(ir: &CanonicalIr) -> Result<Vec<PlannedOperator>, Diagno
 }
 
 impl PhysicalPlan {
+    /// SHA-256 of the plan's canonical JSON, recorded in run evidence so a run
+    /// can be tied to exactly the plan it executed.
+    #[must_use]
+    pub fn hash(&self) -> String {
+        use sha2::Digest as _;
+        let json = serde_json::to_vec(self).unwrap_or_default();
+        sha2::Sha256::digest(&json)
+            .iter()
+            .fold(String::with_capacity(64), |mut out, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{byte:02x}");
+                out
+            })
+    }
+
     /// Checks invariants shared by persisted plans and executor hand-offs.
     pub fn validate(&self) -> Result<(), Diagnostic> {
         if self.partitions == 0 {
@@ -231,6 +281,7 @@ pub struct PlanRequest<'a> {
     pub source: &'a ConnectorDescriptor,
     pub sink: &'a ConnectorDescriptor,
     pub profile: Profile,
+    pub execution: ExecutionMode,
     pub override_executor: Option<ExecutorKind>,
     pub statistics: PlanStatistics,
     pub policy: PlanPolicy,
@@ -276,6 +327,10 @@ fn estimate_resources(statistics: &PlanStatistics, partitions: u32) -> ResourceE
             && statistics.estimated_bytes.is_some(),
     }
 }
+/// Plans a batch pipeline without a policy.
+///
+/// # Errors
+/// Returns a planning or capability diagnostic.
 pub fn plan(
     ir: &CanonicalIr,
     source: &ConnectorDescriptor,
@@ -283,21 +338,34 @@ pub fn plan(
     profile: Profile,
     override_executor: Option<ExecutorKind>,
 ) -> Result<PhysicalPlan, Diagnostic> {
+    build(
+        ir,
+        source,
+        sink,
+        profile,
+        ExecutionMode::Batch,
+        override_executor.as_ref(),
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build(
+    ir: &CanonicalIr,
+    source: &ConnectorDescriptor,
+    sink: &ConnectorDescriptor,
+    profile: Profile,
+    execution: ExecutionMode,
+    override_executor: Option<&ExecutorKind>,
+    allowed: Option<&[ExecutorKind]>,
+    requested_partitions: Option<u32>,
+) -> Result<PhysicalPlan, Diagnostic> {
     ir.validate().map_err(|m| Diagnostic::invalid("ir", m))?;
     required_capability(sink, "write")?;
-    let executor = override_executor.unwrap_or(match profile {
-        // Streaming selection keys off execution mode; the workload
-        // classifier (E3-2) wires that in. Until then it needs an override.
-        Profile::Analytical => ExecutorKind::DataFusion,
-        _ => ExecutorKind::NativeRust,
-    });
-    if matches!(executor, ExecutorKind::DataFusion | ExecutorKind::Polars)
-        && !matches!(profile, Profile::Analytical | Profile::Enterprise)
-    {
-        return Err(Diagnostic::capability(
-            "analytical executor requires analytical or enterprise profile",
-        ));
-    }
+    let operators = linear_operators(ir)?;
+    let (executor, selection) =
+        selection::select(&operators, profile, execution, override_executor, allowed)?;
     let pushed_down = capability(source, "predicate_pushdown")
         .is_some_and(|item| item.supported && item.limitations.is_empty());
     let partitions = capability(source, "partitioned_read")
@@ -308,26 +376,36 @@ pub fn plan(
                 .find_map(|parameter| parameter.strip_prefix("max_partitions="))
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(1)
-        });
-    let operators = linear_operators(ir)?;
+        })
+        .min(requested_partitions.unwrap_or(u32::MAX))
+        .max(1);
     let steps = operators
         .iter()
         .map(|o| format!("{:?}", o.operator).to_lowercase())
         .collect::<Vec<_>>()
         .join(" -> ");
+    let mut explain = vec![format!("executor: {executor:?} ({})", selection.basis)];
+    explain.extend(
+        selection
+            .candidates
+            .iter()
+            .filter(|c| !c.accepted)
+            .map(|c| format!("rejected {:?}: {}", c.executor, c.reasons.join("; "))),
+    );
+    explain.push(format!("predicate pushdown: {pushed_down}"));
+    explain.push(format!(
+        "operators: scan -> {steps}{}sink",
+        if steps.is_empty() { "" } else { " -> " }
+    ));
     Ok(PhysicalPlan {
         executor,
+        selection,
+        execution,
+        policy_checks: Vec::new(),
         operators,
         stages: vec!["read".into(), "transform".into(), "write".into()],
         pushed_down,
-        explain: vec![
-            format!("selected executor from profile: {profile:?}"),
-            format!("predicate pushdown: {pushed_down}"),
-            format!(
-                "operators: scan -> {steps}{}sink",
-                if steps.is_empty() { "" } else { " -> " }
-            ),
-        ],
+        explain,
         checkpoint_boundaries: if capability(source, "incremental_read")
             .is_some_and(|item| item.supported)
         {
@@ -349,15 +427,60 @@ pub fn plan_with_statistics(
     statistics: &PlanStatistics,
     policy: &PlanPolicy,
 ) -> Result<PhysicalPlan, Diagnostic> {
+    plan_statistics(
+        ir,
+        source,
+        sink,
+        profile,
+        ExecutionMode::Batch,
+        override_executor.as_ref(),
+        statistics,
+        policy,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_statistics(
+    ir: &CanonicalIr,
+    source: &ConnectorDescriptor,
+    sink: &ConnectorDescriptor,
+    profile: Profile,
+    execution: ExecutionMode,
+    override_executor: Option<&ExecutorKind>,
+    statistics: &PlanStatistics,
+    policy: &PlanPolicy,
+) -> Result<PhysicalPlan, Diagnostic> {
     statistics.validate()?;
-    let mut physical = plan_with_policy(ir, source, sink, profile, override_executor, policy)?;
-    if let Some(available) = statistics.available_partitions {
-        physical.partitions = physical.partitions.min(available).max(1);
-    }
+    let mut physical = policy_plan(
+        ir,
+        source,
+        sink,
+        profile,
+        execution,
+        override_executor,
+        policy,
+        statistics.available_partitions,
+    )?;
     physical.resource_estimate = estimate_resources(statistics, physical.partitions);
-    policy
-        .resource_limits
-        .enforce(&physical.resource_estimate)?;
+    let limits = &policy.resource_limits;
+    let enforced = limits.enforce(&physical.resource_estimate);
+    let any_limit = limits.require_complete_statistics
+        || limits.max_input_rows.is_some()
+        || limits.max_input_bytes.is_some()
+        || limits.max_peak_memory_bytes.is_some();
+    physical.policy_checks.push(PolicyCheck::new(
+        "resource_limits",
+        match (&enforced, any_limit) {
+            (Err(_), _) => "fail",
+            (Ok(()), true) => "pass",
+            (Ok(()), false) => "not_applicable",
+        },
+        format!(
+            "max_input_rows={:?}, max_input_bytes={:?}, max_peak_memory_bytes={:?}, require_complete_statistics={}",
+            limits.max_input_rows, limits.max_input_bytes, limits.max_peak_memory_bytes, limits.require_complete_statistics
+        ),
+    ));
+    enforced?;
     physical.explain.push(format!(
         "resource estimate: rows={:?}, bytes={:?}, output_bytes={:?}, peak_memory_bytes={:?}, complete={}",
         physical.resource_estimate.input_rows,
@@ -374,12 +497,13 @@ pub fn plan_with_statistics(
 /// and resources, and emits a deterministic explain trail.
 pub fn plan_pipeline(request: &PlanRequest<'_>) -> Result<PhysicalPlan, Diagnostic> {
     request.validate()?;
-    let mut physical = plan_with_statistics(
+    let mut physical = plan_statistics(
         request.ir,
         request.source,
         request.sink,
         request.profile,
-        request.override_executor.clone(),
+        request.execution,
+        request.override_executor.as_ref(),
         &request.statistics,
         &request.policy,
     )?;
@@ -399,21 +523,77 @@ pub fn plan_with_policy(
     override_executor: Option<ExecutorKind>,
     policy: &PlanPolicy,
 ) -> Result<PhysicalPlan, Diagnostic> {
-    let mut physical = plan(ir, source, sink, profile, override_executor)?;
-    if !policy.allowed_executors.contains(&physical.executor) {
-        return Err(Diagnostic::capability(
-            "selected executor is prohibited by plan policy",
-        ));
-    }
-    if physical.partitions > policy.max_partitions {
+    policy_plan(
+        ir,
+        source,
+        sink,
+        profile,
+        ExecutionMode::Batch,
+        override_executor.as_ref(),
+        policy,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn policy_plan(
+    ir: &CanonicalIr,
+    source: &ConnectorDescriptor,
+    sink: &ConnectorDescriptor,
+    profile: Profile,
+    execution: ExecutionMode,
+    override_executor: Option<&ExecutorKind>,
+    policy: &PlanPolicy,
+    requested_partitions: Option<u32>,
+) -> Result<PhysicalPlan, Diagnostic> {
+    let mut physical = build(
+        ir,
+        source,
+        sink,
+        profile,
+        execution,
+        override_executor,
+        Some(&policy.allowed_executors),
+        requested_partitions,
+    )?;
+    physical.policy_checks.push(PolicyCheck::new(
+        "allowed_executors",
+        "pass",
+        format!(
+            "{:?} is in {:?}",
+            physical.executor, policy.allowed_executors
+        ),
+    ));
+    let partitions_ok = physical.partitions <= policy.max_partitions;
+    physical.policy_checks.push(PolicyCheck::new(
+        "max_partitions",
+        if partitions_ok { "pass" } else { "fail" },
+        format!(
+            "planned {} of at most {}",
+            physical.partitions, policy.max_partitions
+        ),
+    ));
+    if !partitions_ok {
         return Err(Diagnostic::capability(
             "planned partitions exceed policy limit",
         ));
     }
-    if policy.require_checkpoint_for_incremental
-        && capability(source, "incremental_read").is_some_and(|item| item.supported)
-        && physical.checkpoint_boundaries.is_empty()
-    {
+    let incremental = capability(source, "incremental_read").is_some_and(|item| item.supported);
+    let checkpoint_missing = incremental && physical.checkpoint_boundaries.is_empty();
+    physical.policy_checks.push(PolicyCheck::new(
+        "checkpoint_for_incremental",
+        match (
+            policy.require_checkpoint_for_incremental,
+            incremental,
+            checkpoint_missing,
+        ) {
+            (false, ..) | (true, false, _) => "not_applicable",
+            (true, true, false) => "pass",
+            (true, true, true) => "fail",
+        },
+        format!("boundaries: {:?}", physical.checkpoint_boundaries),
+    ));
+    if policy.require_checkpoint_for_incremental && checkpoint_missing {
         return Err(Diagnostic::capability(
             "incremental source requires a checkpoint boundary",
         ));
@@ -755,6 +935,9 @@ mod tests {
     fn physical_plan_invariants_reject_invalid_executor_handoff() {
         let invalid = PhysicalPlan {
             executor: ExecutorKind::NativeRust,
+            selection: ExecutorSelection::default(),
+            execution: ExecutionMode::Batch,
+            policy_checks: vec![],
             operators: vec![],
             stages: vec!["write".into(), "read".into()],
             pushed_down: false,
@@ -795,6 +978,7 @@ mod tests {
             source: &source,
             sink: &sink,
             profile: Profile::Lean,
+            execution: ExecutionMode::Batch,
             override_executor: None,
             statistics: PlanStatistics::default(),
             policy: PlanPolicy::default(),

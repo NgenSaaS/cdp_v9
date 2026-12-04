@@ -1,6 +1,7 @@
 //! Native Rust executor for the Lean profile. Operators run on Arrow record
 //! batches (ADR-0009); see [`arrow_ops`].
 pub mod arrow_ops;
+pub mod expr;
 
 /// Row type kept for connectors that still produce JSON rows; see `data_batch::rows`.
 pub use data_batch::rows::Row;

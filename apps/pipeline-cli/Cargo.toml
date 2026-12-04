@@ -21,10 +21,13 @@ executor-native = { path = "../../crates/executor-native" }
 planner = { path = "../../crates/planner" }
 pipeline-model = { path = "../../crates/pipeline-model" }
 platform-core = { path = "../../crates/platform-core" }
+state = { path = "../../crates/state" }
 transformation = { path = "../../crates/transformation" }
 clap.workspace = true
-postgres = "0.19"
 serde_json.workspace = true
+
+[dev-dependencies]
+postgres = "0.19"
 
 [lints]
 workspace = true

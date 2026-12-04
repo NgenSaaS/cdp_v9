@@ -69,6 +69,53 @@ impl CanonicalIr {
     }
 }
 
+/// Transformation arguments as IR properties. Expressions are parsed here so a
+/// syntax error stops planning; `derive` becomes a projection that keeps its input.
+fn properties(
+    transformation: &pipeline_model::Transformation,
+    index: usize,
+) -> Result<serde_json::Value, String> {
+    let mut properties =
+        serde_json::to_value(&transformation.arguments).map_err(|error| error.to_string())?;
+    let check = |text: &serde_json::Value, path: &str| -> Result<(), String> {
+        let text = text
+            .as_str()
+            .ok_or_else(|| format!("{path} must be an expression string"))?;
+        crate::parser::parse(text)
+            .map(|_| ())
+            .map_err(|d| format!("{path}: {}", d.message))
+    };
+    let here = format!("spec.transformations[{index}]");
+    for key in ["expression", "condition"] {
+        if let Some(text) = properties.get(key) {
+            check(text, &format!("{here}.{key}"))?;
+        }
+    }
+    if let Some(mapping) = properties
+        .get("mapping")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (name, value) in mapping {
+            if let Some(text) = value.get("expression") {
+                check(text, &format!("{here}.mapping.{name}"))?;
+            }
+        }
+    }
+    if transformation.kind == "derive" {
+        let fields = properties
+            .get("fields")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| format!("{here}.fields must map column names to expressions"))?;
+        let mut mapping = serde_json::Map::new();
+        for (name, text) in fields {
+            check(text, &format!("{here}.fields.{name}"))?;
+            mapping.insert(name.clone(), serde_json::json!({ "expression": text }));
+        }
+        properties = serde_json::json!({ "mapping": mapping, "keep_input": true });
+    }
+    Ok(properties)
+}
+
 /// Compiles declarative intent into stable, executor-neutral semantic nodes.
 pub fn compile_pipeline(pipeline: &Pipeline) -> Result<CanonicalIr, String> {
     let mut nodes = Vec::new();
@@ -85,7 +132,7 @@ pub fn compile_pipeline(pipeline: &Pipeline) -> Result<CanonicalIr, String> {
     for (index, transformation) in pipeline.spec.transformations.iter().enumerate() {
         let operator = match transformation.kind.as_str() {
             "filter" => Operator::Filter,
-            "project" => Operator::Project,
+            "project" | "derive" => Operator::Project,
             "cast" => Operator::Cast,
             "join" => Operator::Join,
             "lookup" => Operator::Lookup,
@@ -104,8 +151,7 @@ pub fn compile_pipeline(pipeline: &Pipeline) -> Result<CanonicalIr, String> {
             operator,
             inputs: vec![input],
             output_schema: vec![],
-            properties: serde_json::to_value(&transformation.arguments)
-                .map_err(|error| error.to_string())?,
+            properties: properties(transformation, index)?,
             provenance: vec![format!("spec.transformations[{index}]")],
         });
         input = node_id;

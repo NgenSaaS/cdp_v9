@@ -1,3 +1,5 @@
 /target/
 /tmp/
 *.bundle
+infra/tls/out/
+.cdp-state/

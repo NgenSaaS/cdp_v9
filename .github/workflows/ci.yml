@@ -25,6 +25,11 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Dependency direction
         run: python3 scripts/check-deps.py
+      - name: No plaintext database connections (E8-1)
+        run: |
+          if grep -rn "NoTls" --include=*.rs crates apps; then
+            echo "use connectors::pg::connect, which enforces the TLS policy"; exit 1
+          fi
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Validate example pipelines
@@ -58,6 +63,7 @@ jobs:
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
+      - run: ./infra/tls/generate.sh
       - run: docker compose --profile it up -d --wait
       - name: Integration tests
         run: |
