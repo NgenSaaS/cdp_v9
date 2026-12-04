@@ -16,7 +16,7 @@ fn read_only(identity: &str, limitation: &str) -> ConnectorDescriptor {
     }
 }
 
-fn contract(identity: &str, limitations: Vec<String>) -> ConnectorContract {
+fn contract(identity: &str, limitations: Vec<String>, evidence: &[&str]) -> ConnectorContract {
     ConnectorContract {
         version: "platform/v1".into(),
         config_schema: format!("{identity}/v1"),
@@ -28,7 +28,7 @@ fn contract(identity: &str, limitations: Vec<String>) -> ConnectorContract {
             .into(),
         telemetry_events: vec!["connector.read".into()],
         limitations,
-        conformance_evidence: vec![format!("{identity} reader tests")],
+        conformance_evidence: evidence.iter().map(|e| (*e).to_owned()).collect(),
     }
 }
 
@@ -50,6 +50,10 @@ impl Connector for ExcelConnector {
                 "xlsx, xlsm, xls and ods; formulas arrive as their cached values; columns are text"
                     .into(),
             ],
+            &[
+                "crates/connectors/tests/excel.rs::reads_a_named_sheet_with_typed_cells_as_text",
+                "apps/pipeline-cli/tests/file_feeds.rs::excel_to_parquet_and_fixed_width_to_postgres",
+            ],
         )
     }
 }
@@ -63,7 +67,14 @@ impl Connector for FixedWidthConnector {
         Ok(())
     }
     fn contract(&self) -> ConnectorContract {
-        contract("fixed_width", vec!["UTF-8 only; columns are text".into()])
+        contract(
+            "fixed_width",
+            vec!["UTF-8 only; columns are text".into()],
+            &[
+                "crates/connectors/src/formats.rs::fixed_width_layouts_trim_and_malformed_lines",
+                "apps/pipeline-cli/tests/file_feeds.rs::excel_to_parquet_and_fixed_width_to_postgres",
+            ],
+        )
     }
 }
 

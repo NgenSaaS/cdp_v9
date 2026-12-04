@@ -16,10 +16,10 @@ impl Connector for JsonConnector {
                 },
                 Capability {
                     name: "write".into(),
-                    supported: true,
+                    supported: false,
                     parameters: vec![],
-                    limitations: vec!["batch only".into()],
-                    evidence: vec!["contract tests".into()],
+                    limitations: vec!["no JSON sink: write Parquet or a database".into()],
+                    evidence: vec![],
                 },
             ],
         }
@@ -32,18 +32,18 @@ impl Connector for JsonConnector {
             version: "platform/v1".into(),
             config_schema: "json/v1".into(),
             secret_reference_fields: vec![],
-            lifecycle: vec![
-                "validate".into(),
-                "read".into(),
-                "write".into(),
-                "close".into(),
-            ],
+            lifecycle: vec!["validate".into(), "read".into(), "close".into()],
             schema_discovery: true,
             retry_policy: "caller-managed; local file reads are not retried".into(),
-            state_semantics: "stateless batch document reader/writer".into(),
-            telemetry_events: vec!["connector.read".into(), "connector.write".into()],
-            limitations: vec!["object records only; local batch files only".into()],
-            conformance_evidence: vec!["json unit tests".into()],
+            state_semantics:
+                "stateless batch file reader; files can be archived after a committed run".into(),
+            telemetry_events: vec!["connector.read".into()],
+            limitations: vec![
+                "JSON lines or one array of objects; local files and glob patterns".into(),
+            ],
+            conformance_evidence: vec![
+                "crates/connectors/src/files.rs::jsonl_and_array_with_schema_alignment".into(),
+            ],
         }
     }
 }

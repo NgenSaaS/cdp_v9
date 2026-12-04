@@ -28,6 +28,10 @@ impl ConnectorRegistry {
             .map(|connector| connector.descriptor())
             .collect()
     }
+    /// Every connector, by identity.
+    pub fn connectors(&self) -> impl Iterator<Item = &Arc<dyn Connector>> {
+        self.connectors.values()
+    }
     pub fn descriptor(&self, name: &str) -> Option<ConnectorDescriptor> {
         self.connectors.get(name).map(|c| c.descriptor())
     }

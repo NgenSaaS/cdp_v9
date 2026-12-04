@@ -14,6 +14,7 @@ pub mod odbc_io;
 pub mod parquet;
 pub mod pg;
 pub mod postgres;
+pub mod reference;
 pub mod registry;
 pub mod secrets;
 pub mod sqlserver;

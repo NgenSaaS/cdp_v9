@@ -1,4 +1,4 @@
-//! Parquet contract extension; execution is supplied by the optional analytical profile.
+//! Parquet connector descriptor; the reader and sink are in `formats`.
 use crate::api::{Capability, Connector, ConnectorContract, ConnectorDescriptor};
 use platform_core::Diagnostic;
 pub struct ParquetConnector;
@@ -12,14 +12,14 @@ impl Connector for ParquetConnector {
                     name: "read".into(),
                     supported: true,
                     parameters: vec![],
-                    limitations: vec!["analytical runtime feature required".into()],
+                    limitations: vec![],
                     evidence: vec!["contract suite".into()],
                 },
                 Capability {
                     name: "write".into(),
                     supported: true,
                     parameters: vec![],
-                    limitations: vec!["analytical runtime feature required".into()],
+                    limitations: vec!["one file per run, renamed into place at commit".into()],
                     evidence: vec!["contract suite".into()],
                 },
                 Capability {
@@ -31,9 +31,9 @@ impl Connector for ParquetConnector {
                 },
                 Capability {
                     name: "partitioned_read".into(),
-                    supported: true,
-                    parameters: vec!["max_partitions=16".into()],
-                    limitations: vec![],
+                    supported: false,
+                    parameters: vec![],
+                    limitations: vec!["files are read one after another".into()],
                     evidence: vec!["planner contract".into()],
                 },
             ],
@@ -54,11 +54,16 @@ impl Connector for ParquetConnector {
                 "close".into(),
             ],
             schema_discovery: true,
-            retry_policy: "analytical runtime feature required".into(),
-            state_semantics: "stateless batch file adapter".into(),
+            retry_policy: "caller-managed; local file reads are not retried".into(),
+            state_semantics: "the written file appears only when the run commits".into(),
             telemetry_events: vec!["connector.read".into(), "connector.write".into()],
-            limitations: vec!["analytical runtime feature required".into()],
-            conformance_evidence: vec!["descriptor contract tests".into()],
+            limitations: vec![
+                "local files and glob patterns; object storage is not wired yet".into(),
+            ],
+            conformance_evidence: vec![
+                "crates/connectors/src/formats.rs::parquet_round_trip_atomic_commit_glob_and_archive".into(),
+                "apps/pipeline-cli/tests/contract.rs::contract_postgresql".into(),
+            ],
         }
     }
 }

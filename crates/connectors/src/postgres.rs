@@ -105,7 +105,12 @@ impl Connector for PostgresConnector {
                 "COPY writes bool, int, float, numeric, text, json(b), uuid, bytea, date and timestamp(tz) columns".into(),
                 "partitioned reads need an integer column".into(),
             ],
-            conformance_evidence: vec!["containerized PostgreSQL acceptance".into()],
+            conformance_evidence: vec![
+                "apps/pipeline-cli/tests/contract.rs::contract_postgresql".into(),
+                "apps/pipeline-cli/tests/postgres.rs::copy_sink_writes_every_supported_type_and_upserts_last_row_wins".into(),
+                "apps/pipeline-cli/tests/postgres.rs::postgres_source_reads_partitioned_and_incremental".into(),
+                "apps/pipeline-cli/tests/postgres.rs::tls_is_verified_for_remote_hosts".into(),
+            ],
         }
     }
 }
