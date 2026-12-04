@@ -79,6 +79,20 @@ sink:
   - Plaintext is only for `localhost`, or with `CDP_ALLOW_INSECURE_TLS=1` in development.
   - `PLAT-TLS-001` refuses `sslmode=disable` for a remote host.
 
+### Run state, incremental loads and reruns
+
+- **One owner per pipeline:** a run takes the pipeline's lease first, and a second runner gets `PLAT-STATE-001`.
+  - State lives in `CDP_STATE_URL` (a PostgreSQL database, schema `cdp_state`), or else in `CDP_STATE_DIR` (default `.cdp-state`) on a single machine.
+  - A crashed run releases its lease automatically: the server drops its advisory lock, or the OS drops its file lock.
+  - A fencing token that only grows stops a stale runner from committing (`PLAT-STATE-002`).
+- **Incremental sources:** an `incremental` source without `after` resumes from the committed cursor. The checkpoint is saved only after the sink has committed.
+  - If the process dies between the two, the next run re-reads from the previous cursor, and keyed upserts make that safe: nothing is lost or duplicated.
+  - Use `lookback: '10 minutes'` to re-read a window before the cursor. This catches rows committed late with earlier values.
+- **Sink modes:**
+  - `upsert` (with `keys`) updates only rows whose values changed, so rerunning a completed run reports 0 rows affected.
+  - `replace` stages the rows, then truncates and refills the target in the same transaction. An empty input empties the target.
+  - `append` adds rows and is the only mode where a rerun duplicates.
+
 ## Workspace layout
 
 | Crate | Responsibility |

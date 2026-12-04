@@ -21,7 +21,7 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
-rust-version = "1.85"
+rust-version = "1.89"
 
 [workspace.dependencies]
 # ADR-0009: one Arrow version, the one the selected DataFusion release uses (DataFusion 56 -> Arrow 60).

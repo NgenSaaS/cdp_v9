@@ -276,11 +276,38 @@ fn incremental(config: &Value, layout: &Layout) -> Result<IncrementalPlan, Diagn
                 .as_str()
                 .map_or_else(|| after.to_string(), str::to_owned),
         );
-        filters.push(format!(
-            "{} > ($1::text)::{}",
-            quote(column),
-            quote(type_name)
-        ));
+        // `lookback` re-reads a window before the cursor, so rows whose
+        // transaction committed late with an earlier value are not missed;
+        // keyed upserts skip the ones that already arrived.
+        let lower = match incremental.get("lookback").filter(|v| !v.is_null()) {
+            None => "($1::text)".to_owned(),
+            Some(lookback) => {
+                let window = lookback
+                    .as_str()
+                    .map_or_else(|| lookback.to_string(), str::to_owned);
+                params.push(window);
+                match type_name {
+                    "timestamptz" | "timestamp" | "date" => {
+                        "(($1::text)::{t} - ($2::text)::interval)".to_owned()
+                    }
+                    "int2" | "int4" | "int8" | "numeric" => {
+                        "(($1::text)::{t} - ($2::text)::{t})".to_owned()
+                    }
+                    _ => {
+                        return Err(invalid(
+                            "incremental.lookback",
+                            "applies to timestamp, date and numeric cursors",
+                        ));
+                    }
+                }
+            }
+        };
+        let lower = lower.replace("{t}", &quote(type_name));
+        filters.push(if lower == "($1::text)" {
+            format!("{} > ($1::text)::{}", quote(column), quote(type_name))
+        } else {
+            format!("{} > {lower}", quote(column))
+        });
     }
     Ok((
         filters,

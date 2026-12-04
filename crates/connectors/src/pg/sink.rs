@@ -72,6 +72,7 @@ impl PostgresSink {
                 }
             }
             Some("append") => "append",
+            Some("replace") => "replace",
             Some("upsert") if !keys.is_empty() => "upsert",
             Some("upsert") => {
                 return Err(Diagnostic::invalid(
@@ -82,11 +83,11 @@ impl PostgresSink {
             Some(other) => {
                 return Err(Diagnostic::invalid(
                     "spec.sink.config.mode",
-                    format!("unsupported mode '{other}'; use append or upsert"),
+                    format!("unsupported mode '{other}'; use append, upsert or replace"),
                 ));
             }
         };
-        if mode == "append" && !keys.is_empty() {
+        if mode != "upsert" && !keys.is_empty() {
             return Err(Diagnostic::invalid(
                 "spec.sink.config.keys",
                 "keys apply only to mode upsert",
@@ -165,7 +166,7 @@ impl PostgresSink {
         client
             .batch_execute("BEGIN")
             .map_err(|e| db_error("PLAT-PG-002", &e, remediation))?;
-        let copy_into = if self.keys.is_empty() {
+        let copy_into = if self.report.mode == "append" {
             target.quoted.clone()
         } else {
             client
@@ -253,61 +254,113 @@ impl PostgresSink {
         Ok(())
     }
 
-    /// Merges staged rows (upsert) and commits. Nothing is visible before this.
+    /// Merges (upsert) or swaps in (replace) the staged rows and commits.
+    /// Nothing is visible before this.
     ///
     /// # Errors
     /// Returns a database diagnostic; the transaction is then rolled back.
     pub fn commit(mut self) -> Result<SinkReport, Diagnostic> {
+        let remediation = "the transaction was rolled back; fix the cause and rerun";
         let Some(mut open) = self.open.take() else {
+            if self.report.mode == "replace" {
+                // No input rows: replacing still means the target ends up empty.
+                let (mut client, _) = connect(&self.url, &self.config)?;
+                let target = table(&mut client, &self.table)?;
+                client
+                    .batch_execute(&format!("TRUNCATE {}", target.quoted))
+                    .map_err(|e| db_error("PLAT-PG-002", &e, remediation))?;
+            }
             return Ok(self.report);
         };
-        let remediation = "the transaction was rolled back; fix the cause and rerun";
-        if self.keys.is_empty() {
-            self.report.rows_affected = self.report.rows_copied;
-        } else {
-            let list = open
-                .columns
-                .iter()
-                .map(|c| c.1.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let quoted_keys: Vec<String> = self
-                .keys
-                .iter()
-                .map(|key| {
-                    open.columns
-                        .iter()
-                        .find(|(name, quoted, _)| name == key || *quoted == quote(key))
-                        .map_or_else(|| quote(key), |c| c.1.clone())
-                })
-                .collect();
-            let keys = quoted_keys.join(", ");
-            let updates: Vec<String> = open
-                .columns
-                .iter()
-                .filter(|c| !quoted_keys.contains(&c.1))
-                .map(|c| format!("{0} = EXCLUDED.{0}", c.1))
-                .collect();
-            let action = if updates.is_empty() {
-                "NOTHING".to_owned()
-            } else {
-                format!("UPDATE SET {}", updates.join(", "))
-            };
-            let merge = format!(
-                "INSERT INTO {target} ({list})
-                 SELECT {list} FROM (SELECT DISTINCT ON ({keys}) {list}, cdp_seq FROM {stage} ORDER BY {keys}, cdp_seq DESC) staged
-                 ON CONFLICT ({keys}) DO {action}",
-                target = self.target,
-                stage = open.copy_into,
-            );
-            self.report.rows_affected = open
-                .client
-                .execute(&merge, &[])
-                .map_err(|e| db_error("PLAT-PG-002", &e, remediation))?;
+        let list = open
+            .columns
+            .iter()
+            .map(|c| c.1.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        match self.report.mode.as_str() {
+            "append" => self.report.rows_affected = self.report.rows_copied,
+            "replace" => {
+                open.client
+                    .batch_execute(&format!("TRUNCATE {}", self.target))
+                    .map_err(|e| db_error("PLAT-PG-002", &e, remediation))?;
+                self.report.rows_affected = open
+                    .client
+                    .execute(
+                        &format!(
+                            "INSERT INTO {} ({list}) SELECT {list} FROM {} ORDER BY cdp_seq",
+                            self.target, open.copy_into
+                        ),
+                        &[],
+                    )
+                    .map_err(|e| db_error("PLAT-PG-002", &e, remediation))?;
+            }
+            _ => self.report.rows_affected = self.merge(&mut open, &list)?,
         }
         open.client
             .batch_execute("COMMIT")
             .map_err(|e| db_error("PLAT-PG-002", &e, remediation))?;
         Ok(self.report)
+    }
+
+    /// Upserts staged rows. A key repeated in the input keeps its last row, and
+    /// rows whose values are unchanged are skipped, so a rerun reports 0.
+    fn merge(&self, open: &mut Open, list: &str) -> Result<u64, Diagnostic> {
+        let quoted_keys: Vec<String> = self
+            .keys
+            .iter()
+            .map(|key| {
+                open.columns
+                    .iter()
+                    .find(|(name, quoted, _)| name == key || *quoted == quote(key))
+                    .map_or_else(|| quote(key), |c| c.1.clone())
+            })
+            .collect();
+        let keys = quoted_keys.join(", ");
+        let others: Vec<(&String, &PgType)> = open
+            .columns
+            .iter()
+            .map(|c| (&c.1, &c.2))
+            .filter(|(c, _)| !quoted_keys.contains(c))
+            .collect();
+        let action = if others.is_empty() {
+            "NOTHING".to_owned()
+        } else {
+            let set = others
+                .iter()
+                .map(|(c, _)| format!("{c} = EXCLUDED.{c}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            // json and xml have no equality operator; compare them as text.
+            let comparable = |prefix: &str, (c, pg): &(&String, &PgType)| match pg {
+                PgType::Json | PgType::Text => format!("{prefix}.{c}::text"),
+                _ => format!("{prefix}.{c}"),
+            };
+            let current = others
+                .iter()
+                .map(|o| comparable("t", o))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let incoming = others
+                .iter()
+                .map(|o| comparable("EXCLUDED", o))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("UPDATE SET {set} WHERE ROW({current}) IS DISTINCT FROM ROW({incoming})")
+        };
+        let merge = format!(
+            "INSERT INTO {target} AS t ({list})
+             SELECT {list} FROM (SELECT DISTINCT ON ({keys}) {list}, cdp_seq FROM {stage} ORDER BY {keys}, cdp_seq DESC) staged
+             ON CONFLICT ({keys}) DO {action}",
+            target = self.target,
+            stage = open.copy_into,
+        );
+        open.client.execute(&merge, &[]).map_err(|e| {
+            db_error(
+                "PLAT-PG-002",
+                &e,
+                "the transaction was rolled back; fix the cause and rerun",
+            )
+        })
     }
 }
