@@ -51,7 +51,7 @@ pub fn dry_run_yaml(input: &str) -> Result<DryRunReport, Vec<Diagnostic>> {
     })
 }
 
-/// Executes a validated Lean CSV/JSON pipeline and commits its transformed rows to PostgreSQL.
+/// Executes a validated Lean CSV/JSON pipeline and commits its transformed rows to `PostgreSQL`.
 pub fn run_yaml(input: &str) -> Result<RunReport, Vec<Diagnostic>> {
     let pipeline = validate_yaml(input)?;
     let ir = transformation_ir::compile_pipeline(&pipeline)

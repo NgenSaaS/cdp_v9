@@ -3,6 +3,7 @@ name = "connector-extensions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 [dependencies]
 connector-api = { path = "../../crates/connector-api" }
 platform-core = { path = "../../crates/platform-core" }

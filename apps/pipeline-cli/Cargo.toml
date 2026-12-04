@@ -3,6 +3,7 @@ name = "pipeline-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 [dependencies]
 clap.workspace = true
 pipeline-runner = { path = "../pipeline-runner" }

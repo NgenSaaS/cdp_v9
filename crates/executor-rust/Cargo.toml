@@ -3,6 +3,7 @@ name = "executor-rust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 [dependencies]
 executor-api = { path = "../executor-api" }
 planner = { path = "../planner" }

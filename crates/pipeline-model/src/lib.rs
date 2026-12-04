@@ -69,8 +69,8 @@ pub struct Pipeline {
     pub spec: PipelineSpec,
 }
 impl Pipeline {
-    pub fn parse_yaml(input: &str) -> Result<Self, serde_yaml::Error> {
-        serde_yaml::from_str(input)
+    pub fn parse_yaml(input: &str) -> Result<Self, serde_yaml_ng::Error> {
+        serde_yaml_ng::from_str(input)
     }
     pub fn parse_json(input: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(input)

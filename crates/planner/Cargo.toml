@@ -3,6 +3,7 @@ name = "planner"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 [dependencies]
 connector-api = { path = "../connector-api" }
 pipeline-model = { path = "../pipeline-model" }

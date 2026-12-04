@@ -262,23 +262,29 @@ mod tests {
     }
     #[test]
     fn secret_references_reject_empty_or_unsafe_fields() {
-        assert!(SecretReference {
-            provider: String::new(),
-            key: "x".into()
-        }
-        .validate()
-        .is_err());
-        assert!(SecretReference {
-            provider: "memory provider".into(),
-            key: "x".into()
-        }
-        .validate()
-        .is_err());
-        assert!(SecretReference {
-            provider: "memory".into(),
-            key: "x".into()
-        }
-        .validate()
-        .is_ok());
+        assert!(
+            SecretReference {
+                provider: String::new(),
+                key: "x".into()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            SecretReference {
+                provider: "memory provider".into(),
+                key: "x".into()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            SecretReference {
+                provider: "memory".into(),
+                key: "x".into()
+            }
+            .validate()
+            .is_ok()
+        );
     }
 }

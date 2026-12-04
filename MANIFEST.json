@@ -1,6 +1,6 @@
 {
   "package": "Configurable Rust Data Platform TRUE FULL v9",
-  "file_count": 82,
+  "file_count": 78,
   "files": [
     {
       "path": "README.md",
@@ -313,22 +313,6 @@
     {
       "path": "03_Architecture/images/04_workload_profiles.png",
       "bytes": 55413
-    },
-    {
-      "path": "14_Reference_Implementation/configurable-rust-data-platform-reference/README.md",
-      "bytes": 145
-    },
-    {
-      "path": "14_Reference_Implementation/configurable-rust-data-platform-reference/Cargo.toml",
-      "bytes": 177
-    },
-    {
-      "path": "14_Reference_Implementation/configurable-rust-data-platform-reference/pipeline.yaml",
-      "bytes": 35
-    },
-    {
-      "path": "14_Reference_Implementation/configurable-rust-data-platform-reference/src/main.rs",
-      "bytes": 311
     }
   ]
 }

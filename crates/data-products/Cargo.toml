@@ -3,6 +3,7 @@ name = "data-products"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 [dependencies]
 platform-core = { path = "../platform-core" }
 lineage = { path = "../lineage" }
