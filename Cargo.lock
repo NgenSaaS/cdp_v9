@@ -672,12 +672,14 @@ name = "connectors"
 version = "0.1.0"
 dependencies = [
  "arrow-odbc",
+ "base64 0.22.1",
  "calamine",
  "chrono",
  "csv",
  "data-batch",
  "futures",
  "glob",
+ "hmac",
  "mysql",
  "native-tls",
  "parquet",
@@ -686,6 +688,7 @@ dependencies = [
  "postgres-native-tls",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tiberius",
  "tokio",
  "tokio-util",
