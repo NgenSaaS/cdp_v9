@@ -21,6 +21,9 @@ ALLOWED = {
     "executor-api": {"platform-core", "planner", "data-batch"},
     "executor-native": {"platform-core", "pipeline-model", "transformation", "data-batch",
                         "planner", "executor-api"},
+    # Optional analytical engine (ADR-0006): reuses the native row operators.
+    "executor-datafusion": {"platform-core", "pipeline-model", "transformation", "data-batch",
+                            "planner", "executor-native"},
     "control-plane": {"platform-core", "pipeline-model", "governance", "state"},
     "pipeline-cli": None,  # application: may use any crate
 }

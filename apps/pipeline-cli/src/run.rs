@@ -69,6 +69,84 @@ impl Sink {
     }
 }
 
+/// The executor the plan chose.
+enum Engine {
+    Native(StreamingTransform),
+    #[cfg(feature = "datafusion")]
+    DataFusion(Box<executor_datafusion::DataFusionTransform>),
+}
+
+impl Engine {
+    fn for_plan(planned: &Planned) -> Result<Self, Diagnostic> {
+        match &planned.plan.executor {
+            planner::ExecutorKind::NativeRust => Ok(Self::Native(StreamingTransform::new(
+                operators_for_plan(&planned.plan)?,
+            ))),
+            #[cfg(feature = "datafusion")]
+            planner::ExecutorKind::DataFusion => executor_datafusion::DataFusionTransform::new(
+                &planned.plan,
+                std::sync::Arc::new(load_reference),
+            )
+            .map(|t| Self::DataFusion(Box::new(t))),
+            other => Err(Diagnostic::invalid(
+                "plan",
+                format!("this build cannot run the {other:?} executor"),
+            )
+            .with_code("PLAT-EXEC-001")),
+        }
+    }
+
+    fn quality_steps(&self) -> Vec<QualityStep> {
+        match self {
+            Self::Native(t) => t.quality_steps(),
+            #[cfg(feature = "datafusion")]
+            Self::DataFusion(t) => t.quality_steps(),
+        }
+    }
+
+    fn push(&mut self, batch: RecordBatch) -> Result<Option<RecordBatch>, Diagnostic> {
+        match self {
+            Self::Native(t) => t.push(batch),
+            #[cfg(feature = "datafusion")]
+            Self::DataFusion(t) => {
+                t.push(batch);
+                Ok(None)
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Result<Vec<RecordBatch>, Diagnostic> {
+        match self {
+            Self::Native(t) => t.finish(),
+            #[cfg(feature = "datafusion")]
+            Self::DataFusion(t) => t.finish(),
+        }
+    }
+}
+
+/// Connectors that read only the columns they are given (`columns`).
+#[cfg(feature = "datafusion")]
+const PROJECTING: [&str; 5] = ["postgresql", "mysql", "sqlserver", "odbc", "parquet"];
+
+/// Reads a join or lookup reference through the platform's connectors,
+/// pushing the needed columns down where the connector can project (E4-2).
+#[cfg(feature = "datafusion")]
+fn load_reference(
+    with: &Value,
+    columns: Option<&[String]>,
+) -> Result<Vec<RecordBatch>, Diagnostic> {
+    let mut endpoint: pipeline_model::Endpoint = serde_json::from_value(with.clone())
+        .map_err(|e| Diagnostic::invalid("with", format!("not a connector endpoint: {e}")))?;
+    if let (Some(columns), Some(config)) = (columns, endpoint.config.as_object_mut())
+        && PROJECTING.contains(&endpoint.connector.as_str())
+        && !config.contains_key("columns")
+    {
+        config.insert("columns".into(), serde_json::json!(columns));
+    }
+    let mut source = SourceReader::open_endpoint(&endpoint)?;
+    source.by_ref().collect()
+}
+
 pub(crate) type QuarantineFn<'a> =
     dyn FnMut(&QualityStep, Vec<QuarantinedRow>) -> Result<(), Diagnostic> + 'a;
 
@@ -80,7 +158,7 @@ pub(crate) fn execute(
     mut sink: impl FnMut(&RecordBatch) -> Result<(), Diagnostic>,
     quarantine: &mut QuarantineFn<'_>,
 ) -> Result<(), Diagnostic> {
-    let mut transform = StreamingTransform::new(operators_for_plan(&planned.plan)?);
+    let mut transform = Engine::for_plan(planned)?;
     let steps = transform.quality_steps();
     let mut source = SourceReader::open(&planned.pipeline)?;
     let result = (|| {

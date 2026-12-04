@@ -75,9 +75,13 @@ pub fn catalogue() -> Vec<ExecutorCapabilities> {
         ExecutorCapabilities {
             executor: ExecutorKind::DataFusion,
             operators: ALL,
-            profiles: &[Profile::Analytical, Profile::Enterprise],
+            profiles: &[Profile::Standard, Profile::Analytical, Profile::Enterprise],
             execution: &[ExecutionMode::Batch, ExecutionMode::Incremental],
-            unavailable: Some("the DataFusion executor is not in this build yet (E4-1)"),
+            unavailable: if cfg!(feature = "datafusion") {
+                None
+            } else {
+                Some("this build has no DataFusion executor (build with --features datafusion)")
+            },
         },
         ExecutorCapabilities {
             executor: ExecutorKind::RisingWave,
@@ -247,11 +251,16 @@ mod tests {
         for profile in ANY_PROFILE {
             let (chosen, selection) =
                 select(&ops, *profile, ExecutionMode::Batch, None, None).unwrap();
-            assert_eq!(chosen, ExecutorKind::NativeRust, "{profile:?}");
-            if matches!(profile, Profile::Analytical | Profile::Enterprise) {
+            let analytical = matches!(profile, Profile::Analytical | Profile::Enterprise);
+            if analytical && cfg!(feature = "datafusion") {
+                assert_eq!(chosen, ExecutorKind::DataFusion, "{profile:?}");
+            } else {
+                assert_eq!(chosen, ExecutorKind::NativeRust, "{profile:?}");
+            }
+            if analytical && !cfg!(feature = "datafusion") {
                 let rejected = &selection.candidates[0];
                 assert_eq!(rejected.executor, ExecutorKind::DataFusion);
-                assert!(rejected.reasons[0].contains("not in this build"));
+                assert!(rejected.reasons[0].contains("no DataFusion executor"));
             }
         }
     }
@@ -266,12 +275,19 @@ mod tests {
             "{}",
             error.message
         );
-        assert!(
-            error
-                .message
-                .contains("DataFusion: the DataFusion executor is not in this build")
-        );
         assert!(error.message.contains("not offered in the lean profile"));
+        // The standard profile runs a join on DataFusion when the build has it.
+        let standard = select(&ops, Profile::Standard, ExecutionMode::Batch, None, None);
+        if cfg!(feature = "datafusion") {
+            assert_eq!(standard.unwrap().0, ExecutorKind::DataFusion);
+        } else {
+            assert!(
+                standard
+                    .unwrap_err()
+                    .message
+                    .contains("no DataFusion executor")
+            );
+        }
     }
 
     #[test]

@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+[features]
+# The DataFusion executor is in this build (executor-datafusion).
+datafusion = []
+
 [dependencies]
 connectors = { path = "../connectors" }
 pipeline-model = { path = "../pipeline-model" }
