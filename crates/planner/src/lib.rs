@@ -3,7 +3,7 @@ use connectors::api::{ConnectorDescriptor, capability, required_capability, vali
 use pipeline_model::Profile;
 use platform_core::Diagnostic;
 use serde::{Deserialize, Serialize};
-use transformation::ir::CanonicalIr;
+use transformation::ir::{CanonicalIr, Operator};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExecutorKind {
     NativeRust,
@@ -14,12 +14,85 @@ pub enum ExecutorKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PhysicalPlan {
     pub executor: ExecutorKind,
+    /// Transformation operators in execution order, taken from the canonical IR
+    /// (scan and sink excluded). Executors run these, never the pipeline spec.
+    #[serde(default)]
+    pub operators: Vec<PlannedOperator>,
     pub stages: Vec<String>,
     pub pushed_down: bool,
     pub explain: Vec<String>,
     pub checkpoint_boundaries: Vec<String>,
     pub partitions: u32,
     pub resource_estimate: ResourceEstimate,
+}
+
+/// One transformation step of a physical plan.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlannedOperator {
+    pub node_id: String,
+    pub operator: Operator,
+    #[serde(default)]
+    pub properties: serde_json::Value,
+    #[serde(default)]
+    pub provenance: Vec<String>,
+}
+
+/// Orders the IR's transformation nodes from the scan to the sink.
+///
+/// # Errors
+/// Returns a planning diagnostic when the IR is not a single linear chain,
+/// which is all the current executors support.
+pub fn linear_operators(ir: &CanonicalIr) -> Result<Vec<PlannedOperator>, Diagnostic> {
+    let planning = |message: String| Diagnostic::invalid("ir", message).with_code("PLAT-PLAN-002");
+    let scan = ir
+        .nodes
+        .iter()
+        .find(|n| n.operator == Operator::Scan)
+        .ok_or_else(|| planning("the IR has no scan node".into()))?;
+    let mut operators = Vec::new();
+    let mut current = scan.node_id.clone();
+    let mut visited = 0_usize;
+    loop {
+        let next: Vec<_> = ir
+            .nodes
+            .iter()
+            .filter(|n| n.inputs.contains(&current))
+            .collect();
+        match next.as_slice() {
+            [] => break,
+            [node] => {
+                visited += 1;
+                if visited > ir.nodes.len() {
+                    return Err(planning("the IR contains a cycle".into()));
+                }
+                if node.operator == Operator::Sink {
+                    return Ok(operators);
+                }
+                if node.inputs.len() != 1 {
+                    return Err(planning(format!(
+                        "node {} has {} inputs; multi-input plans arrive with the DataFusion executor",
+                        node.node_id,
+                        node.inputs.len()
+                    )));
+                }
+                operators.push(PlannedOperator {
+                    node_id: node.node_id.to_string(),
+                    operator: node.operator.clone(),
+                    properties: node.properties.clone(),
+                    provenance: node.provenance.clone(),
+                });
+                current = node.node_id.clone();
+            }
+            _ => {
+                return Err(planning(format!(
+                    "node {current} feeds several nodes; branching plans are not supported yet"
+                )));
+            }
+        }
+    }
+    Err(planning(
+        "the IR has no sink reachable from the scan".into(),
+    ))
 }
 
 impl PhysicalPlan {
@@ -236,13 +309,24 @@ pub fn plan(
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(1)
         });
+    let operators = linear_operators(ir)?;
+    let steps = operators
+        .iter()
+        .map(|o| format!("{:?}", o.operator).to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" -> ");
     Ok(PhysicalPlan {
         executor,
+        operators,
         stages: vec!["read".into(), "transform".into(), "write".into()],
         pushed_down,
         explain: vec![
             format!("selected executor from profile: {profile:?}"),
             format!("predicate pushdown: {pushed_down}"),
+            format!(
+                "operators: scan -> {steps}{}sink",
+                if steps.is_empty() { "" } else { " -> " }
+            ),
         ],
         checkpoint_boundaries: if capability(source, "incremental_read")
             .is_some_and(|item| item.supported)
@@ -343,6 +427,64 @@ pub fn plan_with_policy(
 
 #[cfg(test)]
 mod tests {
+    fn chain(ops: &[(&str, Operator, &[&str])]) -> CanonicalIr {
+        CanonicalIr {
+            version: "platform/ir/v1".into(),
+            nodes: ops
+                .iter()
+                .map(|(id, op, inputs)| IrNode {
+                    node_id: Identifier::parse(*id).unwrap(),
+                    operator: op.clone(),
+                    inputs: inputs
+                        .iter()
+                        .map(|i| Identifier::parse(*i).unwrap())
+                        .collect(),
+                    output_schema: vec![],
+                    properties: serde_json::json!({"field": *id}),
+                    provenance: vec![format!("test.{id}")],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn linear_operators_follow_inputs_not_declaration_order() {
+        let ir = chain(&[
+            ("sink", Operator::Sink, &["b"]),
+            ("b", Operator::Sort, &["a"]),
+            ("scan", Operator::Scan, &[]),
+            ("a", Operator::Filter, &["scan"]),
+        ]);
+        let ops = linear_operators(&ir).unwrap();
+        assert_eq!(
+            ops.iter().map(|o| o.node_id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert_eq!(ops[0].properties["field"], "a");
+    }
+
+    #[test]
+    fn linear_operators_reject_branches_and_missing_sinks() {
+        let branched = chain(&[
+            ("scan", Operator::Scan, &[]),
+            ("a", Operator::Filter, &["scan"]),
+            ("b", Operator::Filter, &["scan"]),
+            ("sink", Operator::Sink, &["a"]),
+        ]);
+        assert_eq!(
+            linear_operators(&branched).unwrap_err().code,
+            "PLAT-PLAN-002"
+        );
+        let no_sink = chain(&[
+            ("scan", Operator::Scan, &[]),
+            ("a", Operator::Filter, &["scan"]),
+        ]);
+        assert_eq!(
+            linear_operators(&no_sink).unwrap_err().code,
+            "PLAT-PLAN-002"
+        );
+    }
+
     use super::*;
     use connectors::api::Capability;
     use platform_core::Identifier;
@@ -391,14 +533,24 @@ mod tests {
     fn policy_limits_partitioning_and_records_explain_evidence() {
         let ir = CanonicalIr {
             version: "v1".into(),
-            nodes: vec![IrNode {
-                node_id: Identifier::parse("scan").unwrap(),
-                operator: Operator::Scan,
-                inputs: vec![],
-                output_schema: vec![],
-                properties: serde_json::Value::Null,
-                provenance: vec!["source".into()],
-            }],
+            nodes: vec![
+                IrNode {
+                    node_id: Identifier::parse("scan").unwrap(),
+                    operator: Operator::Scan,
+                    inputs: vec![],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["source".into()],
+                },
+                IrNode {
+                    node_id: Identifier::parse("sink").unwrap(),
+                    operator: Operator::Sink,
+                    inputs: vec![Identifier::parse("scan").unwrap()],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["sink".into()],
+                },
+            ],
         };
         let partitioned = Capability {
             name: "partitioned_read".into(),
@@ -424,14 +576,24 @@ mod tests {
     fn statistics_produce_deterministic_conservative_estimate() {
         let ir = CanonicalIr {
             version: "v1".into(),
-            nodes: vec![IrNode {
-                node_id: Identifier::parse("scan").unwrap(),
-                operator: Operator::Scan,
-                inputs: vec![],
-                output_schema: vec![],
-                properties: serde_json::Value::Null,
-                provenance: vec!["source".into()],
-            }],
+            nodes: vec![
+                IrNode {
+                    node_id: Identifier::parse("scan").unwrap(),
+                    operator: Operator::Scan,
+                    inputs: vec![],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["source".into()],
+                },
+                IrNode {
+                    node_id: Identifier::parse("sink").unwrap(),
+                    operator: Operator::Sink,
+                    inputs: vec![Identifier::parse("scan").unwrap()],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["sink".into()],
+                },
+            ],
         };
         let statistics = PlanStatistics {
             estimated_rows: Some(1_000),
@@ -459,14 +621,24 @@ mod tests {
     fn resource_policy_rejects_estimate_over_limit_and_unknown_stats_when_required() {
         let ir = CanonicalIr {
             version: "v1".into(),
-            nodes: vec![IrNode {
-                node_id: Identifier::parse("scan").unwrap(),
-                operator: Operator::Scan,
-                inputs: vec![],
-                output_schema: vec![],
-                properties: serde_json::Value::Null,
-                provenance: vec!["source".into()],
-            }],
+            nodes: vec![
+                IrNode {
+                    node_id: Identifier::parse("scan").unwrap(),
+                    operator: Operator::Scan,
+                    inputs: vec![],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["source".into()],
+                },
+                IrNode {
+                    node_id: Identifier::parse("sink").unwrap(),
+                    operator: Operator::Sink,
+                    inputs: vec![Identifier::parse("scan").unwrap()],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["sink".into()],
+                },
+            ],
         };
         let source = descriptor("csv", vec![]);
         let sink = descriptor("pg", vec![cap("write")]);
@@ -527,14 +699,24 @@ mod tests {
     fn plan_is_deterministic_and_round_trips_as_a_public_artifact() {
         let ir = CanonicalIr {
             version: "v1".into(),
-            nodes: vec![IrNode {
-                node_id: Identifier::parse("scan").unwrap(),
-                operator: Operator::Scan,
-                inputs: vec![],
-                output_schema: vec![],
-                properties: serde_json::Value::Null,
-                provenance: vec!["source".into()],
-            }],
+            nodes: vec![
+                IrNode {
+                    node_id: Identifier::parse("scan").unwrap(),
+                    operator: Operator::Scan,
+                    inputs: vec![],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["source".into()],
+                },
+                IrNode {
+                    node_id: Identifier::parse("sink").unwrap(),
+                    operator: Operator::Sink,
+                    inputs: vec![Identifier::parse("scan").unwrap()],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["sink".into()],
+                },
+            ],
         };
         let source = descriptor("csv", vec![]);
         let sink = descriptor("pg", vec![cap("write")]);
@@ -573,6 +755,7 @@ mod tests {
     fn physical_plan_invariants_reject_invalid_executor_handoff() {
         let invalid = PhysicalPlan {
             executor: ExecutorKind::NativeRust,
+            operators: vec![],
             stages: vec!["write".into(), "read".into()],
             pushed_down: false,
             explain: vec![],
@@ -586,14 +769,24 @@ mod tests {
     fn pipeline_request_validates_boundaries_and_emits_connector_evidence() {
         let ir = CanonicalIr {
             version: "v1".into(),
-            nodes: vec![IrNode {
-                node_id: Identifier::parse("scan").unwrap(),
-                operator: Operator::Scan,
-                inputs: vec![],
-                output_schema: vec![],
-                properties: serde_json::Value::Null,
-                provenance: vec!["source".into()],
-            }],
+            nodes: vec![
+                IrNode {
+                    node_id: Identifier::parse("scan").unwrap(),
+                    operator: Operator::Scan,
+                    inputs: vec![],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["source".into()],
+                },
+                IrNode {
+                    node_id: Identifier::parse("sink").unwrap(),
+                    operator: Operator::Sink,
+                    inputs: vec![Identifier::parse("scan").unwrap()],
+                    output_schema: vec![],
+                    properties: serde_json::Value::Null,
+                    provenance: vec!["sink".into()],
+                },
+            ],
         };
         let source = descriptor("csv", vec![cap("read")]);
         let sink = descriptor("pg", vec![cap("write")]);

@@ -421,8 +421,11 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 name = "connectors"
 version = "0.1.0"
 dependencies = [
+ "csv",
+ "data-batch",
  "platform-core",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1051,9 +1054,11 @@ name = "pipeline-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "csv",
+ "connectors",
+ "data-batch",
  "executor-native",
  "pipeline-model",
+ "planner",
  "platform-core",
  "postgres",
  "serde_json",

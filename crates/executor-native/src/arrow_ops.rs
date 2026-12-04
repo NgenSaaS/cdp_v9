@@ -438,6 +438,70 @@ fn deduplicators(ops: &[LeanOperator]) -> Vec<Deduplicator> {
         .collect()
 }
 
+/// Synchronous batch-at-a-time execution of the Lean operators.
+///
+/// Without a blocking operator every pushed batch is transformed and returned
+/// immediately, with deduplication state kept across batches, so memory is
+/// bounded by the batch size. With a sort, batches are buffered and released by
+/// [`StreamingTransform::finish`].
+pub struct StreamingTransform {
+    ops: Vec<LeanOperator>,
+    dedup: Vec<Deduplicator>,
+    blocking: bool,
+    buffered: Vec<RecordBatch>,
+    schema: Option<SchemaRef>,
+}
+
+impl StreamingTransform {
+    #[must_use]
+    pub fn new(ops: Vec<LeanOperator>) -> Self {
+        let blocking = ops.iter().any(LeanOperator::is_blocking);
+        let dedup = if blocking {
+            Vec::new()
+        } else {
+            deduplicators(&ops)
+        };
+        Self {
+            ops,
+            dedup,
+            blocking,
+            buffered: Vec::new(),
+            schema: None,
+        }
+    }
+
+    /// Whether output is held back until [`Self::finish`].
+    #[must_use]
+    pub fn is_blocking(&self) -> bool {
+        self.blocking
+    }
+
+    /// Transforms one input batch; returns nothing while a sort buffers.
+    ///
+    /// # Errors
+    /// Returns the first operator error.
+    pub fn push(&mut self, batch: RecordBatch) -> Result<Option<RecordBatch>, Diagnostic> {
+        if self.blocking {
+            self.schema.get_or_insert_with(|| batch.schema());
+            self.buffered.push(batch);
+            return Ok(None);
+        }
+        apply_streaming(batch, &self.ops, &mut self.dedup).map(Some)
+    }
+
+    /// Releases buffered output (sort); empty for streaming pipelines.
+    ///
+    /// # Errors
+    /// Returns the first operator error.
+    pub fn finish(&mut self) -> Result<Vec<RecordBatch>, Diagnostic> {
+        let Some(schema) = self.schema.take() else {
+            return Ok(Vec::new());
+        };
+        let batches = std::mem::take(&mut self.buffered);
+        apply_batches(&schema, batches, &self.ops).map(|(_, out)| out)
+    }
+}
+
 /// Derives the output schema of `ops` applied to `input` without touching data.
 ///
 /// # Errors
@@ -694,6 +758,41 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn streaming_transform_matches_batch_path_and_keeps_dedup_state() {
+        let input = rows(
+            json!([{"id": 1, "s": "A"}, {"id": 2, "s": "B"}, {"id": 1, "s": "A"}, {"id": 3, "s": "A"}]),
+        );
+        let batch = rows_to_batch(&input).unwrap();
+        for (transformations, blocking) in [
+            (
+                "    - { type: filter, field: s, value: A }\n    - { type: deduplicate, keys: [id] }",
+                false,
+            ),
+            (
+                "    - { type: sort, field: id, order: desc }\n    - { type: deduplicate, keys: [id] }",
+                true,
+            ),
+        ] {
+            let ops = operators(&pipeline(transformations)).unwrap();
+            let (_, expected) = apply_batches(&batch.schema(), vec![batch.clone()], &ops).unwrap();
+            let mut transform = StreamingTransform::new(ops);
+            assert_eq!(transform.is_blocking(), blocking);
+            let mut out = Vec::new();
+            for slice in data_batch::rechunk(&batch, 1) {
+                out.extend(transform.push(slice).unwrap());
+            }
+            out.extend(transform.finish().unwrap());
+            let flatten = |b: &[RecordBatch]| {
+                b.iter()
+                    .map(|x| batch_to_rows(x).unwrap())
+                    .collect::<Vec<_>>()
+                    .concat()
+            };
+            assert_eq!(flatten(&out), flatten(&expected), "{transformations}");
+        }
     }
 
     #[tokio::test]

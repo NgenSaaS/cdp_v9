@@ -8,7 +8,10 @@ publish.workspace = true
 
 [dependencies]
 platform-core = { path = "../platform-core" }
+csv = "1.3"
+data-batch = { path = "../data-batch" }
 serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

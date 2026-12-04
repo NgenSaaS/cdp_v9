@@ -31,16 +31,51 @@ impl Executor for NativeExecutor {
     }
 }
 
-/// Transforms rows by converting them to Arrow batches, applying the Lean
+/// Builds the Lean operators for a physical plan. The plan, not the pipeline
+/// spec, decides what runs (E3-1).
+///
+/// # Errors
+/// Returns `PLAT-EXEC-001` when the plan targets another executor, or an
+/// argument diagnostic for a malformed operator.
+pub fn operators_for_plan(plan: &PhysicalPlan) -> Result<Vec<arrow_ops::LeanOperator>, Diagnostic> {
+    if plan.executor != ExecutorKind::NativeRust {
+        return Err(Diagnostic {
+            kind: DiagnosticKind::Execution,
+            severity: DiagnosticSeverity::Error,
+            code: "PLAT-EXEC-001".into(),
+            message: format!("native executor received a plan for {:?}", plan.executor),
+            path: None,
+            remediation: Some("select the native executor or re-plan the pipeline".into()),
+        });
+    }
+    plan.operators
+        .iter()
+        .map(|planned| {
+            let kind = format!("{:?}", planned.operator).to_lowercase();
+            let arguments = planned
+                .properties
+                .as_object()
+                .map(|object| object.clone().into_iter().collect())
+                .unwrap_or_default();
+            arrow_ops::LeanOperator::from_transformation(&pipeline_model::Transformation {
+                kind,
+                arguments,
+            })
+            .map_err(|mut diagnostic| {
+                diagnostic.path = Some(planned.provenance.join(", "));
+                diagnostic
+            })
+        })
+        .collect()
+}
+
+/// Transforms rows by converting them to Arrow batches, applying the plan's
 /// operators and converting back. Connectors move to batches directly in E1-5.
 ///
 /// # Errors
-/// Returns the first operator or conversion error.
-pub fn transform_rows(
-    rows: Vec<Row>,
-    pipeline: &pipeline_model::Pipeline,
-) -> Result<Vec<Row>, Diagnostic> {
-    let ops = arrow_ops::operators(pipeline)?;
+/// Returns the first planning, operator or conversion error.
+pub fn execute_plan_on_rows(rows: Vec<Row>, plan: &PhysicalPlan) -> Result<Vec<Row>, Diagnostic> {
+    let ops = operators_for_plan(plan)?;
     if rows.is_empty() {
         return Ok(rows);
     }
