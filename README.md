@@ -204,12 +204,13 @@ sink:
   - `quarantine` removes the rows and stores each one with the rules it broke as reason codes.
   - `fail` stops the run before anything is committed (`PLAT-QUAL-001`).
 - **Evidence:** every run, successful or not, writes `evidence.json` and a readable `evidence.html` to `CDP_EVIDENCE_DIR/<pipeline>/<run id>/` (default `.cdp-evidence`). The bundle covers:
-  - row counts, timings, the executor and plan hash, and the full explain;
+  - row counts, timings, rows per second and peak memory, the executor and plan hash, and the full explain;
   - quality results;
   - the checkpoint before and after, the sink mode and connection security;
   - reconciliation and diagnostics.
 
   It never contains row values or connection settings.
+- **Performance acceptance:** a CI job loads 10 million CSV rows into PostgreSQL in a release build. It checks that peak memory stays flat when the input grows tenfold, and that the COPY sink is at least five times faster than row-by-row inserts. The figures are in the job summary and the `perf-report` artifact.
 - **Reconciliation:** for a PostgreSQL source, after the commit the run compares the full source with the target. For each key range it checks row counts, column sums and an order-independent hash.
   - The result is the sign-off table in `evidence.html`.
   - With `on_mismatch: fail`, the run is marked failed (`PLAT-RECON-001`). The data stays committed and the bundle shows which ranges differ.
