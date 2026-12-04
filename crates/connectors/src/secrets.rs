@@ -3,6 +3,11 @@
 //! (mounted files in `CDP_SECRET_DIR`), and `secret://vault/<mount>/<path>#<field>`
 //! (`HashiCorp` Vault or `OpenBao` KV v2 at `VAULT_ADDR`, token from `VAULT_TOKEN`
 //! or `VAULT_TOKEN_FILE`, optional `VAULT_NAMESPACE` and `VAULT_CACERT`).
+//! Cloud secret managers: `secret://aws/..`, `secret://azure/..` and
+//! `secret://gcp/..` (see [`crate::cloud_secrets`]).
+//!
+//! `CDP_SECRET_PROVIDERS` (for example `aws,file`) limits a deployment to the
+//! providers its organisation uses; a reference to any other is refused.
 //! Every resolved value is registered for redaction.
 use platform_core::{
     Diagnostic, EnvironmentSecretProvider, FileSecretProvider, SecretProvider, SecretReference,
@@ -189,6 +194,11 @@ impl SecretProvider for VaultSecretProvider {
 pub struct PlatformSecrets {
     file: FileSecretProvider,
     vault: Option<Result<VaultSecretProvider, Diagnostic>>,
+    aws: crate::cloud_secrets::AwsSecretsManager,
+    azure: crate::cloud_secrets::AzureKeyVault,
+    gcp: crate::cloud_secrets::GcpSecretManager,
+    /// The providers this deployment may use; `None` allows every one.
+    allowed: Option<Vec<String>>,
 }
 
 impl PlatformSecrets {
@@ -197,13 +207,39 @@ impl PlatformSecrets {
         Self {
             file: FileSecretProvider::from_env(),
             vault: VaultSecretProvider::from_env(),
+            aws: crate::cloud_secrets::AwsSecretsManager::from_env(),
+            azure: crate::cloud_secrets::AzureKeyVault::from_env(),
+            gcp: crate::cloud_secrets::GcpSecretManager::from_env(),
+            allowed: std::env::var("CDP_SECRET_PROVIDERS")
+                .ok()
+                .map(|list| allowed(&list)),
         }
     }
 }
 
+/// The provider names of a `CDP_SECRET_PROVIDERS` list.
+fn allowed(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
 impl SecretProvider for PlatformSecrets {
     fn resolve(&self, reference: &SecretReference) -> Result<SecretValue, Diagnostic> {
-        match reference.provider.as_str() {
+        if let Some(allowed) = &self.allowed
+            && !allowed.contains(&reference.provider)
+        {
+            return Err(secret_error(
+                "PLAT-SECRET-006",
+                format!(
+                    "secret provider '{}' is not enabled for this deployment (CDP_SECRET_PROVIDERS={})",
+                    reference.provider,
+                    allowed.join(",")
+                ),
+            ));
+        }
+        let value = match reference.provider.as_str() {
             "env" => EnvironmentSecretProvider.resolve(reference),
             "file" => self.file.resolve(reference),
             "vault" => match &self.vault {
@@ -214,11 +250,18 @@ impl SecretProvider for PlatformSecrets {
                     "secret://vault/... needs VAULT_ADDR and a token",
                 )),
             },
+            "aws" => self.aws.resolve(reference),
+            "azure" => self.azure.resolve(reference),
+            "gcp" => self.gcp.resolve(reference),
             other => Err(secret_error(
                 "PLAT-SECRET-005",
-                format!("unknown secret provider '{other}'; use env, file or vault"),
+                format!(
+                    "unknown secret provider '{other}'; use env, file, vault, aws, azure or gcp"
+                ),
             )),
-        }
+        }?;
+        platform_core::register_secret(value.expose_for_connector());
+        Ok(value)
     }
 }
 
@@ -248,6 +291,23 @@ mod tests {
             request
         });
         (address, handle)
+    }
+
+    fn platform(allowed: Option<Vec<String>>) -> PlatformSecrets {
+        use crate::cloud_secrets::{
+            AwsCredentialSource, AwsSecretsManager, AzureKeyVault, AzureTokenSource,
+            GcpSecretManager, GcpTokenSource,
+        };
+        PlatformSecrets {
+            file: FileSecretProvider {
+                directory: "/nonexistent".into(),
+            },
+            vault: None,
+            aws: AwsSecretsManager::new(None, None, AwsCredentialSource::Chain),
+            azure: AzureKeyVault::new(None, AzureTokenSource::Chain),
+            gcp: GcpSecretManager::new(None, GcpTokenSource::Chain),
+            allowed,
+        }
     }
 
     fn reference(key: &str) -> SecretReference {
@@ -319,19 +379,24 @@ mod tests {
             "PLAT-TLS-001"
         );
         assert_eq!(
-            PlatformSecrets {
-                file: FileSecretProvider {
-                    directory: "/nonexistent".into()
-                },
-                vault: None
-            }
-            .resolve(&SecretReference {
-                provider: "aws".into(),
-                key: "x".into()
-            })
-            .unwrap_err()
-            .code,
+            platform(None)
+                .resolve(&SecretReference {
+                    provider: "keychain".into(),
+                    key: "x".into()
+                })
+                .unwrap_err()
+                .code,
             "PLAT-SECRET-005"
         );
+        // A deployment limited to its organisation's cloud refuses the others.
+        let aws_only = platform(Some(allowed("aws, file")));
+        let refused = aws_only
+            .resolve(&SecretReference {
+                provider: "gcp".into(),
+                key: "p/s".into(),
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, "PLAT-SECRET-006");
+        assert!(refused.message.contains("aws,file"));
     }
 }

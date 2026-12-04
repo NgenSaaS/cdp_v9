@@ -1,5 +1,6 @@
 //! Connector contract, registry and built-in connector declarations.
 pub mod api;
+pub mod cloud_secrets;
 pub mod csv;
 pub mod extensions;
 pub mod file_connectors;

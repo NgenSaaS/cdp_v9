@@ -35,6 +35,13 @@ Pipelines use the `platform/v2` contract (ADR-0010): `profile` (capability set),
 | `secret://env/<VAR>` | Any environment variable |
 | `secret://file/<name>` | A mounted file in `CDP_SECRET_DIR` (default `/run/secrets`, the Docker and Kubernetes layout) |
 | `secret://vault/<mount>/<path>#<field>` | HashiCorp Vault or OpenBao KV v2 at `VAULT_ADDR`, with `VAULT_TOKEN` or `VAULT_TOKEN_FILE`, and optionally `VAULT_NAMESPACE` and `VAULT_CACERT` (https is required for remote hosts) |
+| `secret://aws/<secret-id or ARN>[#field]` | AWS Secrets Manager in `AWS_REGION` (an ARN carries its own region), signed with the workload's IAM role (EKS web identity, ECS task role or EC2 instance profile) or `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` |
+| `secret://azure/<vault>/<name>[/<version>][#field]` | Azure Key Vault `https://<vault>.vault.azure.net`, as the workload's managed identity or AKS workload identity, or with `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` |
+| `secret://gcp/<project>/<secret>[/<version>][#field]` | Google Cloud Secret Manager (version `latest` by default), as the workload identity from the metadata server, or with `gcloud auth application-default login` credentials. Service-account key files are refused. |
+
+`#field` reads one field of a secret stored as JSON, such as `secret://aws/pilot/orders-db#url`.
+
+Each organisation usually runs its own deployment against its own cloud. `CDP_SECRET_PROVIDERS` limits a deployment to the providers that organisation uses, for example `CDP_SECRET_PROVIDERS=azure,file`. A reference to any other provider then fails with `PLAT-SECRET-006`. [`docs/operations/SECRETS.md`](docs/operations/SECRETS.md) has the set-up and the IAM roles for each cloud.
 
 Every resolved secret, including the password inside a connection URL, is scrubbed from diagnostics, explain output and evidence bundles. An automated audit seeds real passwords and searches every output for them. See `docs/TARGET_ARCHITECTURE.md` and `docs/IMPLEMENTATION_PLAN.md`.
 
