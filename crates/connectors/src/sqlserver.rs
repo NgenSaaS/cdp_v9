@@ -55,7 +55,8 @@ impl Connector for SqlServerConnector {
                 "close".into(),
             ],
             schema_discovery: false,
-            retry_policy: "runtime feature required; retry semantics not yet activated".into(),
+            retry_policy: "no automatic retry; a failed run rolls back and reruns from the last checkpoint"
+                .into(),
             state_semantics: "incremental cursor is committed after durable sink effect".into(),
             telemetry_events: vec![
                 "connector.connect".into(),
@@ -67,7 +68,10 @@ impl Connector for SqlServerConnector {
                 "explicit values for IDENTITY columns are not written".into(),
                 "source queries cannot end in ORDER BY".into(),
             ],
-            conformance_evidence: vec!["descriptor contract tests".into()],
+            conformance_evidence: vec![
+                "apps/pipeline-cli/tests/contract.rs::contract_sqlserver".into(),
+                "apps/pipeline-cli/tests/sqlserver.rs::sqlserver_types_incremental_upsert_and_replace".into(),
+            ],
         }
     }
 }

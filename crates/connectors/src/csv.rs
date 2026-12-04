@@ -16,10 +16,10 @@ impl Connector for CsvConnector {
                 },
                 Capability {
                     name: "write".into(),
-                    supported: true,
+                    supported: false,
                     parameters: vec![],
-                    limitations: vec!["batch only".into()],
-                    evidence: vec!["contract tests".into()],
+                    limitations: vec!["no CSV sink: write Parquet or a database".into()],
+                    evidence: vec![],
                 },
                 Capability {
                     name: "predicate_pushdown".into(),
@@ -42,15 +42,22 @@ impl Connector for CsvConnector {
             lifecycle: vec![
                 "validate".into(),
                 "read".into(),
-                "write".into(),
                 "close".into(),
             ],
             schema_discovery: true,
             retry_policy: "caller-managed; local file reads are not retried".into(),
-            state_semantics: "stateless batch file reader/writer".into(),
-            telemetry_events: vec!["connector.read".into(), "connector.write".into()],
-            limitations: vec!["local batch files only".into()],
-            conformance_evidence: vec!["csv unit tests".into()],
+            state_semantics: "stateless batch file reader; files can be archived after a committed run".into(),
+            telemetry_events: vec!["connector.read".into()],
+            limitations: vec![
+                "local files and glob patterns; columns are text".into(),
+                "malformed rows are skipped, quarantined or fail the run".into(),
+            ],
+            conformance_evidence: vec![
+                "crates/connectors/src/files.rs::csv_streams_text_columns_in_batches".into(),
+                "crates/connectors/src/files.rs::csv_options_and_header_checks".into(),
+                "crates/connectors/src/files.rs::csv_malformed_policies".into(),
+                "apps/pipeline-cli/tests/file_feeds.rs::wildcard_csv_feed_loads_then_archives_and_mismatched_files_are_named".into(),
+            ],
         }
     }
 }

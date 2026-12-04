@@ -1,0 +1,171 @@
+# Connectors: capabilities and limitations
+
+This page is generated from the connector registry (`connectors::reference::page`). A test fails when it differs from the code, so update the connector and then this page.
+
+Each connector names its conformance tests. Every database connector runs the shared contract suite (`apps/pipeline-cli/tests/contract.rs`), which covers the round trip, atomic failure, incremental resume, replace and the TLS refusal. A test in `connectors` checks that every named test exists.
+
+## `csv`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | — |
+| write | no | — | no CSV sink: write Parquet or a database |
+| predicate_pushdown | no | — | evaluated by native executor |
+
+- **Configuration schema:** `csv/v1`; secret references: none.
+- **State:** stateless batch file reader; files can be archived after a committed run.
+- **Retries:** caller-managed; local file reads are not retried.
+- **Limitations:**
+  - local files and glob patterns; columns are text
+  - malformed rows are skipped, quarantined or fail the run
+- **Conformance tests:**
+  - `crates/connectors/src/files.rs::csv_streams_text_columns_in_batches`
+  - `crates/connectors/src/files.rs::csv_options_and_header_checks`
+  - `crates/connectors/src/files.rs::csv_malformed_policies`
+  - `apps/pipeline-cli/tests/file_feeds.rs::wildcard_csv_feed_loads_then_archives_and_mismatched_files_are_named`
+
+## `excel`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | one sheet per source; whole sheet read into memory |
+
+- **Configuration schema:** `excel/v1`; secret references: none.
+- **State:** stateless batch file reader; files can be archived after a committed run.
+- **Retries:** caller-managed; local file reads are not retried.
+- **Limitations:**
+  - xlsx, xlsm, xls and ods; formulas arrive as their cached values; columns are text
+- **Conformance tests:**
+  - `crates/connectors/tests/excel.rs::reads_a_named_sheet_with_typed_cells_as_text`
+  - `apps/pipeline-cli/tests/file_feeds.rs::excel_to_parquet_and_fixed_width_to_postgres`
+
+## `fixed_width`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | UTF-8 text; positions count characters |
+
+- **Configuration schema:** `fixed_width/v1`; secret references: none.
+- **State:** stateless batch file reader; files can be archived after a committed run.
+- **Retries:** caller-managed; local file reads are not retried.
+- **Limitations:**
+  - UTF-8 only; columns are text
+- **Conformance tests:**
+  - `crates/connectors/src/formats.rs::fixed_width_layouts_trim_and_malformed_lines`
+  - `apps/pipeline-cli/tests/file_feeds.rs::excel_to_parquet_and_fixed_width_to_postgres`
+
+## `json`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | records must be objects |
+| write | no | — | no JSON sink: write Parquet or a database |
+
+- **Configuration schema:** `json/v1`; secret references: none.
+- **State:** stateless batch file reader; files can be archived after a committed run.
+- **Retries:** caller-managed; local file reads are not retried.
+- **Limitations:**
+  - JSON lines or one array of objects; local files and glob patterns
+- **Conformance tests:**
+  - `crates/connectors/src/files.rs::jsonl_and_array_with_schema_alignment`
+
+## `mysql`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | — |
+| write | yes | — | — |
+| incremental_read | yes | cursor=monotonic | source column must be monotonic |
+| predicate_pushdown | no | — | filters run in the executor |
+
+- **Configuration schema:** `mysql/v1`; secret references: `url`.
+- **State:** incremental cursor is committed after durable sink effect.
+- **Retries:** no automatic retry; a failed run rolls back and reruns from the last checkpoint.
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/contract.rs::contract_mysql`
+  - `apps/pipeline-cli/tests/mysql.rs::mysql_types_incremental_upsert_and_replace`
+
+## `odbc`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | — |
+| write | yes | — | append or replace only; no upsert |
+| incremental_read | yes | cursor=monotonic | source column must be monotonic |
+| predicate_pushdown | no | — | filters run in the executor |
+
+- **Configuration schema:** `odbc/v1`; secret references: `url`.
+- **State:** incremental cursor is committed after durable sink effect.
+- **Retries:** no automatic retry; a failed run rolls back and reruns from the last checkpoint.
+- **Limitations:**
+  - built only with the odbc feature (needs a driver manager)
+  - TLS is configured in the driver; known plaintext switches are refused
+  - no upsert
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/contract.rs::contract_odbc`
+  - `apps/pipeline-cli/tests/odbc.rs::odbc_source_and_sink`
+  - `crates/connectors/src/odbc_io.rs::type_maps`
+
+## `parquet`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | — |
+| write | yes | — | one file per run, renamed into place at commit |
+| projection_pushdown | yes | — | — |
+| partitioned_read | no | — | files are read one after another |
+
+- **Configuration schema:** `parquet/v1`; secret references: none.
+- **State:** the written file appears only when the run commits.
+- **Retries:** caller-managed; local file reads are not retried.
+- **Limitations:**
+  - local files and glob patterns; object storage is not wired yet
+- **Conformance tests:**
+  - `crates/connectors/src/formats.rs::parquet_round_trip_atomic_commit_glob_and_archive`
+  - `apps/pipeline-cli/tests/contract.rs::contract_postgresql`
+
+## `postgresql`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | — |
+| incremental_read | yes | cursor=configured column | cursor must increase monotonically |
+| partitioned_read | yes | max_partitions=64, partition_key=integer column | integer partition column; one exported snapshot |
+| write | yes | — | — |
+| bulk_write | yes | max_batch_rows=1000000 | supported column types only |
+| x-tls | yes | — | plaintext only to localhost |
+| upsert | yes | key_columns=configured | requires unique key |
+| transactions | yes | — | — |
+| predicate_pushdown | yes | — | — |
+
+- **Configuration schema:** `postgresql/v1`; secret references: `url`.
+- **State:** sink effect is durable only after transaction commit.
+- **Retries:** bounded caller-managed retry; transaction rollback on write failure.
+- **Limitations:**
+  - COPY writes bool, int, float, numeric, text, json(b), uuid, bytea, date and timestamp(tz) columns
+  - partitioned reads need an integer column
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/contract.rs::contract_postgresql`
+  - `apps/pipeline-cli/tests/postgres.rs::copy_sink_writes_every_supported_type_and_upserts_last_row_wins`
+  - `apps/pipeline-cli/tests/postgres.rs::postgres_source_reads_partitioned_and_incremental`
+  - `apps/pipeline-cli/tests/postgres.rs::tls_is_verified_for_remote_hosts`
+
+## `sqlserver`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | — |
+| write | yes | — | — |
+| incremental_read | yes | cursor=monotonic | source column must be monotonic |
+| predicate_pushdown | no | — | filters run in the executor |
+
+- **Configuration schema:** `sqlserver/v1`; secret references: `url`.
+- **State:** incremental cursor is committed after durable sink effect.
+- **Retries:** no automatic retry; a failed run rolls back and reruns from the last checkpoint.
+- **Limitations:**
+  - MERGE upserts need a unique key on the target
+  - explicit values for IDENTITY columns are not written
+  - source queries cannot end in ORDER BY
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/contract.rs::contract_sqlserver`
+  - `apps/pipeline-cli/tests/sqlserver.rs::sqlserver_types_incremental_upsert_and_replace`

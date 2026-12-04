@@ -153,6 +153,10 @@ sink:
 
 [`docs/reference/odbc.md`](docs/reference/odbc.md) has the type map for Oracle, Db2 and HANA, the driver set-up and the TLS rules.
 
+### Capabilities and limitations of every connector
+
+[`docs/reference/connectors.md`](docs/reference/connectors.md) lists what each connector supports, its limitations and the tests that prove it. It is generated from the connector registry and checked by a test. Every database connector also passes the shared contract suite in `apps/pipeline-cli/tests/contract.rs`.
+
 ### Run state, incremental loads and reruns
 
 - **One owner per pipeline:** a run takes the pipeline's lease first, and a second runner gets `PLAT-STATE-001`.

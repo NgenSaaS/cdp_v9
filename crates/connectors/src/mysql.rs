@@ -55,7 +55,9 @@ impl Connector for MySqlConnector {
                 "close".into(),
             ],
             schema_discovery: false,
-            retry_policy: "runtime feature required; retry semantics not yet activated".into(),
+            retry_policy:
+                "no automatic retry; a failed run rolls back and reruns from the last checkpoint"
+                    .into(),
             state_semantics: "incremental cursor is committed after durable sink effect".into(),
             telemetry_events: vec![
                 "connector.connect".into(),
@@ -63,7 +65,11 @@ impl Connector for MySqlConnector {
                 "connector.write".into(),
             ],
             limitations: vec![],
-            conformance_evidence: vec!["descriptor contract tests".into()],
+            conformance_evidence: vec![
+                "apps/pipeline-cli/tests/contract.rs::contract_mysql".into(),
+                "apps/pipeline-cli/tests/mysql.rs::mysql_types_incremental_upsert_and_replace"
+                    .into(),
+            ],
         }
     }
 }

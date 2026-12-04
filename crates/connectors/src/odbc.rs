@@ -56,7 +56,9 @@ impl Connector for OdbcConnector {
                 "close".into(),
             ],
             schema_discovery: false,
-            retry_policy: "runtime feature required; retry semantics not yet activated".into(),
+            retry_policy:
+                "no automatic retry; a failed run rolls back and reruns from the last checkpoint"
+                    .into(),
             state_semantics: "incremental cursor is committed after durable sink effect".into(),
             telemetry_events: vec![
                 "connector.connect".into(),
@@ -68,7 +70,11 @@ impl Connector for OdbcConnector {
                 "TLS is configured in the driver; known plaintext switches are refused".into(),
                 "no upsert".into(),
             ],
-            conformance_evidence: vec!["descriptor contract tests".into()],
+            conformance_evidence: vec![
+                "apps/pipeline-cli/tests/contract.rs::contract_odbc".into(),
+                "apps/pipeline-cli/tests/odbc.rs::odbc_source_and_sink".into(),
+                "crates/connectors/src/odbc_io.rs::type_maps".into(),
+            ],
         }
     }
 }
