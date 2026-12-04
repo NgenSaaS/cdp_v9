@@ -267,6 +267,6 @@ mod tests {
     fn empty_input_is_an_empty_batch() {
         let batch = rows_to_batch(&[]).unwrap();
         assert_eq!((batch.num_rows(), batch.num_columns()), (0, 0));
-        assert!(batch_to_rows(&batch).unwrap().is_empty());
+        assert_eq!(batch_to_rows(&batch).unwrap(), Vec::<Row>::new());
     }
 }

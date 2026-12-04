@@ -341,7 +341,6 @@ dependencies = [
 name = "cdc"
 version = "0.1.0"
 dependencies = [
- "checkpoint",
  "platform-core",
  "serde",
  "serde_json",
@@ -611,9 +610,7 @@ dependencies = [
 name = "data-products"
 version = "0.1.0"
 dependencies = [
- "lineage",
  "platform-core",
- "quality",
  "serde",
 ]
 
@@ -1707,7 +1704,6 @@ dependencies = [
  "pipeline-model",
  "platform-core",
  "serde_json",
- "transformation-dsl",
 ]
 
 [[package]]

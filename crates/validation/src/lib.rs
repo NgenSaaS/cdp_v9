@@ -422,7 +422,10 @@ mod tests {
 
     #[test]
     fn valid_one_time_batch_has_no_errors() {
-        assert!(codes_of(&pipeline("  lifecycle: one_time\n  execution: batch")).is_empty());
+        assert_eq!(
+            codes_of(&pipeline("  lifecycle: one_time\n  execution: batch")),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -486,7 +489,7 @@ mod tests {
             "  lifecycle: continuous\n  execution: streaming\n  state: { checkpoint: true }",
             "  solution: cdc-realtime",
         ] {
-            assert!(codes_of(&pipeline(spec)).is_empty(), "{spec}");
+            assert_eq!(codes_of(&pipeline(spec)), Vec::<String>::new(), "{spec}");
         }
     }
 
@@ -533,13 +536,16 @@ mod tests {
             codes_of(&p("{ url: 'secret://bad name' }")),
             vec![codes::MALFORMED_SECRET]
         );
-        assert!(
+        assert_eq!(
             codes_of(&p(
                 "{ url: 'secret://lean-pg-url', password: 'secret://env/PGPASS' }"
-            ))
-            .is_empty()
+            )),
+            Vec::<String>::new()
         );
-        assert!(codes_of(&p("{ url: 'postgres://user@db/x' }")).is_empty());
+        assert_eq!(
+            codes_of(&p("{ url: 'postgres://user@db/x' }")),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

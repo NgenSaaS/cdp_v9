@@ -1,4 +1,6 @@
+# Pinned so CI and developers see the same compiler and clippy lints.
+# Bump deliberately (one PR per Rust release), not implicitly via `stable`.
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
