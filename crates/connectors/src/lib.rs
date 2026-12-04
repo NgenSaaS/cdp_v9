@@ -8,6 +8,9 @@ pub mod formats;
 pub mod json;
 pub mod mysql;
 pub mod mysql_io;
+pub mod odbc;
+#[cfg(feature = "odbc")]
+pub mod odbc_io;
 pub mod parquet;
 pub mod pg;
 pub mod postgres;
@@ -30,6 +33,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(postgres::PostgresConnector))?;
     registry.register(Arc::new(mysql::MySqlConnector))?;
     registry.register(Arc::new(sqlserver::SqlServerConnector))?;
+    registry.register(Arc::new(odbc::OdbcConnector))?;
     registry.register(Arc::new(parquet::ParquetConnector))?;
     registry.register(Arc::new(file_connectors::ExcelConnector))?;
     registry.register(Arc::new(file_connectors::FixedWidthConnector))?;

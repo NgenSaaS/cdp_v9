@@ -366,20 +366,28 @@ fn url_has_password(text: &str) -> bool {
 fn validate_lean_runtime(p: &Pipeline, out: &mut Vec<Diagnostic>) {
     if !matches!(
         p.spec.source.connector.as_str(),
-        "csv" | "json" | "postgresql" | "mysql" | "sqlserver" | "excel" | "parquet" | "fixed_width"
+        "csv"
+            | "json"
+            | "postgresql"
+            | "mysql"
+            | "sqlserver"
+            | "odbc"
+            | "excel"
+            | "parquet"
+            | "fixed_width"
     ) {
         out.push(Diagnostic::invalid(
             "spec.source.connector",
-            "lean runtime supports csv, json, excel, parquet, fixed_width, postgresql, mysql or sqlserver sources",
+            "lean runtime supports csv, json, excel, parquet, fixed_width, postgresql, mysql, sqlserver or odbc sources",
         ));
     }
     if !matches!(
         p.spec.sink.connector.as_str(),
-        "postgresql" | "mysql" | "sqlserver" | "parquet"
+        "postgresql" | "mysql" | "sqlserver" | "odbc" | "parquet"
     ) {
         out.push(Diagnostic::invalid(
             "spec.sink.connector",
-            "lean runtime supports postgresql, mysql, sqlserver and parquet sinks",
+            "lean runtime supports postgresql, mysql, sqlserver, odbc and parquet sinks",
         ));
     }
     for (index, transformation) in p.spec.transformations.iter().enumerate() {

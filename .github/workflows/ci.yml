@@ -30,6 +30,8 @@ jobs:
           if grep -rn "NoTls" --include=*.rs crates apps; then
             echo "use connectors::pg::connect, which enforces the TLS policy"; exit 1
           fi
+      - name: ODBC driver manager (the odbc feature links unixODBC)
+        run: sudo apt-get update -q && sudo apt-get install -y -q unixodbc-dev
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Validate example pipelines
@@ -63,6 +65,8 @@ jobs:
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
+      - name: ODBC driver manager and the PostgreSQL ODBC driver
+        run: sudo apt-get update -q && sudo apt-get install -y -q unixodbc-dev odbc-postgresql
       - run: ./infra/tls/generate.sh
       - run: docker compose --profile it up -d --wait
       - name: Integration tests

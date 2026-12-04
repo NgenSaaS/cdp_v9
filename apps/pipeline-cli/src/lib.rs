@@ -412,6 +412,8 @@ pub enum SourceReader {
     Files(Box<FileFeed>),
     MySql(Box<connectors::mysql_io::MySqlReader>),
     SqlServer(Box<connectors::sqlserver_io::SqlServerReader>),
+    #[cfg(feature = "odbc")]
+    Odbc(Box<connectors::odbc_io::OdbcSource>),
     Postgres(Box<connectors::pg::PostgresReader>),
 }
 
@@ -437,6 +439,11 @@ impl SourceReader {
                 config,
             )
             .map(|reader| Self::SqlServer(Box::new(reader))),
+            #[cfg(feature = "odbc")]
+            "odbc" => connectors::odbc_io::OdbcSource::open(&config_string(source, "url")?, config)
+                .map(|reader| Self::Odbc(Box::new(reader))),
+            #[cfg(not(feature = "odbc"))]
+            "odbc" => Err(odbc_missing("spec.source.connector")),
             connector => FileFeed::open(connector, &config_string(source, "path")?, config)
                 .map(|feed| Self::Files(Box::new(feed))),
         }
@@ -449,6 +456,8 @@ impl SourceReader {
             Self::Postgres(reader) => reader.cursor(),
             Self::MySql(reader) => reader.cursor(),
             Self::SqlServer(reader) => reader.cursor(),
+            #[cfg(feature = "odbc")]
+            Self::Odbc(reader) => reader.cursor(),
             Self::Files(_) => None,
         }
     }
@@ -458,7 +467,7 @@ impl SourceReader {
     pub fn files(&self) -> Vec<std::path::PathBuf> {
         match self {
             Self::Files(feed) => feed.files().to_vec(),
-            Self::Postgres(_) | Self::MySql(_) | Self::SqlServer(_) => Vec::new(),
+            _ => Vec::new(),
         }
     }
 
@@ -478,6 +487,11 @@ impl SourceReader {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
             },
+            #[cfg(feature = "odbc")]
+            Self::Odbc(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
         }
     }
 }
@@ -490,8 +504,18 @@ impl Iterator for SourceReader {
             Self::Postgres(reader) => reader.next(),
             Self::MySql(reader) => reader.next(),
             Self::SqlServer(reader) => reader.next(),
+            #[cfg(feature = "odbc")]
+            Self::Odbc(reader) => reader.next(),
         }
     }
+}
+
+/// The diagnostic for a pipeline that needs ODBC in a build without it.
+#[cfg(not(feature = "odbc"))]
+pub(crate) fn odbc_missing(path: &str) -> Diagnostic {
+    Diagnostic::invalid(path, "this build has no ODBC support")
+        .with_code("PLAT-ODBC-003")
+        .with_remediation("build pipeline-cli with --features odbc (needs unixODBC)")
 }
 
 /// Reads a string config value, resolving `secret://` references through the

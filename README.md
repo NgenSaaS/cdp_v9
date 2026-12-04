@@ -141,6 +141,18 @@ sink:
 - **TLS:** remote hosts need encryption with a verified certificate, with an optional `tls_ca_file`. `PLAT-TLS-001` refuses `encrypt=false` or `TrustServerCertificate=true` for a remote host.
 - **Not yet:** explicit values for `IDENTITY` columns, source queries that end in `ORDER BY`, and bulk copy (writes are parameterised multi-row inserts).
 
+### Oracle, Db2, SAP HANA and other databases (ODBC)
+
+`connector: odbc` reads from and writes to any database with an ODBC driver, in builds made with `--features odbc` (the container image is one):
+- **URL:** the driver's connection string, such as `Driver={IBM DB2 ODBC DRIVER};Hostname=..;Security=SSL;..`, given as a `secret://` reference.
+- **Source:**
+  - Settings are the same as for the other databases, plus `column_types` to set a column's type and `max_text_bytes` for long text.
+  - Decimals stay exact, and vendor types without a mapping are read as text.
+- **Sink:** `append` or `replace`, in one transaction. It doesn't upsert.
+- **TLS:** the driver's. For a remote host the connector refuses settings that turn TLS off.
+
+[`docs/reference/odbc.md`](docs/reference/odbc.md) has the type map for Oracle, Db2 and HANA, the driver set-up and the TLS rules.
+
 ### Run state, incremental loads and reruns
 
 - **One owner per pipeline:** a run takes the pipeline's lease first, and a second runner gets `PLAT-STATE-001`.

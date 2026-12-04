@@ -4,9 +4,15 @@ WORKDIR /workspace
 COPY Cargo.toml Cargo.lock ./
 COPY apps ./apps
 COPY crates ./crates
-RUN cargo build --release --locked -p pipeline-cli
+# ODBC (Oracle, Db2, SAP HANA) links unixODBC; build with FEATURES="" to leave it out.
+ARG FEATURES=odbc
+RUN apt-get update && apt-get install -y --no-install-recommends unixodbc-dev && rm -rf /var/lib/apt/lists/*
+RUN cargo build --release --locked -p pipeline-cli --features "${FEATURES}"
 
 FROM debian:bookworm-slim AS runtime
+# The driver manager only: add the vendor's ODBC driver (Oracle Instant Client,
+# IBM Data Server Driver, SAP HANA client) in an image built from this one.
+RUN apt-get update && apt-get install -y --no-install-recommends unixodbc ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --create-home --uid 10001 platform
 COPY --from=build /workspace/target/release/pipeline-cli /usr/local/bin/pipeline
 USER platform
