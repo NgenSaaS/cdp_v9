@@ -10,5 +10,9 @@ planner = { path = "../planner" }
 platform-core = { path = "../platform-core" }
 pipeline-model = { path = "../pipeline-model" }
 serde_json.workspace = true
+data-batch = { path = "../data-batch" }
+futures.workspace = true
+[dev-dependencies]
+tokio.workspace = true
 [lints]
 workspace = true

@@ -16,7 +16,7 @@ All executors, connectors and governance components exchange data as streams of 
 
 - A batch stream is `Stream<Item = Result<RecordBatch, Diagnostic>>` (async, Tokio).
 - Default batch size: 8,192 rows, configurable per pipeline and bounded by the profile's memory policy.
-- The canonical IR's semantic types map one-to-one to Arrow data types; the mapping table lives in `platform-core` and is covered by golden tests.
+- The canonical IR's semantic types map one-to-one to Arrow data types; the mapping table lives in the `data-batch` crate (which also re-exports the single pinned `arrow` version) and is covered by round-trip tests. `platform-core` stays free of the Arrow dependency.
 - The native runtime implements operators with `arrow` compute kernels. DataFusion executes the same batches without conversion.
 - The `arrow` and `parquet` crate versions are pinned to the versions the selected DataFusion release depends on, and upgraded together.
 - Quality rules, lineage sampling and run statistics operate on batches; row-level evidence keeps row indexes, never values.

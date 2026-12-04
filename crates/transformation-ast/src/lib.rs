@@ -6,10 +6,27 @@ use std::collections::BTreeMap;
 pub enum DataType {
     Null,
     Boolean,
+    /// 64-bit signed integer.
     Integer,
+    /// 64-bit IEEE float.
     Float,
     String,
+    /// JSON text; carried as UTF-8 with `cdp.semantic = json` field metadata in Arrow.
     Json,
+    /// Exact decimal; precision 1..=76, scale <= precision.
+    Decimal {
+        precision: u8,
+        scale: i8,
+    },
+    /// Calendar date without time zone.
+    Date,
+    /// Microsecond timestamp; `timezone` is an IANA name, or `None` for local/naive.
+    Timestamp {
+        timezone: Option<String>,
+    },
+    Binary,
+    List(Box<DataType>),
+    Struct(Vec<Field>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
