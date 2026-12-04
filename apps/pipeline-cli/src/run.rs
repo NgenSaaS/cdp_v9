@@ -108,16 +108,16 @@ impl Engine {
         match self {
             Self::Native(t) => t.push(batch),
             #[cfg(feature = "datafusion")]
-            Self::DataFusion(t) => {
-                t.push(batch);
-                Ok(None)
-            }
+            Self::DataFusion(t) => t.push(&batch).map(|()| None),
         }
     }
 
-    fn finish(&mut self) -> Result<Vec<RecordBatch>, Diagnostic> {
+    /// The remaining output; `DataFusion` streams it back from disk.
+    fn finish(
+        &mut self,
+    ) -> Result<Box<dyn Iterator<Item = Result<RecordBatch, Diagnostic>> + Send>, Diagnostic> {
         match self {
-            Self::Native(t) => t.finish(),
+            Self::Native(t) => Ok(Box::new(t.finish()?.into_iter().map(Ok))),
             #[cfg(feature = "datafusion")]
             Self::DataFusion(t) => t.finish(),
         }
@@ -183,7 +183,7 @@ pub(crate) fn execute(
             emit(out, progress)?;
         }
         for out in transform.finish()? {
-            emit(Some(out), progress)?;
+            emit(Some(out?), progress)?;
         }
         Ok(())
     })();
