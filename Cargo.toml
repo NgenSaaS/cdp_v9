@@ -19,7 +19,6 @@ publish = false
 rust-version = "1.85"
 
 [workspace.dependencies]
-anyhow = "1.0"
 # ADR-0009: one Arrow version, the one the selected DataFusion release uses (DataFusion 56 -> Arrow 60).
 arrow = { version = "60.2", default-features = false }
 futures = "0.3"

@@ -281,8 +281,9 @@ fn write_postgres(pipeline: &Pipeline, rows: &[Row]) -> Result<(), Diagnostic> {
         .config
         .get("keys")
         .and_then(Value::as_array)
-        .map(|keys| keys.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |keys| {
+            keys.iter().filter_map(Value::as_str).collect::<Vec<_>>()
+        });
     let columns = rows[0].keys().cloned().collect::<Vec<_>>();
     validate_sink_rows(rows, &columns, &keys)?;
     if columns.is_empty() {
@@ -328,7 +329,7 @@ fn write_postgres(pipeline: &Pipeline, rows: &[Row]) -> Result<(), Diagnostic> {
     for row in rows {
         let values = columns
             .iter()
-            .map(|column| row.get(column).map(value_text).unwrap_or_default())
+            .map(|column| row.get(column).map_or_else(String::new, value_text))
             .collect::<Vec<_>>();
         let params = values
             .iter()
