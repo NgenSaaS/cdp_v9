@@ -14,6 +14,8 @@ CDP_SECRET_LEAN_PG_URL=postgres://platform:platform@localhost:55432/platform_tes
   cargo run -p pipeline-cli -- run configs/lean-csv-to-postgres.yaml
 ```
 
+`cargo deny check` must pass too. Re-justify each advisory exception in `deny.toml` at every release, and remove any that no longer apply.
+
 Attach the requirement traceability matrix, dependency/security scan, coverage report, benchmark delta, compatibility assessment, known limitations, and rollback evidence to every release candidate.
 
 Compatibility guarantees: pipeline configuration, canonical IR, checkpoints, dataset manifests, and control-plane records carry an explicit version. A breaking change requires a migration and regression fixture.
