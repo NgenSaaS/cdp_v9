@@ -1,9 +1,11 @@
-use executor_native::{Row, execute_plan_on_rows};
+use connectors::files::{CsvBatchReader, JsonBatchReader, ReadStats};
+use data_batch::arrow::record_batch::RecordBatch;
+use executor_native::arrow_ops::StreamingTransform;
+use executor_native::operators_for_plan;
 use pipeline_model::Pipeline;
 use platform_core::Diagnostic;
 use postgres::{Client, NoTls};
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
 /// Parses (migrating older versions) and validates a pipeline. Warnings, such
@@ -98,30 +100,104 @@ pub fn explain_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
 }
 
 /// Reads and transforms input according to the plan, without a sink effect.
+/// Batches are counted and dropped, so memory stays bounded by the batch size.
 pub fn dry_run_yaml(input: &str) -> Result<DryRunReport, Vec<Diagnostic>> {
     let planned = plan_yaml(input)?;
-    let rows = read_source(&planned.pipeline).map_err(|error| vec![error])?;
-    let rows_read = rows.len();
-    let rows = execute_plan_on_rows(rows, &planned.plan).map_err(|error| vec![error])?;
+    let (stats, rows_out) = execute(&planned, |_| Ok(())).map_err(|error| vec![error])?;
     Ok(DryRunReport {
-        rows_read,
-        rows_after_transform: rows.len(),
+        rows_read: count(stats.records_read),
+        rows_after_transform: rows_out,
         ir_nodes: planned.ir.nodes.len(),
     })
 }
 
-/// Executes a planned Lean CSV/JSON pipeline and commits its rows to `PostgreSQL`.
+/// Executes a planned Lean CSV/JSON pipeline and commits its rows to `PostgreSQL`
+/// in one transaction, streaming batch by batch (E1-5).
 pub fn run_yaml(input: &str) -> Result<RunReport, Vec<Diagnostic>> {
     let planned = plan_yaml(input)?;
-    let rows = read_source(&planned.pipeline).map_err(|error| vec![error])?;
-    let rows_read = rows.len();
-    let rows = execute_plan_on_rows(rows, &planned.plan).map_err(|error| vec![error])?;
-    write_postgres(&planned.pipeline, &rows).map_err(|error| vec![error])?;
+    let mut sink = PostgresSink::new(&planned.pipeline).map_err(|error| vec![error])?;
+    let (stats, rows_out) =
+        execute(&planned, |batch| sink.write(batch)).map_err(|error| vec![error])?;
+    sink.commit().map_err(|error| vec![error])?;
     Ok(RunReport {
-        rows_read,
-        rows_written: rows.len(),
+        rows_read: count(stats.records_read),
+        rows_written: rows_out,
         ir_nodes: planned.ir.nodes.len(),
     })
+}
+
+fn count(n: u64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// A source connector producing Arrow batches.
+pub enum SourceReader {
+    Csv(CsvBatchReader),
+    Json(JsonBatchReader),
+}
+
+impl SourceReader {
+    /// Opens the pipeline's source.
+    ///
+    /// # Errors
+    /// Returns a diagnostic for an unsupported connector or unreadable input.
+    pub fn open(pipeline: &Pipeline) -> Result<Self, Diagnostic> {
+        let path = config_string(&pipeline.spec.source, "path")?;
+        let config = &pipeline.spec.source.config;
+        match pipeline.spec.source.connector.as_str() {
+            "csv" => CsvBatchReader::open(Path::new(&path), config).map(Self::Csv),
+            "json" => JsonBatchReader::open(Path::new(&path), config).map(Self::Json),
+            other => Err(Diagnostic::invalid(
+                "spec.source.connector",
+                format!("unsupported source {other}"),
+            )),
+        }
+    }
+
+    #[must_use]
+    pub fn stats(&self) -> ReadStats {
+        match self {
+            Self::Csv(reader) => reader.stats(),
+            Self::Json(reader) => reader.stats(),
+        }
+    }
+}
+
+impl Iterator for SourceReader {
+    type Item = Result<RecordBatch, Diagnostic>;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Csv(reader) => reader.next(),
+            Self::Json(reader) => reader.next(),
+        }
+    }
+}
+
+/// Streams the source through the plan's operators into `sink`.
+/// Returns the source counters and the number of rows handed to the sink.
+fn execute(
+    planned: &Planned,
+    mut sink: impl FnMut(&RecordBatch) -> Result<(), Diagnostic>,
+) -> Result<(ReadStats, usize), Diagnostic> {
+    let mut transform = StreamingTransform::new(operators_for_plan(&planned.plan)?);
+    let mut source = SourceReader::open(&planned.pipeline)?;
+    let mut rows_out = 0;
+    let mut emit = |batch: RecordBatch| -> Result<(), Diagnostic> {
+        if batch.num_rows() > 0 {
+            rows_out += batch.num_rows();
+            sink(&batch)?;
+        }
+        Ok(())
+    };
+    for batch in source.by_ref() {
+        if let Some(out) = transform.push(batch?)? {
+            emit(out)?;
+        }
+    }
+    for out in transform.finish()? {
+        emit(out)?;
+    }
+    Ok((source.stats(), rows_out))
 }
 
 /// Reads a string config value, resolving `secret://` references through the
@@ -145,188 +221,127 @@ fn safe_sql_identifier(identifier: &str) -> Result<&str, Diagnostic> {
     }
 }
 
-fn read_source(pipeline: &Pipeline) -> Result<Vec<Row>, Diagnostic> {
-    let path = config_string(&pipeline.spec.source, "path")?;
-    match pipeline.spec.source.connector.as_str() {
-        "csv" => read_csv(Path::new(&path), &pipeline.spec.source.config),
-        "json" => read_json(Path::new(&path), &pipeline.spec.source.config),
-        other => Err(Diagnostic::invalid(
-            "spec.source.connector",
-            format!("unsupported source {other}"),
-        )),
+fn pg_error(code: &str, error: impl std::fmt::Display, remediation: &str) -> Diagnostic {
+    Diagnostic {
+        kind: platform_core::DiagnosticKind::Connector,
+        severity: platform_core::DiagnosticSeverity::Error,
+        code: code.into(),
+        message: error.to_string(),
+        path: None,
+        remediation: Some(remediation.into()),
     }
 }
 
-fn read_csv(path: &Path, config: &Value) -> Result<Vec<Row>, Diagnostic> {
-    let has_headers = match config.get("has_headers") {
-        Some(value) => value
-            .as_bool()
-            .ok_or_else(|| Diagnostic::invalid("csv.has_headers", "must be a boolean"))?,
-        None => true,
-    };
-    let delimiter = config
-        .get("delimiter")
-        .map(parse_delimiter)
-        .transpose()?
-        .unwrap_or(b',');
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(has_headers)
-        .delimiter(delimiter)
-        .from_path(path)
-        .map_err(|error| Diagnostic::invalid("csv.path", error.to_string()))?;
-    let headers = if has_headers {
-        reader
-            .headers()
-            .map_err(|error| Diagnostic::invalid("csv.headers", error.to_string()))?
-            .clone()
-    } else {
-        csv::StringRecord::new()
-    };
-    if has_headers && headers.iter().collect::<BTreeSet<_>>().len() != headers.len() {
-        return Err(Diagnostic::invalid(
-            "csv.headers",
-            "header names must be unique",
-        ));
-    }
-    reader
-        .records()
-        .map(|record| {
-            let record =
-                record.map_err(|error| Diagnostic::invalid("csv.record", error.to_string()))?;
-            let keys: Vec<String> = if has_headers {
-                headers.iter().map(str::to_owned).collect()
-            } else {
-                (1..=record.len())
-                    .map(|index| format!("column_{index}"))
+/// Writes batches to `PostgreSQL` inside one transaction. The connection is
+/// opened on the first non-empty batch; nothing is written when no rows arrive.
+struct PostgresSink {
+    table: String,
+    url: String,
+    keys: Vec<String>,
+    state: Option<(Client, postgres::Statement, Vec<String>)>,
+}
+
+impl PostgresSink {
+    fn new(pipeline: &Pipeline) -> Result<Self, Diagnostic> {
+        let table = safe_sql_identifier(&config_string(&pipeline.spec.sink, "table")?)?.to_owned();
+        let url = config_string(&pipeline.spec.sink, "url")?;
+        let keys = pipeline
+            .spec
+            .sink
+            .config
+            .get("keys")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |keys| {
+                keys.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
                     .collect()
-            };
-            Ok(keys
-                .iter()
-                .zip(record.iter())
-                .map(|(key, value)| (key.clone(), Value::String(value.to_owned())))
-                .collect())
+            });
+        Ok(Self {
+            table,
+            url,
+            keys,
+            state: None,
         })
-        .collect()
-}
-
-fn parse_delimiter(value: &Value) -> Result<u8, Diagnostic> {
-    let text = value
-        .as_str()
-        .ok_or_else(|| Diagnostic::invalid("csv.delimiter", "must be one ASCII character"))?;
-    if text.len() != 1 || !text.is_ascii() {
-        return Err(Diagnostic::invalid(
-            "csv.delimiter",
-            "must be one ASCII character",
-        ));
     }
-    Ok(text.as_bytes()[0])
-}
 
-fn read_json(path: &Path, config: &Value) -> Result<Vec<Row>, Diagnostic> {
-    let bytes =
-        std::fs::read(path).map_err(|error| Diagnostic::invalid("json.path", error.to_string()))?;
-    let max_bytes = config
-        .get("max_bytes")
-        .map(|value| {
-            value
-                .as_u64()
-                .ok_or_else(|| Diagnostic::invalid("json.max_bytes", "must be an unsigned integer"))
-        })
-        .transpose()?;
-    if let Some(limit) = max_bytes
-        && bytes.len() as u64 > limit
-    {
-        return Err(Diagnostic::invalid(
-            "json.max_bytes",
-            "input exceeds configured maximum size",
-        ));
-    }
-    let input = String::from_utf8(bytes)
-        .map_err(|error| Diagnostic::invalid("json.encoding", error.to_string()))?;
-    let projection = json_projection(config)?;
-    let values: Vec<Value> = if input.trim_start().starts_with('[') {
-        serde_json::from_str(&input)
-            .map_err(|error| Diagnostic::invalid("json", error.to_string()))?
-    } else {
-        input
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                serde_json::from_str(line)
-                    .map_err(|error| Diagnostic::invalid("jsonl", error.to_string()))
-            })
-            .collect::<Result<_, _>>()?
-    };
-    values
-        .into_iter()
-        .map(|value| {
-            value
-                .as_object()
-                .cloned()
-                .map(|object| project_json_object(object, projection.as_deref()))
-                .ok_or_else(|| Diagnostic::invalid("json", "each record must be an object"))
-        })
-        .collect()
-}
-
-fn json_projection(config: &Value) -> Result<Option<Vec<String>>, Diagnostic> {
-    config
-        .get("fields")
-        .map(|value| {
-            value
-                .as_array()
-                .ok_or_else(|| Diagnostic::invalid("json.fields", "must be an array of strings"))?
-                .iter()
-                .map(|field| {
-                    field.as_str().map(str::to_owned).ok_or_else(|| {
-                        Diagnostic::invalid("json.fields", "must be an array of strings")
-                    })
-                })
-                .collect()
-        })
-        .transpose()
-}
-
-fn project_json_object(
-    object: serde_json::Map<String, Value>,
-    projection: Option<&[String]>,
-) -> Row {
-    match projection {
-        Some(fields) => fields
+    fn write(&mut self, batch: &RecordBatch) -> Result<(), Diagnostic> {
+        let columns: Vec<String> = batch
+            .schema()
+            .fields()
             .iter()
-            .filter_map(|field| {
-                object
-                    .get(field)
-                    .cloned()
-                    .map(|value| (field.clone(), value))
-            })
-            .collect(),
-        None => object.into_iter().collect(),
+            .map(|f| f.name().clone())
+            .collect();
+        if self.state.is_none() {
+            let keys: Vec<&str> = self.keys.iter().map(String::as_str).collect();
+            validate_sink_columns(&columns, &keys)?;
+            if columns.is_empty() {
+                return Ok(());
+            }
+            let query = upsert_query(&self.table, &columns, &keys)?;
+            let mut client = Client::connect(&self.url, NoTls).map_err(|error| Diagnostic {
+                path: Some("spec.sink.config.url".into()),
+                ..pg_error(
+                    "PLAT-PG-001",
+                    error,
+                    "verify PostgreSQL is reachable and the connection URL is valid",
+                )
+            })?;
+            let remediation = "verify the sink schema, credentials, and write permissions";
+            client
+                .batch_execute("BEGIN")
+                .map_err(|e| pg_error("PLAT-PG-002", e, remediation))?;
+            let statement = client
+                .prepare(&query)
+                .map_err(|e| pg_error("PLAT-PG-002", e, remediation))?;
+            self.state = Some((client, statement, columns.clone()));
+        }
+        let Some((client, statement, expected)) = self.state.as_mut() else {
+            return Ok(());
+        };
+        if *expected != columns {
+            return Err(Diagnostic::invalid(
+                "sink schema",
+                "every batch must have the same columns before writing to PostgreSQL",
+            ));
+        }
+        for row in data_batch::rows::batch_to_rows(batch)? {
+            let values: Vec<Option<String>> = expected
+                .iter()
+                .map(|c| row.get(c).and_then(value_text))
+                .collect();
+            let params: Vec<&(dyn postgres::types::ToSql + Sync)> = values
+                .iter()
+                .map(|v| v as &(dyn postgres::types::ToSql + Sync))
+                .collect();
+            client.execute(statement, &params).map_err(|e| {
+                pg_error(
+                    "PLAT-PG-002",
+                    e,
+                    "verify the sink schema, credentials, and write permissions",
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn commit(self) -> Result<(), Diagnostic> {
+        if let Some((mut client, _, _)) = self.state {
+            client.batch_execute("COMMIT").map_err(|e| {
+                pg_error(
+                    "PLAT-PG-002",
+                    e,
+                    "the transaction was rolled back; rerun the pipeline",
+                )
+            })?;
+        }
+        Ok(())
     }
 }
 
-fn write_postgres(pipeline: &Pipeline, rows: &[Row]) -> Result<(), Diagnostic> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let table = safe_sql_identifier(&config_string(&pipeline.spec.sink, "table")?)?.to_owned();
-    let url = config_string(&pipeline.spec.sink, "url")?;
-    let keys = pipeline
-        .spec
-        .sink
-        .config
-        .get("keys")
-        .and_then(Value::as_array)
-        .map_or_else(Vec::new, |keys| {
-            keys.iter().filter_map(Value::as_str).collect::<Vec<_>>()
-        });
-    let columns = rows[0].keys().cloned().collect::<Vec<_>>();
-    validate_sink_rows(rows, &columns, &keys)?;
-    if columns.is_empty() {
-        return Ok(());
-    }
+fn upsert_query(table: &str, columns: &[String], keys: &[&str]) -> Result<String, Diagnostic> {
     let marks = (1..=columns.len())
-        .map(|index| format!("${index}"))
+        .map(|i| format!("${i}"))
         .collect::<Vec<_>>()
         .join(", ");
     let mut query = format!(
@@ -351,46 +366,10 @@ fn write_postgres(pipeline: &Pipeline, rows: &[Row]) -> Result<(), Diagnostic> {
         )
         .map_err(|error| Diagnostic::invalid("postgresql.query", error.to_string()))?;
     }
-    let mut client = Client::connect(&url, NoTls).map_err(|error| Diagnostic {
-        kind: platform_core::DiagnosticKind::Connector,
-        severity: platform_core::DiagnosticSeverity::Error,
-        code: "PLAT-PG-001".into(),
-        message: error.to_string(),
-        path: Some("spec.sink.config.url".into()),
-        remediation: Some("verify PostgreSQL is reachable and the connection URL is valid".into()),
-    })?;
-    let mut transaction = client
-        .transaction()
-        .map_err(|error| Diagnostic::invalid("postgresql.transaction", error.to_string()))?;
-    for row in rows {
-        let values = columns
-            .iter()
-            .map(|column| row.get(column).map_or_else(String::new, value_text))
-            .collect::<Vec<_>>();
-        let params = values
-            .iter()
-            .map(|value| value as &(dyn postgres::types::ToSql + Sync))
-            .collect::<Vec<_>>();
-        transaction
-            .execute(&query, &params)
-            .map_err(|error| Diagnostic {
-                kind: platform_core::DiagnosticKind::Connector,
-                severity: platform_core::DiagnosticSeverity::Error,
-                code: "PLAT-PG-002".into(),
-                message: error.to_string(),
-                path: None,
-                remediation: Some(
-                    "verify the sink schema, credentials, and write permissions".into(),
-                ),
-            })?;
-    }
-    transaction
-        .commit()
-        .map_err(|error| Diagnostic::invalid("postgresql.commit", error.to_string()))?;
-    Ok(())
+    Ok(query)
 }
 
-fn validate_sink_rows(rows: &[Row], columns: &[String], keys: &[&str]) -> Result<(), Diagnostic> {
+fn validate_sink_columns(columns: &[String], keys: &[&str]) -> Result<(), Diagnostic> {
     for column in columns {
         safe_sql_identifier(column)?;
     }
@@ -403,22 +382,15 @@ fn validate_sink_rows(rows: &[Row], columns: &[String], keys: &[&str]) -> Result
             ));
         }
     }
-    for (index, row) in rows.iter().enumerate() {
-        if row.len() != columns.len() || columns.iter().any(|column| !row.contains_key(column)) {
-            return Err(Diagnostic::invalid(
-                format!("sink.rows[{index}]"),
-                "all rows must have the same fields before writing to PostgreSQL",
-            ));
-        }
-    }
     Ok(())
 }
 
-fn value_text(value: &Value) -> String {
+/// Text parameter for a value; JSON null becomes SQL NULL.
+fn value_text(value: &Value) -> Option<String> {
     match value {
-        Value::String(value) => value.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
+        Value::Null => None,
+        Value::String(value) => Some(value.clone()),
+        other => Some(other.to_string()),
     }
 }
 
@@ -437,6 +409,14 @@ mod tests {
         )
     }
 
+    fn read_source(pipeline: &Pipeline) -> Result<Vec<executor_native::Row>, Diagnostic> {
+        let mut rows = Vec::new();
+        for batch in SourceReader::open(pipeline)? {
+            rows.extend(data_batch::rows::batch_to_rows(&batch?)?);
+        }
+        Ok(rows)
+    }
+
     #[test]
     fn execution_follows_the_physical_plan_not_the_spec() {
         let path = scratch_csv("plan", "name,active\nAda,true\nGrace,false\n");
@@ -448,7 +428,7 @@ mod tests {
         assert_eq!(planned.plan.operators.len(), 1);
         let rows = read_source(&planned.pipeline).unwrap();
         assert_eq!(
-            execute_plan_on_rows(rows.clone(), &planned.plan)
+            executor_native::execute_plan_on_rows(rows.clone(), &planned.plan)
                 .unwrap()
                 .len(),
             1
@@ -457,10 +437,17 @@ mod tests {
         // Changing the plan changes the result even though the spec is unchanged.
         let mut plan = planned.plan.clone();
         plan.operators.clear();
-        assert_eq!(execute_plan_on_rows(rows.clone(), &plan).unwrap().len(), 2);
+        assert_eq!(
+            executor_native::execute_plan_on_rows(rows.clone(), &plan)
+                .unwrap()
+                .len(),
+            2
+        );
         plan.executor = planner::ExecutorKind::DataFusion;
         assert_eq!(
-            execute_plan_on_rows(rows, &plan).unwrap_err().code,
+            executor_native::execute_plan_on_rows(rows, &plan)
+                .unwrap_err()
+                .code,
             "PLAT-EXEC-001"
         );
         std::fs::remove_file(path).unwrap();
@@ -520,42 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn csv_options_support_delimiters_and_headerless_input() {
-        let path = std::env::temp_dir().join(format!("platform-csv-{}.csv", std::process::id()));
-        std::fs::write(&path, "ada;42\n").unwrap();
-        let rows = read_csv(
-            &path,
-            &serde_json::json!({"delimiter": ";", "has_headers": false}),
-        )
-        .unwrap();
-        std::fs::remove_file(path).unwrap();
-        assert_eq!(rows[0]["column_1"], "ada");
-        assert_eq!(rows[0]["column_2"], "42");
-    }
-
-    #[test]
-    fn rejects_invalid_csv_delimiter() {
-        let error = parse_delimiter(&Value::String("::".into())).unwrap_err();
-        assert_eq!(error.path.as_deref(), Some("csv.delimiter"));
-    }
-
-    #[test]
-    fn json_reader_enforces_size_and_projects_fields() {
-        let path = std::env::temp_dir().join(format!("platform-json-{}.jsonl", std::process::id()));
-        std::fs::write(&path, "{\"name\":\"Ada\",\"age\":42}\n").unwrap();
-        let rows = read_json(
-            &path,
-            &serde_json::json!({"fields": ["name"], "max_bytes": 100}),
-        )
-        .unwrap();
-        let error = read_json(&path, &serde_json::json!({"max_bytes": 1})).unwrap_err();
-        std::fs::remove_file(path).unwrap();
-        assert_eq!(rows[0].len(), 1);
-        assert_eq!(rows[0]["name"], "Ada");
-        assert_eq!(error.path.as_deref(), Some("json.max_bytes"));
-    }
-
-    #[test]
     fn explain_and_dry_run_do_not_create_sink_effects() {
         let path =
             std::env::temp_dir().join(format!("platform-dry-run-{}.csv", std::process::id()));
@@ -573,15 +524,35 @@ mod tests {
     }
 
     #[test]
-    fn rejects_inconsistent_sink_batches_before_connecting() {
-        let rows = vec![
-            Row::from([("id".into(), 1.into()), ("name".into(), "Ada".into())]),
-            Row::from([("id".into(), 2.into())]),
-        ];
+    fn sink_checks_keys_and_maps_nulls() {
         let columns = vec!["id".into(), "name".into()];
-        let error = validate_sink_rows(&rows, &columns, &["missing"]).unwrap_err();
+        let error = validate_sink_columns(&columns, &["missing"]).unwrap_err();
         assert_eq!(error.path.as_deref(), Some("spec.sink.config.keys"));
-        let error = validate_sink_rows(&rows, &columns, &["id"]).unwrap_err();
-        assert_eq!(error.path.as_deref(), Some("sink.rows[1]"));
+        assert!(validate_sink_columns(&["bad;col".into()], &[]).is_err());
+        assert_eq!(value_text(&Value::Null), None);
+        assert_eq!(value_text(&serde_json::json!(7)).as_deref(), Some("7"));
+        assert_eq!(
+            upsert_query("people", &columns, &["id"]).unwrap(),
+            "INSERT INTO people (id, name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name"
+        );
+    }
+
+    #[test]
+    fn dry_run_streams_and_reports_quarantined_records() {
+        let path = scratch_csv(
+            "stream",
+            "name,active\nAda,true\nbroken\nGrace,true\nAda,true\n",
+        );
+        let yaml = lean_yaml(&path, "[{ type: deduplicate, keys: [name] }]").replace(
+            "config: { path:",
+            "config: { on_malformed: skip, batch_size: 1, path:",
+        );
+        let report = dry_run_yaml(&yaml).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            (report.rows_read, report.rows_after_transform),
+            (3, 2),
+            "dedup state spans batches"
+        );
     }
 }

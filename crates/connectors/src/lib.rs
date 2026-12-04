@@ -2,6 +2,7 @@
 pub mod api;
 pub mod csv;
 pub mod extensions;
+pub mod files;
 pub mod json;
 pub mod mysql;
 pub mod parquet;
