@@ -3,3 +3,4 @@
 *.bundle
 infra/tls/out/
 .cdp-state/
+.cdp-evidence/

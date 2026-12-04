@@ -216,7 +216,7 @@ impl Layout {
     }
 }
 
-fn base_query(client: &mut Client, config: &Value) -> Result<String, Diagnostic> {
+pub(crate) fn base_query(client: &mut Client, config: &Value) -> Result<String, Diagnostic> {
     match (
         config.get("table").and_then(Value::as_str),
         config.get("query").and_then(Value::as_str),

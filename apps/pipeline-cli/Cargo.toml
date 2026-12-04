@@ -24,6 +24,7 @@ platform-core = { path = "../../crates/platform-core" }
 state = { path = "../../crates/state" }
 transformation = { path = "../../crates/transformation" }
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

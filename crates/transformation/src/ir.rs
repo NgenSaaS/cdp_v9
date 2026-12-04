@@ -18,6 +18,8 @@ pub enum Operator {
     Deduplicate,
     Sort,
     Window,
+    /// Data quality rules (E7-2).
+    Quality,
     Sink,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -101,6 +103,16 @@ fn properties(
             }
         }
     }
+    if let Some(rules) = properties
+        .get("rules")
+        .and_then(serde_json::Value::as_array)
+    {
+        for (i, rule) in rules.iter().enumerate() {
+            if let Some(text) = rule.get("check") {
+                check(text, &format!("{here}.rules[{i}].check"))?;
+            }
+        }
+    }
     if transformation.kind == "derive" {
         let fields = properties
             .get("fields")
@@ -142,6 +154,7 @@ pub fn compile_pipeline(pipeline: &Pipeline) -> Result<CanonicalIr, String> {
             "deduplicate" => Operator::Deduplicate,
             "sort" => Operator::Sort,
             "window" => Operator::Window,
+            "quality" => Operator::Quality,
             other => return Err(format!("unsupported transformation type '{other}'")),
         };
         let node_id =

@@ -93,6 +93,40 @@ sink:
   - `replace` stages the rows, then truncates and refills the target in the same transaction. An empty input empties the target.
   - `append` adds rows and is the only mode where a rerun duplicates.
 
+### Quality rules, evidence and reconciliation
+
+```yaml
+transformations:
+  - type: quality
+    rules:
+      - { name: email_valid, check: "email like '%@%'", on_fail: quarantine }
+      - { name: one_row_per_id, unique: [id], on_fail: quarantine }
+      - { name: amount_positive, check: "amount > 0", on_fail: warn }
+      - { name: id_present, check: "id is not null", on_fail: fail }
+    quarantine: { table: quality_rejects }   # or { path: rejects.jsonl }; default: the run's evidence folder
+sink:
+  connector: postgresql
+  config:
+    table: orders
+    keys: [id]
+    reconcile: { keys: [id], sums: [amount], hash: [status, updated_at], ranges: 10, on_mismatch: fail }
+```
+
+- **Quality rules** come in three kinds:
+  - `warn` counts the failing rows and keeps them.
+  - `quarantine` removes the rows and stores each one with the rules it broke as reason codes.
+  - `fail` stops the run before anything is committed (`PLAT-QUAL-001`).
+- **Evidence:** every run, successful or not, writes `evidence.json` and a readable `evidence.html` to `CDP_EVIDENCE_DIR/<pipeline>/<run id>/` (default `.cdp-evidence`). The bundle covers:
+  - row counts, timings, the executor and plan hash, and the full explain;
+  - quality results;
+  - the checkpoint before and after, the sink mode and connection security;
+  - reconciliation and diagnostics.
+
+  It never contains row values or connection settings.
+- **Reconciliation:** for a PostgreSQL source, after the commit the run compares the full source with the target. For each key range it checks row counts, column sums and an order-independent hash.
+  - The result is the sign-off table in `evidence.html`.
+  - With `on_mismatch: fail`, the run is marked failed (`PLAT-RECON-001`). The data stays committed and the bundle shows which ranges differ.
+
 ## Workspace layout
 
 | Crate | Responsibility |
