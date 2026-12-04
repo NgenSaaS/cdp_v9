@@ -63,6 +63,32 @@ pub struct Reconciliation {
     pub passed: bool,
 }
 
+/// What the run cost.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Resources {
+    /// Rows read per second over the read, transform and write phase.
+    pub rows_per_second: Option<u64>,
+    /// Peak resident memory of the process (`VmHWM`, Linux only).
+    pub peak_rss_bytes: Option<u64>,
+}
+
+impl Resources {
+    /// The process's peak resident memory so far, where the OS reports it.
+    #[must_use]
+    pub fn peak_rss_bytes() -> Option<u64> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let kib: u64 = status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmHWM:"))?
+            .trim()
+            .trim_end_matches("kB")
+            .trim()
+            .parse()
+            .ok()?;
+        Some(kib * 1024)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Evidence {
     pub version: String,
@@ -73,6 +99,8 @@ pub struct Evidence {
     pub started_at: String,
     pub finished_at: String,
     pub timings_ms: BTreeMap<String, u64>,
+    /// Throughput and memory, for capacity planning and the R1 benchmarks.
+    pub resources: Resources,
     pub counts: Counts,
     pub executor: String,
     pub plan_hash: String,
@@ -241,6 +269,16 @@ impl Evidence {
             ),
         ] {
             let _ = write!(out, "<tr><td>{label}</td><td>{}</td></tr>", escape(&value));
+        }
+        if let Some(rate) = self.resources.rows_per_second {
+            let _ = write!(out, "<tr><td>Rows per second</td><td>{rate}</td></tr>");
+        }
+        if let Some(bytes) = self.resources.peak_rss_bytes {
+            let _ = write!(
+                out,
+                "<tr><td>Peak memory</td><td>{} MiB</td></tr>",
+                bytes / (1024 * 1024)
+            );
         }
         for (phase, ms) in &self.timings_ms {
             let _ = write!(

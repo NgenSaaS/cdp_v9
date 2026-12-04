@@ -320,6 +320,14 @@ pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec
     let result = run_inner(input, options, &run_id, &mut evidence)
         .map_err(|errors| errors.iter().map(Diagnostic::redacted).collect::<Vec<_>>());
     evidence.finished_at = now_rfc3339();
+    evidence.resources.peak_rss_bytes = crate::evidence::Resources::peak_rss_bytes();
+    if let Some(ms) = evidence
+        .timings_ms
+        .get("read_transform_write")
+        .filter(|ms| **ms > 0)
+    {
+        evidence.resources.rows_per_second = Some(evidence.counts.read.saturating_mul(1000) / ms);
+    }
     let mut result = match result {
         Ok(report) => {
             evidence.status = "succeeded".into();
