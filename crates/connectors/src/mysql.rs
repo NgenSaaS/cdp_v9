@@ -1,4 +1,4 @@
-//! MySQL/MariaDB contract extension. Runtime activation is feature-gated until its executor is installed.
+//! MySQL/MariaDB connector descriptor; the runtime is in `mysql_io` (E5-2).
 use crate::api::{Capability, Connector, ConnectorContract, ConnectorDescriptor};
 use platform_core::Diagnostic;
 pub struct MySqlConnector;
@@ -12,14 +12,14 @@ impl Connector for MySqlConnector {
                     name: "read".into(),
                     supported: true,
                     parameters: vec![],
-                    limitations: vec!["runtime feature required".into()],
+                    limitations: vec![],
                     evidence: vec!["contract suite".into()],
                 },
                 Capability {
                     name: "write".into(),
                     supported: true,
                     parameters: vec![],
-                    limitations: vec!["runtime feature required".into()],
+                    limitations: vec![],
                     evidence: vec!["contract suite".into()],
                 },
                 Capability {
@@ -31,9 +31,9 @@ impl Connector for MySqlConnector {
                 },
                 Capability {
                     name: "predicate_pushdown".into(),
-                    supported: true,
+                    supported: false,
                     parameters: vec![],
-                    limitations: vec!["source-supported functions only".into()],
+                    limitations: vec!["filters run in the executor".into()],
                     evidence: vec!["planner contract".into()],
                 },
             ],
@@ -62,7 +62,7 @@ impl Connector for MySqlConnector {
                 "connector.read".into(),
                 "connector.write".into(),
             ],
-            limitations: vec!["runtime feature required".into()],
+            limitations: vec![],
             conformance_evidence: vec!["descriptor contract tests".into()],
         }
     }

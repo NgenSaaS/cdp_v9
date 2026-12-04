@@ -34,6 +34,7 @@ pub(crate) struct Progress {
 enum Sink {
     Postgres(Box<connectors::pg::PostgresSink>),
     Parquet(Box<connectors::formats::ParquetSink>),
+    MySql(Box<connectors::mysql_io::MySqlSink>),
 }
 
 impl Sink {
@@ -41,12 +42,14 @@ impl Sink {
         match self {
             Self::Postgres(sink) => sink.write(batch),
             Self::Parquet(sink) => sink.write(batch),
+            Self::MySql(sink) => sink.write(batch),
         }
     }
 
     fn commit(self) -> Result<connectors::pg::SinkReport, Diagnostic> {
         match self {
             Self::Postgres(sink) => sink.commit(),
+            Self::MySql(sink) => sink.commit(),
             Self::Parquet(sink) => sink.commit().map(|rows| connectors::pg::SinkReport {
                 rows_copied: rows,
                 rows_affected: rows,
@@ -331,13 +334,18 @@ fn run_inner(
     evidence.previous_checkpoint = previous.as_ref().and_then(|c| c.position.clone());
     resume(&mut planned.pipeline, previous.as_ref());
     let sink_config = planned.pipeline.spec.sink.config.clone();
-    let postgres_sink = planned.pipeline.spec.sink.connector == "postgresql";
-    let url = if postgres_sink {
+    let sink_kind = planned.pipeline.spec.sink.connector.clone();
+    let postgres_sink = sink_kind == "postgresql";
+    let url = if postgres_sink || sink_kind == "mysql" {
         config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?
     } else {
         String::new()
     };
-    let mut sink = if postgres_sink {
+    let mut sink = if sink_kind == "mysql" {
+        Sink::MySql(Box::new(
+            connectors::mysql_io::MySqlSink::new(url.clone(), &sink_config).map_err(wrap)?,
+        ))
+    } else if postgres_sink {
         Sink::Postgres(Box::new(
             connectors::pg::PostgresSink::new(url.clone(), &sink_config).map_err(wrap)?,
         ))
