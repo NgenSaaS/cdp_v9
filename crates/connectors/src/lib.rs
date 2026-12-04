@@ -7,6 +7,7 @@ pub mod files;
 pub mod formats;
 pub mod json;
 pub mod mysql;
+pub mod mysql_io;
 pub mod parquet;
 pub mod pg;
 pub mod postgres;

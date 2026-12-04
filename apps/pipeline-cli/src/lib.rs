@@ -410,6 +410,7 @@ impl Iterator for FileFeed {
 /// A source connector producing Arrow batches.
 pub enum SourceReader {
     Files(Box<FileFeed>),
+    MySql(Box<connectors::mysql_io::MySqlReader>),
     Postgres(Box<connectors::pg::PostgresReader>),
 }
 
@@ -426,6 +427,10 @@ impl SourceReader {
                 connectors::pg::PostgresReader::open(config_string(source, "url")?, config)
                     .map(|reader| Self::Postgres(Box::new(reader)))
             }
+            "mysql" => {
+                connectors::mysql_io::MySqlReader::open(&config_string(source, "url")?, config)
+                    .map(|reader| Self::MySql(Box::new(reader)))
+            }
             connector => FileFeed::open(connector, &config_string(source, "path")?, config)
                 .map(|feed| Self::Files(Box::new(feed))),
         }
@@ -436,6 +441,7 @@ impl SourceReader {
     pub fn cursor(&self) -> Option<String> {
         match self {
             Self::Postgres(reader) => reader.cursor(),
+            Self::MySql(reader) => reader.cursor(),
             Self::Files(_) => None,
         }
     }
@@ -445,7 +451,7 @@ impl SourceReader {
     pub fn files(&self) -> Vec<std::path::PathBuf> {
         match self {
             Self::Files(feed) => feed.files().to_vec(),
-            Self::Postgres(_) => Vec::new(),
+            Self::Postgres(_) | Self::MySql(_) => Vec::new(),
         }
     }
 
@@ -454,6 +460,10 @@ impl SourceReader {
         match self {
             Self::Files(feed) => feed.stats(),
             Self::Postgres(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
+            Self::MySql(reader) => ReadStats {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
             },
@@ -467,6 +477,7 @@ impl Iterator for SourceReader {
         match self {
             Self::Files(feed) => feed.next(),
             Self::Postgres(reader) => reader.next(),
+            Self::MySql(reader) => reader.next(),
         }
     }
 }

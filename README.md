@@ -113,6 +113,20 @@ sink:
   - Plaintext is only for `localhost`, or with `CDP_ALLOW_INSECURE_TLS=1` in development.
   - `PLAT-TLS-001` refuses `sslmode=disable` for a remote host.
 
+### MySQL and MariaDB
+
+`connector: mysql` works as a source and as a sink, with the same settings as PostgreSQL:
+- **Source:** `table` or `query`, `columns`, and `incremental: {column, after, lookback}`, where `lookback` is a number or text like `'10 minutes'`.
+- **Sink:** `table`, `keys` (upsert with `ON DUPLICATE KEY UPDATE`; the last row for a key wins), and `mode: append | upsert | replace`. All writes commit in one transaction.
+- **Types:**
+  - `DECIMAL` and `BIGINT UNSIGNED` stay exact.
+  - `DATETIME(6)` keeps microseconds.
+  - `TIMESTAMP` is read and written in UTC.
+  - Zero dates (`0000-00-00`) are read as null.
+- **Sessions** run in UTC with strict SQL mode, so a bad value fails the run instead of being truncated. The error names the column, never the value.
+- **TLS:** remote hosts need verified TLS, with an optional `tls_ca_file`.
+- **Not yet:** partitioned parallel reads, since MySQL can't share a snapshot across connections.
+
 ### Run state, incremental loads and reruns
 
 - **One owner per pipeline:** a run takes the pipeline's lease first, and a second runner gets `PLAT-STATE-001`.
