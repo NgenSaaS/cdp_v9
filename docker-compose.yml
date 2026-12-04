@@ -50,10 +50,11 @@ services:
   s3:
     profiles: [it]
     image: chrislusf/seaweedfs:latest
-    command: server -s3 -dir=/data
+    command: server -s3 -dir=/data -ip.bind=0.0.0.0
     ports: ["59000:8333"]
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO /dev/null http://localhost:8333/healthz || exit 1"]
+      # Any HTTP answer (even 403 without credentials) means the S3 listener is up.
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -q 'HTTP/'"]
       interval: 3s
       timeout: 3s
       retries: 40
