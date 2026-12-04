@@ -72,7 +72,9 @@ fn odbc_source_and_sink() {
         format!("{{ connector: odbc, config: {{ url: 'secret://env/CDP_IT_ODBC_URL', {cfg} }} }}")
     };
     let native = |cfg: &str| {
-        format!("{{ connector: postgresql, config: {{ url: 'secret://env/CDP_IT_PG_URL', {cfg} }} }}")
+        format!(
+            "{{ connector: postgresql, config: {{ url: 'secret://env/CDP_IT_PG_URL', {cfg} }} }}"
+        )
     };
 
     // ODBC source: types, incremental cursor and lookback.
@@ -101,7 +103,10 @@ fn odbc_source_and_sink() {
     assert_eq!(row.get::<_, Option<String>>(0).as_deref(), Some("1234.50"));
     assert_eq!(row.get::<_, Option<f64>>(1), Some(0.25));
     assert_eq!(row.get::<_, Option<bool>>(2), Some(true));
-    assert_eq!(row.get::<_, Option<String>>(3).as_deref(), Some("1815-12-10"));
+    assert_eq!(
+        row.get::<_, Option<String>>(3).as_deref(),
+        Some("1815-12-10")
+    );
     assert_eq!(
         row.get::<_, Option<String>>(4).as_deref(),
         Some("2024-03-01 10:00:00.123456")
@@ -164,13 +169,20 @@ fn odbc_source_and_sink() {
         "{}",
         errors[0].message
     );
-    assert!(!errors[0].message.contains("\"x\""), "the value is never shown");
+    assert!(
+        !errors[0].message.contains("\"x\""),
+        "the value is never shown"
+    );
 
     run_yaml_with(&write("odbc-replace", ", mode: replace"), &options).expect("replace");
-    assert_eq!(count(&mut db), 2, "replace swaps the rows in one transaction");
+    assert_eq!(
+        count(&mut db),
+        2,
+        "replace swaps the rows in one transaction"
+    );
 
-    let upsert = run_yaml_with(&write("odbc-upsert", ", keys: [id]"), &options)
-        .expect_err("upsert refused");
+    let upsert =
+        run_yaml_with(&write("odbc-upsert", ", keys: [id]"), &options).expect_err("upsert refused");
     assert_eq!(upsert[0].code, "PLAT-ODBC-002");
 
     db.batch_execute(&format!("DROP TABLE {source}, {copy}, {target}"))
