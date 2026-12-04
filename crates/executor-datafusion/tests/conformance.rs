@@ -3,8 +3,8 @@
 //! with nulls, ties, unicode, decimals and timestamps spread over several
 //! batches; and the relational operators that only `DataFusion` runs match
 //! golden outputs.
-// Golden tables read best as one function each; typed arrays read best as from_iter.
-#![allow(clippy::too_many_lines, clippy::from_iter_instead_of_collect)]
+// Golden tables read best as one function each.
+#![allow(clippy::too_many_lines)]
 use data_batch::arrow::array::{
     ArrayRef, BooleanArray, Decimal128Array, Float64Array, Int64Array, RecordBatch, StringArray,
     TimestampMicrosecondArray,
@@ -138,18 +138,22 @@ fn input() -> Vec<RecordBatch> {
             let rows = &ROWS[range];
             let columns: Vec<ArrayRef> = vec![
                 Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.0))),
-                Arc::new(StringArray::from_iter(rows.iter().map(|r| r.1))),
-                Arc::new(StringArray::from_iter(rows.iter().map(|r| r.2))),
-                Arc::new(Float64Array::from_iter(rows.iter().map(|r| r.3))),
+                Arc::new(rows.iter().map(|r| r.1).collect::<StringArray>()),
+                Arc::new(rows.iter().map(|r| r.2).collect::<StringArray>()),
+                Arc::new(rows.iter().map(|r| r.3).collect::<Float64Array>()),
                 Arc::new(
-                    Decimal128Array::from_iter(rows.iter().map(|r| r.4))
+                    rows.iter()
+                        .map(|r| r.4)
+                        .collect::<Decimal128Array>()
                         .with_precision_and_scale(12, 2)
                         .unwrap(),
                 ),
-                Arc::new(BooleanArray::from_iter(rows.iter().map(|r| r.5))),
-                Arc::new(TimestampMicrosecondArray::from_iter(
-                    rows.iter().map(|r| r.6),
-                )),
+                Arc::new(rows.iter().map(|r| r.5).collect::<BooleanArray>()),
+                Arc::new(
+                    rows.iter()
+                        .map(|r| r.6)
+                        .collect::<TimestampMicrosecondArray>(),
+                ),
             ];
             RecordBatch::try_new(schema(), columns).unwrap()
         })
