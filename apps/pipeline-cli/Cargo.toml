@@ -10,6 +10,10 @@ publish.workspace = true
 name = "pipeline-cli"
 path = "src/main.rs"
 
+[features]
+# Integration tests against docker compose --profile it (see tests/integration.rs).
+it = []
+
 [dependencies]
 executor-native = { path = "../../crates/executor-native" }
 pipeline-model = { path = "../../crates/pipeline-model" }
