@@ -656,6 +656,7 @@ pub fn lookup(name: &str) -> Option<&'static FunctionSpec> {
 /// registry so the page cannot drift from the code.
 #[must_use]
 pub fn reference_table() -> String {
+    use std::fmt::Write as _;
     let param = |p: Param| match p {
         Param::Any => "any",
         Param::String => "text",
@@ -706,13 +707,14 @@ pub fn reference_table() -> String {
             } else {
                 " Changes between runs."
             };
-            out.push_str(&format!(
-                "| `{}` | {} | {returns} | {} | {}.{volatile} |\n",
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {returns} | {} | {}.{volatile} |",
                 spec.name,
                 args.join(", "),
                 spec.nulls,
                 spec.description
-            ));
+            );
         }
     }
     out
