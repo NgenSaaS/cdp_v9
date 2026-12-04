@@ -46,19 +46,17 @@ services:
       timeout: 5s
       retries: 40
 
-  minio:
+  # S3-compatible object store. MinIO stopped publishing its image on Docker Hub.
+  s3:
     profiles: [it]
-    image: minio/minio:latest
-    command: server /data --console-address :9001
-    environment:
-      MINIO_ROOT_USER: platform
-      MINIO_ROOT_PASSWORD: platform-secret
-    ports: ["59000:9000"]
+    image: chrislusf/seaweedfs:latest
+    command: server -s3 -dir=/data
+    ports: ["59000:8333"]
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || exit 1"]
+      test: ["CMD-SHELL", "wget -qO /dev/null http://localhost:8333/healthz || exit 1"]
       interval: 3s
       timeout: 3s
-      retries: 30
+      retries: 40
 
   nats:
     profiles: [it]
