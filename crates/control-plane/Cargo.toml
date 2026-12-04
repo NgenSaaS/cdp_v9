@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 [dependencies]
-metadata = { path = "../metadata" }
+governance = { path = "../governance" }
 pipeline-model = { path = "../pipeline-model" }
 platform-core = { path = "../platform-core" }
 serde.workspace = true

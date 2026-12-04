@@ -24,3 +24,22 @@ cargo run -p pipeline-cli -- migrate old-pipeline.yaml > pipeline.yaml
 ```
 
 Pipelines use the `platform/v2` contract (ADR-0010): `profile` (capability set), `lifecycle` (`one_time`, `scheduled`, `continuous`) and optional `execution` (`batch`, `incremental`, `streaming`, `hybrid`), or a `solution` template that fills them in. Credentials are never written inline: `secret://<name>` reads `CDP_SECRET_<NAME>` from the environment, and `secret://<provider>/<key>` names a provider explicitly. See `docs/TARGET_ARCHITECTURE.md` and `docs/IMPLEMENTATION_PLAN.md`.
+
+## Workspace layout
+
+| Crate | Responsibility |
+|---|---|
+| `platform-core` | Identifiers, diagnostics, secrets |
+| `pipeline-model` | `platform/v2` contract, migrations, validation |
+| `transformation` | Expression AST, DSL, canonical IR |
+| `data-batch` | Arrow version pin, type mapping, batch streams (ADR-0009) |
+| `connectors` | Connector contract, registry, built-in connectors |
+| `planner` | Capability-aware physical planning |
+| `executor-api`, `executor-native` | Executor contract; Lean operators on Arrow |
+| `state` | Checkpoints, CDC replay guards, streaming primitives |
+| `governance` | Lineage, quality, metadata, observability, data products |
+| `lakehouse` | Snapshot tables |
+| `control-plane` | Registry, runs, audit, RBAC |
+| `apps/pipeline-cli` | Runner library and the `pipeline` CLI |
+
+`scripts/check-deps.py` enforces the allowed dependency direction in CI.

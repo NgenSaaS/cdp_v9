@@ -1,9 +1,9 @@
 //! Capability-aware physical planner; it never changes canonical semantics.
-use connector_api::{ConnectorDescriptor, capability, required_capability, validate_descriptor};
+use connectors::api::{ConnectorDescriptor, capability, required_capability, validate_descriptor};
 use pipeline_model::Profile;
 use platform_core::Diagnostic;
 use serde::{Deserialize, Serialize};
-use transformation_ir::CanonicalIr;
+use transformation::ir::CanonicalIr;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExecutorKind {
     NativeRust,
@@ -344,9 +344,9 @@ pub fn plan_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use connector_api::Capability;
+    use connectors::api::Capability;
     use platform_core::Identifier;
-    use transformation_ir::{CanonicalIr, IrNode, Operator};
+    use transformation::ir::{CanonicalIr, IrNode, Operator};
     fn descriptor(name: &str, caps: Vec<Capability>) -> ConnectorDescriptor {
         ConnectorDescriptor {
             identity: name.into(),

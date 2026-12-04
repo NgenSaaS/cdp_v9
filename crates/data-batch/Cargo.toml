@@ -10,7 +10,7 @@ publish.workspace = true
 arrow.workspace = true
 futures.workspace = true
 platform-core = { path = "../platform-core" }
-transformation-ast = { path = "../transformation-ast" }
+transformation = { path = "../transformation" }
 serde_json.workspace = true
 [dev-dependencies]
 tokio.workspace = true

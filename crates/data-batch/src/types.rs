@@ -26,7 +26,7 @@ use arrow::datatypes::{
 use platform_core::Diagnostic;
 use std::collections::HashMap;
 use std::sync::Arc;
-use transformation_ast::{DataType, Field};
+use transformation::ast::{DataType, Field};
 
 /// Arrow field-metadata key carrying the semantic type where Arrow is ambiguous.
 pub const SEMANTIC_KEY: &str = "cdp.semantic";

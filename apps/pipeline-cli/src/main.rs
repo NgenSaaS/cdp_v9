@@ -52,7 +52,7 @@ fn main() {
     match cli.command {
         Command::Validate { file } => {
             let input = read_input(&file);
-            match pipeline_runner::validate_yaml_with_warnings(&input) {
+            match pipeline_cli::validate_yaml_with_warnings(&input) {
                 Ok((pipeline, warnings)) => {
                     for warning in warnings {
                         eprintln!("warning {warning}");
@@ -70,7 +70,7 @@ fn main() {
                 Err(diagnostics) => print_diagnostics(diagnostics),
             }
         }
-        Command::Migrate { file } => match pipeline_runner::migrate_yaml(&read_input(&file)) {
+        Command::Migrate { file } => match pipeline_cli::migrate_yaml(&read_input(&file)) {
             Ok((yaml, notes)) => {
                 for note in notes {
                     eprintln!("note {note}");
@@ -79,11 +79,11 @@ fn main() {
             }
             Err(diagnostics) => print_diagnostics(diagnostics),
         },
-        Command::Explain { file } => match pipeline_runner::explain_yaml(&read_input(&file)) {
+        Command::Explain { file } => match pipeline_cli::explain_yaml(&read_input(&file)) {
             Ok(explain) => println!("{explain}"),
             Err(diagnostics) => print_diagnostics(diagnostics),
         },
-        Command::DryRun { file } => match pipeline_runner::dry_run_yaml(&read_input(&file)) {
+        Command::DryRun { file } => match pipeline_cli::dry_run_yaml(&read_input(&file)) {
             Ok(report) => println!(
                 "dry-run rows_read={} rows_after_transform={} ir_nodes={}",
                 report.rows_read, report.rows_after_transform, report.ir_nodes
@@ -92,7 +92,7 @@ fn main() {
         },
         Command::Run { file } => {
             let input = read_input(&file);
-            match pipeline_runner::run_yaml(&input) {
+            match pipeline_cli::run_yaml(&input) {
                 Ok(report) => println!(
                     "completed rows_read={} rows_written={} ir_nodes={}",
                     report.rows_read, report.rows_written, report.ir_nodes

@@ -1,5 +1,5 @@
 //! Versioned control-plane service contract. HTTP/RBAC adapters depend on this crate, never the reverse.
-use metadata::{AuditEvent, audit};
+use governance::metadata::{AuditEvent, audit};
 use pipeline_model::Pipeline;
 use platform_core::Identifier;
 use serde::{Deserialize, Serialize};
