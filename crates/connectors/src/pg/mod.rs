@@ -13,6 +13,7 @@
 //!   and in parallel partitions over an integer column, all partitions
 //!   reading one exported snapshot.
 pub mod codec;
+pub mod reconcile;
 pub mod sink;
 pub mod source;
 
@@ -199,6 +200,82 @@ pub(crate) fn table(client: &mut Client, name: &str) -> Result<Table, Diagnostic
 #[must_use]
 pub fn quote(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+/// A table collecting rows rejected by quality rules. Created when missing
+/// as `(quarantined_at, run_id, pipeline, reasons text[], record jsonb)`.
+pub struct QuarantineTable {
+    client: Client,
+    quoted: String,
+}
+
+impl QuarantineTable {
+    /// Opens (and creates) the table; `name` is `table` or `schema.table` of
+    /// letters, digits and underscores.
+    ///
+    /// # Errors
+    /// Returns a diagnostic for an invalid name or a database error.
+    pub fn open(url: &str, config: &Value, name: &str) -> Result<Self, Diagnostic> {
+        let parts: Vec<&str> = name.split('.').collect();
+        if parts.len() > 2
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        {
+            return Err(Diagnostic::invalid(
+                "quality.quarantine.table",
+                "use table or schema.table with letters, digits and underscores",
+            ));
+        }
+        let quoted = parts
+            .iter()
+            .map(|p| quote(&p.to_ascii_lowercase()))
+            .collect::<Vec<_>>()
+            .join(".");
+        let (mut client, _) = connect(url, config)?;
+        client
+            .batch_execute(&format!(
+                "CREATE TABLE IF NOT EXISTS {quoted} (
+                    quarantined_at timestamptz NOT NULL DEFAULT now(), run_id text NOT NULL,
+                    pipeline text NOT NULL, reasons text[] NOT NULL, record jsonb NOT NULL)"
+            ))
+            .map_err(|e| {
+                db_error(
+                    "PLAT-QUAL-003",
+                    &e,
+                    "check permissions to create the quarantine table",
+                )
+            })?;
+        Ok(Self { client, quoted })
+    }
+
+    /// Appends rows: `(reasons, record as JSON text)`.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn write(
+        &mut self,
+        run_id: &str,
+        pipeline: &str,
+        rows: &[(Vec<String>, String)],
+    ) -> Result<(), Diagnostic> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let reasons: Vec<String> = rows.iter().map(|(r, _)| r.join(",")).collect();
+        let records: Vec<String> = rows.iter().map(|(_, j)| j.clone()).collect();
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {} (run_id, pipeline, reasons, record)
+                     SELECT $1, $2, string_to_array(r, ','), j::jsonb FROM unnest($3::text[], $4::text[]) AS u(r, j)",
+                    self.quoted
+                ),
+                &[&run_id, &pipeline, &reasons, &records],
+            )
+            .map_err(|e| db_error("PLAT-QUAL-003", &e, "check the quarantine table"))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

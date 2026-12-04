@@ -1,7 +1,5 @@
 use connectors::files::{CsvBatchReader, JsonBatchReader, ReadStats};
 use data_batch::arrow::record_batch::RecordBatch;
-use executor_native::arrow_ops::StreamingTransform;
-use executor_native::operators_for_plan;
 use pipeline_model::Pipeline;
 use platform_core::Diagnostic;
 use serde_json::Value;
@@ -44,6 +42,10 @@ pub struct RunReport {
     /// The committed incremental cursor, if any.
     pub checkpoint: Option<String>,
     pub run_id: String,
+    /// Rows removed by quality rules.
+    pub quarantined: u64,
+    /// The run's evidence bundle directory.
+    pub evidence: Option<std::path::PathBuf>,
     pub ir_nodes: usize,
 }
 
@@ -97,7 +99,9 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
     Ok(Planned { pipeline, ir, plan })
 }
 
+pub mod evidence;
 pub mod explain;
+mod run;
 
 /// Partitions the source asks for (`partition.partitions`), if any.
 fn requested_partitions(pipeline: &Pipeline) -> Option<u32> {
@@ -157,10 +161,12 @@ pub fn dry_run_yaml_with(
         .load(planned.pipeline.metadata.name.as_str())
         .map_err(|error| vec![error])?;
     resume(&mut planned.pipeline, previous.as_ref());
-    let (stats, rows_out, _) = execute(&planned, |_| Ok(())).map_err(|error| vec![error])?;
+    let mut progress = run::Progress::default();
+    run::execute(&planned, &mut progress, |_| Ok(()), &mut |_, _| Ok(()))
+        .map_err(|error| vec![error])?;
     Ok(DryRunReport {
-        rows_read: count(stats.records_read),
-        rows_after_transform: rows_out,
+        rows_read: count(progress.stats.records_read),
+        rows_after_transform: progress.rows_out,
         ir_nodes: planned.ir.nodes.len(),
     })
 }
@@ -205,6 +211,8 @@ impl StateLocation {
 #[derive(Clone, Debug)]
 pub struct RunOptions {
     pub state: StateLocation,
+    /// Root of the evidence bundles: `CDP_EVIDENCE_DIR`, else `.cdp-evidence`.
+    pub evidence_dir: std::path::PathBuf,
     /// Test hook: stop as if the process died right after the sink committed
     /// and before the checkpoint was saved.
     #[doc(hidden)]
@@ -215,6 +223,8 @@ impl Default for RunOptions {
     fn default() -> Self {
         Self {
             state: StateLocation::from_env(),
+            evidence_dir: std::env::var("CDP_EVIDENCE_DIR")
+                .map_or_else(|_| ".cdp-evidence".into(), Into::into),
             fail_after_sink: false,
         }
     }
@@ -222,7 +232,7 @@ impl Default for RunOptions {
 
 /// An incremental source without an explicit `after` resumes from the
 /// committed cursor.
-fn resume(pipeline: &mut Pipeline, previous: Option<&state::store::StoredCheckpoint>) {
+pub(crate) fn resume(pipeline: &mut Pipeline, previous: Option<&state::store::StoredCheckpoint>) {
     let position = previous.and_then(|c| c.position.clone());
     if let (Some(position), Some(incremental)) = (
         position,
@@ -238,14 +248,14 @@ fn resume(pipeline: &mut Pipeline, previous: Option<&state::store::StoredCheckpo
     }
 }
 
-fn run_id() -> String {
+pub(crate) fn run_id() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("{nanos:x}-{:x}", std::process::id())
 }
 
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -259,60 +269,9 @@ pub fn run_yaml(input: &str) -> Result<RunReport, Vec<Diagnostic>> {
     run_yaml_with(input, &RunOptions::default())
 }
 
-/// Runs a pipeline under its lease:
-/// 1. take the lease (a second runner gets `PLAT-STATE-001`);
-/// 2. resume an incremental source from the committed cursor;
-/// 3. stream source -> plan -> sink, which commits in one transaction;
-/// 4. only then commit the new checkpoint (fenced by the lease token).
-///
-/// A crash between 3 and 4 re-reads from the old cursor next time; keyed
-/// upserts make that rerun change nothing that already arrived.
-pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec<Diagnostic>> {
-    let wrap = |error| vec![error];
-    let mut planned = plan_yaml(input)?;
-    let name = planned.pipeline.metadata.name.as_str().to_owned();
-    let mut store = options.state.open().map_err(wrap)?;
-    let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "local".into());
-    let lease = store
-        .acquire(&name, &format!("{host}:{}", std::process::id()))
-        .map_err(wrap)?;
-    let previous = store.load(&name).map_err(wrap)?;
-    resume(&mut planned.pipeline, previous.as_ref());
-    let url = config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?;
-    let mut sink =
-        connectors::pg::PostgresSink::new(url, &planned.pipeline.spec.sink.config).map_err(wrap)?;
-    let (stats, rows_out, cursor) = execute(&planned, |batch| sink.write(batch)).map_err(wrap)?;
-    let report = sink.commit().map_err(wrap)?;
-    if options.fail_after_sink {
-        return Err(vec![
-            Diagnostic::invalid("run", "simulated crash after the sink commit")
-                .with_code("PLAT-TEST-001"),
-        ]);
-    }
-    let position = cursor.or_else(|| previous.and_then(|c| c.position));
-    let run_id = run_id();
-    let checkpoint = state::store::StoredCheckpoint {
-        version: state::store::CHECKPOINT_VERSION.into(),
-        pipeline: name,
-        position: position.clone(),
-        run_id: run_id.clone(),
-        fencing_token: lease.fencing_token,
-        rows: report.rows_copied,
-        committed_at: now_rfc3339(),
-    };
-    store.commit(&lease, &checkpoint).map_err(wrap)?;
-    store.release(lease).map_err(wrap)?;
-    Ok(RunReport {
-        rows_read: count(stats.records_read),
-        rows_written: rows_out,
-        rows_affected: usize::try_from(report.rows_affected).unwrap_or(usize::MAX),
-        ir_nodes: planned.ir.nodes.len(),
-        checkpoint: position,
-        run_id,
-    })
-}
+pub use run::run_yaml_with;
 
-fn count(n: u64) -> usize {
+pub(crate) fn count(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
@@ -380,36 +339,12 @@ impl Iterator for SourceReader {
     }
 }
 
-/// Streams the source through the plan's operators into `sink`.
-/// Returns the source counters and the number of rows handed to the sink.
-fn execute(
-    planned: &Planned,
-    mut sink: impl FnMut(&RecordBatch) -> Result<(), Diagnostic>,
-) -> Result<(ReadStats, usize, Option<String>), Diagnostic> {
-    let mut transform = StreamingTransform::new(operators_for_plan(&planned.plan)?);
-    let mut source = SourceReader::open(&planned.pipeline)?;
-    let mut rows_out = 0;
-    let mut emit = |batch: RecordBatch| -> Result<(), Diagnostic> {
-        if batch.num_rows() > 0 {
-            rows_out += batch.num_rows();
-            sink(&batch)?;
-        }
-        Ok(())
-    };
-    for batch in source.by_ref() {
-        if let Some(out) = transform.push(batch?)? {
-            emit(out)?;
-        }
-    }
-    for out in transform.finish()? {
-        emit(out)?;
-    }
-    Ok((source.stats(), rows_out, source.cursor()))
-}
-
 /// Reads a string config value, resolving `secret://` references through the
 /// environment provider. The value is exposed only at the connector boundary.
-fn config_string(endpoint: &pipeline_model::Endpoint, key: &str) -> Result<String, Diagnostic> {
+pub(crate) fn config_string(
+    endpoint: &pipeline_model::Endpoint,
+    key: &str,
+) -> Result<String, Diagnostic> {
     endpoint
         .config_value(key, &platform_core::EnvironmentSecretProvider)
         .map(|value| value.expose_for_connector().to_owned())

@@ -27,6 +27,7 @@ const BASIC: &[Operator] = &[
     Operator::Cast,
     Operator::Deduplicate,
     Operator::Sort,
+    Operator::Quality,
 ];
 const ALL: &[Operator] = &[
     Operator::Filter,
@@ -40,6 +41,7 @@ const ALL: &[Operator] = &[
     Operator::Deduplicate,
     Operator::Sort,
     Operator::Window,
+    Operator::Quality,
 ];
 const STREAMING: &[Operator] = &[
     Operator::Filter,
@@ -50,6 +52,7 @@ const STREAMING: &[Operator] = &[
     Operator::Aggregate,
     Operator::Deduplicate,
     Operator::Window,
+    Operator::Quality,
 ];
 const ANY_PROFILE: &[Profile] = &[
     Profile::Lean,

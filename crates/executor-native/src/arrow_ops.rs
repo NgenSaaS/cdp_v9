@@ -68,6 +68,8 @@ pub enum LeanOperator {
         field: String,
         descending: bool,
     },
+    /// Data quality rules (E7-2).
+    Quality(crate::quality::QualityStep),
 }
 
 fn invalid(path: &str, message: &str) -> Diagnostic {
@@ -92,6 +94,11 @@ impl LeanOperator {
             "filter" => parse_filter(t),
             "project" => parse_project(t),
             "derive" => parse_derive(t),
+            "quality" => crate::quality::QualityStep::from_arguments(
+                Pipeline::transformation_argument(t, "rules"),
+                Pipeline::transformation_argument(t, "quarantine"),
+            )
+            .map(LeanOperator::Quality),
             "cast" => parse_cast(t),
             "deduplicate" => parse_deduplicate(t),
             "sort" => parse_sort(t),
@@ -546,6 +553,7 @@ fn apply_streaming(
                 value,
             } => filter(&batch, field, *comparison, value)?,
             LeanOperator::Where(evaluator) => where_filter(&batch, evaluator)?,
+            LeanOperator::Quality(step) => step.apply(&batch)?,
             LeanOperator::Project {
                 mapping,
                 keep_input,
@@ -602,6 +610,18 @@ impl StreamingTransform {
         }
     }
 
+    /// Handles to the plan's quality steps (results and quarantined rows).
+    #[must_use]
+    pub fn quality_steps(&self) -> Vec<crate::quality::QualityStep> {
+        self.ops
+            .iter()
+            .filter_map(|op| match op {
+                LeanOperator::Quality(step) => Some(step.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether output is held back until [`Self::finish`].
     #[must_use]
     pub fn is_blocking(&self) -> bool {
@@ -655,6 +675,10 @@ pub fn output_schema(input: &SchemaRef, ops: &[LeanOperator]) -> Result<SchemaRe
                 for key in keys {
                     lookup(key)?;
                 }
+                schema
+            }
+            LeanOperator::Quality(step) => {
+                step.check_schema(&schema)?;
                 schema
             }
             LeanOperator::Where(evaluator) => {

@@ -68,10 +68,12 @@ fn kill_after_sink_loses_nothing_and_reruns_change_nothing() {
     let crash = RunOptions {
         state: state.clone(),
         fail_after_sink: true,
+        ..RunOptions::default()
     };
     let normal = RunOptions {
         state: state.clone(),
         fail_after_sink: false,
+        ..RunOptions::default()
     };
 
     let error = run_yaml_with(&yaml, &crash).expect_err("simulated crash");
@@ -175,6 +177,7 @@ fn two_runners_cannot_own_one_pipeline() {
         &RunOptions {
             state: state.clone(),
             fail_after_sink: false,
+            ..RunOptions::default()
         },
     )
     .expect_err("lease is held");
@@ -226,6 +229,7 @@ fn replace_mode_swaps_atomically_and_reruns_identically() {
     let options = RunOptions {
         state: StateLocation::Directory(directory.clone()),
         fail_after_sink: false,
+        ..RunOptions::default()
     };
     let csv = std::env::temp_dir().join(unique("replace.csv"));
     std::fs::write(&csv, "id,name\n1,Ada\n2,Bob\n").expect("csv");

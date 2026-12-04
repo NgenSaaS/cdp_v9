@@ -1,0 +1,437 @@
+//! The run: lease, resume, stream with quality rules, commit, checkpoint,
+//! reconcile, and an evidence bundle for every outcome (E6, E7).
+use crate::evidence::{
+    Counts, DiagnosticRecord, EVIDENCE_VERSION, Evidence, RangeCheck, Reconciliation,
+};
+use crate::{
+    Planned, RunOptions, RunReport, SourceReader, config_string, count, now_rfc3339, plan_yaml,
+    resume, run_id,
+};
+use connectors::files::ReadStats;
+use data_batch::arrow::record_batch::RecordBatch;
+use executor_native::arrow_ops::StreamingTransform;
+use executor_native::operators_for_plan;
+use executor_native::quality::{QualityStep, QuarantineTarget, QuarantinedRow, RuleReport};
+use platform_core::Diagnostic;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::time::Instant;
+
+/// What a stream produced, filled in as it goes so a failed run still reports.
+#[derive(Default)]
+pub(crate) struct Progress {
+    pub stats: ReadStats,
+    pub rows_out: usize,
+    pub cursor: Option<String>,
+    pub quality: Vec<RuleReport>,
+    pub quarantined: u64,
+}
+
+pub(crate) type QuarantineFn<'a> =
+    dyn FnMut(&QualityStep, Vec<QuarantinedRow>) -> Result<(), Diagnostic> + 'a;
+
+/// Streams the source through the plan into `sink`, handing quarantined rows
+/// to `quarantine` after every batch.
+pub(crate) fn execute(
+    planned: &Planned,
+    progress: &mut Progress,
+    mut sink: impl FnMut(&RecordBatch) -> Result<(), Diagnostic>,
+    quarantine: &mut QuarantineFn<'_>,
+) -> Result<(), Diagnostic> {
+    let mut transform = StreamingTransform::new(operators_for_plan(&planned.plan)?);
+    let steps = transform.quality_steps();
+    let mut source = SourceReader::open(&planned.pipeline)?;
+    let result = (|| {
+        // `None` only drains quarantined rows (a sort holds its output back).
+        let mut emit =
+            |batch: Option<RecordBatch>, progress: &mut Progress| -> Result<(), Diagnostic> {
+                for step in &steps {
+                    let rows = step.drain_quarantined();
+                    if !rows.is_empty() {
+                        progress.quarantined += rows.len() as u64;
+                        quarantine(step, rows)?;
+                    }
+                }
+                if let Some(batch) = batch.filter(|b| b.num_rows() > 0) {
+                    progress.rows_out += batch.num_rows();
+                    sink(&batch)?;
+                }
+                Ok(())
+            };
+        for batch in source.by_ref() {
+            let out = transform.push(batch?)?;
+            emit(out, progress)?;
+        }
+        for out in transform.finish()? {
+            emit(Some(out), progress)?;
+        }
+        Ok(())
+    })();
+    progress.stats = source.stats();
+    progress.cursor = source.cursor();
+    progress.quality = steps.iter().flat_map(QualityStep::reports).collect();
+    result
+}
+
+enum Writer {
+    File(std::io::BufWriter<std::fs::File>),
+    Table(Box<connectors::pg::QuarantineTable>),
+}
+
+/// Writes quarantined rows to each step's target, opening targets lazily.
+pub(crate) struct Quarantine<'a> {
+    run_id: &'a str,
+    pipeline: &'a str,
+    default_path: PathBuf,
+    sink: Option<(String, Value)>,
+    writers: HashMap<String, Writer>,
+    pub targets: Vec<String>,
+}
+
+impl<'a> Quarantine<'a> {
+    pub(crate) fn new(
+        run_id: &'a str,
+        pipeline: &'a str,
+        default_path: PathBuf,
+        sink: Option<(String, Value)>,
+    ) -> Self {
+        Self {
+            run_id,
+            pipeline,
+            default_path,
+            sink,
+            writers: HashMap::new(),
+            targets: Vec::new(),
+        }
+    }
+
+    pub(crate) fn write(
+        &mut self,
+        step: &QualityStep,
+        rows: Vec<QuarantinedRow>,
+    ) -> Result<(), Diagnostic> {
+        let key = format!("{:?}", step.quarantine);
+        if !self.writers.contains_key(&key) {
+            let (writer, label) = match &step.quarantine {
+                QuarantineTarget::Default | QuarantineTarget::Path(_) => {
+                    let path = match &step.quarantine {
+                        QuarantineTarget::Path(p) => PathBuf::from(p),
+                        _ => self.default_path.clone(),
+                    };
+                    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        std::fs::create_dir_all(parent).map_err(|e| {
+                            Diagnostic::invalid("quality.quarantine.path", e.to_string())
+                                .with_code("PLAT-QUAL-003")
+                        })?;
+                    }
+                    let file = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&path)
+                        .map_err(|e| {
+                            Diagnostic::invalid("quality.quarantine.path", e.to_string())
+                                .with_code("PLAT-QUAL-003")
+                        })?;
+                    (
+                        Writer::File(std::io::BufWriter::new(file)),
+                        format!("file {}", path.display()),
+                    )
+                }
+                QuarantineTarget::Table(table) => {
+                    let (url, config) = self.sink.as_ref().ok_or_else(|| {
+                        Diagnostic::invalid("quality.quarantine.table", "needs a PostgreSQL sink")
+                    })?;
+                    (
+                        Writer::Table(Box::new(connectors::pg::QuarantineTable::open(
+                            url, config, table,
+                        )?)),
+                        format!("table {table}"),
+                    )
+                }
+            };
+            self.targets.push(label);
+            self.writers.insert(key.clone(), writer);
+        }
+        let Some(writer) = self.writers.get_mut(&key) else {
+            return Ok(());
+        };
+        match writer {
+            Writer::File(file) => {
+                let io = |e: std::io::Error| {
+                    Diagnostic::invalid("quality.quarantine.path", e.to_string())
+                        .with_code("PLAT-QUAL-003")
+                };
+                for row in rows {
+                    let line = serde_json::json!({"run_id": self.run_id, "pipeline": self.pipeline, "reasons": row.reasons, "record": row.record});
+                    writeln!(file, "{line}").map_err(io)?;
+                }
+                file.flush().map_err(io)
+            }
+            Writer::Table(table) => {
+                let rows: Vec<(Vec<String>, String)> = rows
+                    .into_iter()
+                    .map(|r| (r.reasons, Value::Object(r.record).to_string()))
+                    .collect();
+                table.write(self.run_id, self.pipeline, &rows)
+            }
+        }
+    }
+}
+
+fn pipeline_name(input: &str) -> String {
+    crate::validate_yaml(input).map_or_else(
+        |_| "invalid-pipeline".into(),
+        |p| p.metadata.name.as_str().to_owned(),
+    )
+}
+
+/// Runs a pipeline and writes its evidence bundle, whatever the outcome.
+pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec<Diagnostic>> {
+    let run_id = run_id();
+    let mut evidence = Evidence {
+        version: EVIDENCE_VERSION.into(),
+        run_id: run_id.clone(),
+        pipeline: pipeline_name(input),
+        status: "failed".into(),
+        started_at: now_rfc3339(),
+        ..Evidence::default()
+    };
+    let result = run_inner(input, options, &run_id, &mut evidence);
+    evidence.finished_at = now_rfc3339();
+    let mut result = match result {
+        Ok(report) => {
+            evidence.status = "succeeded".into();
+            Ok(report)
+        }
+        Err(errors) => {
+            evidence
+                .diagnostics
+                .extend(errors.iter().map(DiagnosticRecord::from));
+            Err(errors)
+        }
+    };
+    match evidence.write(&options.evidence_dir) {
+        Ok(directory) => {
+            if let Ok(report) = &mut result {
+                report.evidence = Some(directory);
+            }
+        }
+        Err(error) => {
+            let diagnostic = Diagnostic::invalid("evidence", format!("cannot write the evidence bundle: {error}"))
+                .with_code("PLAT-EVID-001")
+                .with_remediation("any data was already committed; fix the evidence directory and keep this message as the record");
+            return Err(match result {
+                Ok(_) => vec![diagnostic],
+                Err(mut errors) => {
+                    errors.push(diagnostic);
+                    errors
+                }
+            });
+        }
+    }
+    result
+}
+
+fn timed<T>(evidence: &mut Evidence, phase: &str, f: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let out = f();
+    evidence.timings_ms.insert(
+        phase.into(),
+        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+    );
+    out
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_inner(
+    input: &str,
+    options: &RunOptions,
+    run_id: &str,
+    evidence: &mut Evidence,
+) -> Result<RunReport, Vec<Diagnostic>> {
+    let wrap = |error| vec![error];
+    let mut planned = timed(evidence, "plan", || plan_yaml(input))?;
+    evidence.executor = format!("{:?}", planned.plan.executor);
+    evidence.plan_hash = planned.plan.hash();
+    evidence.explain = crate::explain::explain_text(&planned);
+    let name = planned.pipeline.metadata.name.as_str().to_owned();
+    let reconcile = planned
+        .pipeline
+        .spec
+        .sink
+        .config
+        .get("reconcile")
+        .map(|config| -> Result<_, Diagnostic> {
+            if planned.pipeline.spec.source.connector != "postgresql" {
+                return Err(Diagnostic::invalid(
+                    "spec.sink.config.reconcile",
+                    "reconciliation needs a postgresql source",
+                )
+                .with_code("PLAT-RECON-002"));
+            }
+            let fail = match config
+                .get("on_mismatch")
+                .and_then(Value::as_str)
+                .unwrap_or("warn")
+            {
+                "warn" => false,
+                "fail" => true,
+                _ => {
+                    return Err(Diagnostic::invalid(
+                        "spec.sink.config.reconcile.on_mismatch",
+                        "use warn or fail",
+                    ));
+                }
+            };
+            Ok((
+                connectors::pg::reconcile::ReconcileSpec::from_config(config)?,
+                fail,
+            ))
+        })
+        .transpose()
+        .map_err(wrap)?;
+    let mut store = options.state.open().map_err(wrap)?;
+    let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "local".into());
+    let lease = store
+        .acquire(&name, &format!("{host}:{}", std::process::id()))
+        .map_err(wrap)?;
+    let previous = store.load(&name).map_err(wrap)?;
+    evidence.previous_checkpoint = previous.as_ref().and_then(|c| c.position.clone());
+    resume(&mut planned.pipeline, previous.as_ref());
+    let sink_config = planned.pipeline.spec.sink.config.clone();
+    let url = config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?;
+    let mut sink = connectors::pg::PostgresSink::new(url.clone(), &sink_config).map_err(wrap)?;
+    evidence.sink_mode = sink_config.get("mode").and_then(Value::as_str).map_or_else(
+        || {
+            if sink_config.get("keys").is_some() {
+                "upsert".into()
+            } else {
+                "append".into()
+            }
+        },
+        str::to_owned,
+    );
+    let default_quarantine = evidence
+        .directory(&options.evidence_dir)
+        .join("quarantine.jsonl");
+    let mut quarantine = Quarantine::new(
+        run_id,
+        &name,
+        default_quarantine,
+        Some((url.clone(), sink_config.clone())),
+    );
+    let mut progress = Progress::default();
+    let streamed = timed(evidence, "read_transform_write", || {
+        execute(
+            &planned,
+            &mut progress,
+            |batch| sink.write(batch),
+            &mut |step, rows| quarantine.write(step, rows),
+        )
+    });
+    evidence.quarantine.clone_from(&quarantine.targets);
+    evidence.quality.clone_from(&progress.quality);
+    evidence.counts = Counts {
+        read: progress.stats.records_read,
+        skipped_by_reader: progress.stats.records_skipped,
+        quarantined_by_reader: progress.stats.records_quarantined,
+        quarantined_by_rules: progress.quarantined,
+        written: progress.rows_out as u64,
+        affected: 0,
+    };
+    streamed.map_err(wrap)?;
+    let report = timed(evidence, "sink_commit", || sink.commit()).map_err(wrap)?;
+    evidence.counts.affected = report.rows_affected;
+    evidence.sink_mode.clone_from(&report.mode);
+    evidence.sink_tls.clone_from(&report.tls);
+    if options.fail_after_sink {
+        return Err(vec![
+            Diagnostic::invalid("run", "simulated crash after the sink commit")
+                .with_code("PLAT-TEST-001"),
+        ]);
+    }
+    let position = progress
+        .cursor
+        .clone()
+        .or_else(|| previous.and_then(|c| c.position));
+    let checkpoint = state::store::StoredCheckpoint {
+        version: state::store::CHECKPOINT_VERSION.into(),
+        pipeline: name.clone(),
+        position: position.clone(),
+        run_id: run_id.to_owned(),
+        fencing_token: lease.fencing_token,
+        rows: report.rows_copied,
+        committed_at: now_rfc3339(),
+    };
+    timed(evidence, "checkpoint", || store.commit(&lease, &checkpoint)).map_err(wrap)?;
+    store.release(lease).map_err(wrap)?;
+    evidence.committed_checkpoint.clone_from(&position);
+    if let Some((spec, fail)) = reconcile {
+        let source_url = config_string(&planned.pipeline.spec.source, "url").map_err(wrap)?;
+        let ranges = timed(evidence, "reconcile", || {
+            connectors::pg::reconcile::reconcile(
+                (&source_url, &planned.pipeline.spec.source.config),
+                (&url, &sink_config),
+                &spec,
+            )
+        })
+        .map_err(wrap)?;
+        let checks: Vec<RangeCheck> = ranges
+            .iter()
+            .map(|r| RangeCheck {
+                range: r.label.clone(),
+                source_rows: r.source.rows,
+                target_rows: r.target.rows,
+                sums: spec
+                    .sums
+                    .iter()
+                    .zip(r.source.sums.iter().zip(&r.target.sums))
+                    .map(|(c, (a, b))| (c.clone(), (a.clone(), b.clone())))
+                    .collect(),
+                source_hash: r.source.hash.clone(),
+                target_hash: r.target.hash.clone(),
+                matches: r.matches(),
+            })
+            .collect();
+        let passed = checks.iter().all(|c| c.matches);
+        evidence.reconciliation = Some(Reconciliation {
+            keys: spec.keys.clone(),
+            sums: spec.sums.clone(),
+            hashed: spec.hash.clone(),
+            ranges: checks,
+            passed,
+        });
+        if !passed {
+            let mismatched = ranges.iter().filter(|r| !r.matches()).count();
+            let diagnostic = Diagnostic::invalid(
+                "reconciliation",
+                format!(
+                    "{mismatched} of {} key range(s) differ between source and target",
+                    ranges.len()
+                ),
+            )
+            .with_code("PLAT-RECON-001")
+            .with_remediation(
+                "the data is committed; see the reconciliation table in the evidence bundle",
+            );
+            if fail {
+                return Err(vec![diagnostic]);
+            }
+            evidence
+                .diagnostics
+                .push(DiagnosticRecord::from(&diagnostic.warning()));
+        }
+    }
+    Ok(RunReport {
+        rows_read: count(progress.stats.records_read),
+        rows_written: progress.rows_out,
+        rows_affected: usize::try_from(report.rows_affected).unwrap_or(usize::MAX),
+        ir_nodes: planned.ir.nodes.len(),
+        checkpoint: position,
+        run_id: run_id.to_owned(),
+        quarantined: progress.quarantined,
+        evidence: None,
+    })
+}

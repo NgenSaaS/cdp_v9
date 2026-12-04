@@ -18,6 +18,7 @@ futures.workspace = true
 md5 = { package = "md-5", version = "0.11" }
 regex = "1"
 sha2 = "0.11"
+serde.workspace = true
 serde_json.workspace = true
 transformation = { path = "../transformation" }
 

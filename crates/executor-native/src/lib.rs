@@ -2,6 +2,7 @@
 //! batches (ADR-0009); see [`arrow_ops`].
 pub mod arrow_ops;
 pub mod expr;
+pub mod quality;
 
 /// Row type kept for connectors that still produce JSON rows; see `data_batch::rows`.
 pub use data_batch::rows::Row;

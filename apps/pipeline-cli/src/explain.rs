@@ -34,6 +34,18 @@ pub fn explain_json(planned: &Planned) -> Value {
 /// A one-line summary of what an operator does.
 fn describe(properties: &Value) -> String {
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    if let Some(rules) = properties.get("rules").and_then(Value::as_array) {
+        let names = rules
+            .iter()
+            .map(|r| {
+                let name = r.get("name").map_or_else(String::new, text);
+                let on_fail = r.get("on_fail").map_or_else(|| "fail".to_owned(), text);
+                format!("{name} ({on_fail})")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!("rules {names}");
+    }
     if let Some(predicate) = properties.get("predicate").filter(|p| p.is_object()) {
         return describe(predicate);
     }
