@@ -68,7 +68,7 @@ pub struct ReadStats {
     pub records_quarantined: u64,
 }
 
-struct Quarantine {
+pub(crate) struct Quarantine {
     path: PathBuf,
     file: Option<std::io::BufWriter<File>>,
 }
@@ -91,7 +91,7 @@ impl Quarantine {
         let record = serde_json::json!({ "line": line, "reason": reason, "raw": raw });
         writeln!(file, "{record}").map_err(error)
     }
-    fn flush(&mut self) -> Result<(), Diagnostic> {
+    pub(crate) fn flush(&mut self) -> Result<(), Diagnostic> {
         if let Some(file) = self.file.as_mut() {
             file.flush().map_err(|e| {
                 Diagnostic::invalid("source.config.quarantine_path", e.to_string())
@@ -108,7 +108,7 @@ fn malformed(line: u64, reason: &str) -> Diagnostic {
         .with_remediation("fix the record, or set on_malformed: skip or quarantine")
 }
 
-fn handle_malformed(
+pub(crate) fn handle_malformed(
     policy: &MalformedPolicy,
     quarantine: &mut Option<Quarantine>,
     stats: &mut ReadStats,
@@ -131,7 +131,7 @@ fn handle_malformed(
     }
 }
 
-fn quarantine_for(policy: &MalformedPolicy) -> Option<Quarantine> {
+pub(crate) fn quarantine_for(policy: &MalformedPolicy) -> Option<Quarantine> {
     match policy {
         MalformedPolicy::Quarantine(path) => Some(Quarantine {
             path: path.clone(),
@@ -141,7 +141,7 @@ fn quarantine_for(policy: &MalformedPolicy) -> Option<Quarantine> {
     }
 }
 
-fn batch_size(config: &Value) -> Result<usize, Diagnostic> {
+pub(crate) fn batch_size(config: &Value) -> Result<usize, Diagnostic> {
     config
         .get("batch_size")
         .map_or(Ok(data_batch::DEFAULT_BATCH_SIZE), |v| {

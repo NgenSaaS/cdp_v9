@@ -366,17 +366,17 @@ fn url_has_password(text: &str) -> bool {
 fn validate_lean_runtime(p: &Pipeline, out: &mut Vec<Diagnostic>) {
     if !matches!(
         p.spec.source.connector.as_str(),
-        "csv" | "json" | "postgresql"
+        "csv" | "json" | "postgresql" | "excel" | "parquet" | "fixed_width"
     ) {
         out.push(Diagnostic::invalid(
             "spec.source.connector",
-            "lean runtime supports csv, json or postgresql sources",
+            "lean runtime supports csv, json, excel, parquet, fixed_width or postgresql sources",
         ));
     }
-    if p.spec.sink.connector != "postgresql" {
+    if !matches!(p.spec.sink.connector.as_str(), "postgresql" | "parquet") {
         out.push(Diagnostic::invalid(
             "spec.sink.connector",
-            "lean runtime supports the postgresql sink",
+            "lean runtime supports postgresql and parquet sinks",
         ));
     }
     for (index, transformation) in p.spec.transformations.iter().enumerate() {

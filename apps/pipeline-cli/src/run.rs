@@ -27,6 +27,34 @@ pub(crate) struct Progress {
     pub cursor: Option<String>,
     pub quality: Vec<RuleReport>,
     pub quarantined: u64,
+    pub files: Vec<PathBuf>,
+}
+
+/// Where the rows go.
+enum Sink {
+    Postgres(Box<connectors::pg::PostgresSink>),
+    Parquet(Box<connectors::formats::ParquetSink>),
+}
+
+impl Sink {
+    fn write(&mut self, batch: &RecordBatch) -> Result<(), Diagnostic> {
+        match self {
+            Self::Postgres(sink) => sink.write(batch),
+            Self::Parquet(sink) => sink.write(batch),
+        }
+    }
+
+    fn commit(self) -> Result<connectors::pg::SinkReport, Diagnostic> {
+        match self {
+            Self::Postgres(sink) => sink.commit(),
+            Self::Parquet(sink) => sink.commit().map(|rows| connectors::pg::SinkReport {
+                rows_copied: rows,
+                rows_affected: rows,
+                mode: "replace".into(),
+                tls: None,
+            }),
+        }
+    }
 }
 
 pub(crate) type QuarantineFn<'a> =
@@ -71,6 +99,7 @@ pub(crate) fn execute(
     })();
     progress.stats = source.stats();
     progress.cursor = source.cursor();
+    progress.files = source.files();
     progress.quality = steps.iter().flat_map(QualityStep::reports).collect();
     result
 }
@@ -302,8 +331,21 @@ fn run_inner(
     evidence.previous_checkpoint = previous.as_ref().and_then(|c| c.position.clone());
     resume(&mut planned.pipeline, previous.as_ref());
     let sink_config = planned.pipeline.spec.sink.config.clone();
-    let url = config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?;
-    let mut sink = connectors::pg::PostgresSink::new(url.clone(), &sink_config).map_err(wrap)?;
+    let postgres_sink = planned.pipeline.spec.sink.connector == "postgresql";
+    let url = if postgres_sink {
+        config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?
+    } else {
+        String::new()
+    };
+    let mut sink = if postgres_sink {
+        Sink::Postgres(Box::new(
+            connectors::pg::PostgresSink::new(url.clone(), &sink_config).map_err(wrap)?,
+        ))
+    } else {
+        Sink::Parquet(Box::new(
+            connectors::formats::ParquetSink::new(&sink_config, run_id).map_err(wrap)?,
+        ))
+    };
     evidence.sink_mode = sink_config.get("mode").and_then(Value::as_str).map_or_else(
         || {
             if sink_config.get("keys").is_some() {
@@ -321,7 +363,7 @@ fn run_inner(
         run_id,
         &name,
         default_quarantine,
-        Some((url.clone(), sink_config.clone())),
+        postgres_sink.then(|| (url.clone(), sink_config.clone())),
     );
     let mut progress = Progress::default();
     let streamed = timed(evidence, "read_transform_write", || {
@@ -369,6 +411,20 @@ fn run_inner(
     timed(evidence, "checkpoint", || store.commit(&lease, &checkpoint)).map_err(wrap)?;
     store.release(lease).map_err(wrap)?;
     evidence.committed_checkpoint.clone_from(&position);
+    if let Some(directory) = planned
+        .pipeline
+        .spec
+        .source
+        .config
+        .pointer("/archive/directory")
+        .and_then(Value::as_str)
+    {
+        let moved = timed(evidence, "archive", || {
+            connectors::formats::archive(&progress.files, std::path::Path::new(directory), run_id)
+        })
+        .map_err(wrap)?;
+        evidence.archived = moved.iter().map(|p| p.display().to_string()).collect();
+    }
     if let Some((spec, fail)) = reconcile {
         let source_url = config_string(&planned.pipeline.spec.source, "url").map_err(wrap)?;
         let ranges = timed(evidence, "reconcile", || {
