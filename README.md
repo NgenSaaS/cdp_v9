@@ -127,6 +127,20 @@ sink:
 - **TLS:** remote hosts need verified TLS, with an optional `tls_ca_file`.
 - **Not yet:** partitioned parallel reads, since MySQL can't share a snapshot across connections.
 
+### SQL Server
+
+`connector: sqlserver` works as a source and as a sink, with the same settings as MySQL:
+- **URL:** an ADO.NET string (`server=tcp:host,1433;database=sales;user=..;password=..`) or `sqlserver://user:password@host:1433/sales`, normally given as a `secret://` reference.
+- **Source:** `table` (`table`, `schema.table` or `database.schema.table`) or `query`, `columns`, and `incremental: {column, after, lookback}`. The query is described first, so every batch has the declared types.
+- **Sink:** `table`, `keys` (upsert through a session temp table and `MERGE`; the last row for a key wins), and `mode: append | upsert | replace`. All writes commit in one transaction.
+- **Types:**
+  - `DECIMAL`, `NUMERIC` and `MONEY` stay exact.
+  - `DATETIME2` keeps microseconds; `DATETIMEOFFSET` is read as UTC.
+  - `TIME` is read as text, and `geography`, `geometry` and `hierarchyid` as their text form.
+- **Sessions** run with `ANSI_WARNINGS`, `ARITHABORT` and `XACT_ABORT` on, so a bad value fails the run instead of being truncated. The error names the column, never the value.
+- **TLS:** remote hosts need encryption with a verified certificate, with an optional `tls_ca_file`. `PLAT-TLS-001` refuses `encrypt=false` or `TrustServerCertificate=true` for a remote host.
+- **Not yet:** explicit values for `IDENTITY` columns, source queries that end in `ORDER BY`, and bulk copy (writes are parameterised multi-row inserts).
+
 ### Run state, incremental loads and reruns
 
 - **One owner per pipeline:** a run takes the pipeline's lease first, and a second runner gets `PLAT-STATE-001`.

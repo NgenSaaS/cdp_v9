@@ -13,6 +13,8 @@ pub mod pg;
 pub mod postgres;
 pub mod registry;
 pub mod secrets;
+pub mod sqlserver;
+pub mod sqlserver_io;
 
 use platform_core::Diagnostic;
 use std::sync::Arc;
@@ -27,6 +29,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(json::JsonConnector))?;
     registry.register(Arc::new(postgres::PostgresConnector))?;
     registry.register(Arc::new(mysql::MySqlConnector))?;
+    registry.register(Arc::new(sqlserver::SqlServerConnector))?;
     registry.register(Arc::new(parquet::ParquetConnector))?;
     registry.register(Arc::new(file_connectors::ExcelConnector))?;
     registry.register(Arc::new(file_connectors::FixedWidthConnector))?;

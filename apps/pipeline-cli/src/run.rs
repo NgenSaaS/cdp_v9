@@ -35,6 +35,7 @@ enum Sink {
     Postgres(Box<connectors::pg::PostgresSink>),
     Parquet(Box<connectors::formats::ParquetSink>),
     MySql(Box<connectors::mysql_io::MySqlSink>),
+    SqlServer(Box<connectors::sqlserver_io::SqlServerSink>),
 }
 
 impl Sink {
@@ -43,6 +44,7 @@ impl Sink {
             Self::Postgres(sink) => sink.write(batch),
             Self::Parquet(sink) => sink.write(batch),
             Self::MySql(sink) => sink.write(batch),
+            Self::SqlServer(sink) => sink.write(batch),
         }
     }
 
@@ -50,6 +52,7 @@ impl Sink {
         match self {
             Self::Postgres(sink) => sink.commit(),
             Self::MySql(sink) => sink.commit(),
+            Self::SqlServer(sink) => sink.commit(),
             Self::Parquet(sink) => sink.commit().map(|rows| connectors::pg::SinkReport {
                 rows_copied: rows,
                 rows_affected: rows,
@@ -336,7 +339,7 @@ fn run_inner(
     let sink_config = planned.pipeline.spec.sink.config.clone();
     let sink_kind = planned.pipeline.spec.sink.connector.clone();
     let postgres_sink = sink_kind == "postgresql";
-    let url = if postgres_sink || sink_kind == "mysql" {
+    let url = if postgres_sink || sink_kind == "mysql" || sink_kind == "sqlserver" {
         config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?
     } else {
         String::new()
@@ -344,6 +347,11 @@ fn run_inner(
     let mut sink = if sink_kind == "mysql" {
         Sink::MySql(Box::new(
             connectors::mysql_io::MySqlSink::new(url.clone(), &sink_config).map_err(wrap)?,
+        ))
+    } else if sink_kind == "sqlserver" {
+        Sink::SqlServer(Box::new(
+            connectors::sqlserver_io::SqlServerSink::new(url.clone(), &sink_config)
+                .map_err(wrap)?,
         ))
     } else if postgres_sink {
         Sink::Postgres(Box::new(

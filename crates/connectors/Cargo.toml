@@ -18,6 +18,10 @@ native-tls = "0.2"
 parquet = { version = "60.2", default-features = false, features = ["arrow", "snap", "zstd", "flate2", "flate2-rust_backend"] }
 postgres = "0.19"
 postgres-native-tls = "0.5"
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "native-tls", "chrono"] }
+tokio = { workspace = true, features = ["net", "rt", "time"] }
+futures.workspace = true
+tokio-util = { version = "0.7", features = ["compat"] }
 ureq = { version = "2", default-features = false, features = ["native-tls"] }
 serde.workspace = true
 serde_json.workspace = true

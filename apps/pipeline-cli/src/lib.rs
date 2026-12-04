@@ -411,6 +411,7 @@ impl Iterator for FileFeed {
 pub enum SourceReader {
     Files(Box<FileFeed>),
     MySql(Box<connectors::mysql_io::MySqlReader>),
+    SqlServer(Box<connectors::sqlserver_io::SqlServerReader>),
     Postgres(Box<connectors::pg::PostgresReader>),
 }
 
@@ -431,6 +432,11 @@ impl SourceReader {
                 connectors::mysql_io::MySqlReader::open(&config_string(source, "url")?, config)
                     .map(|reader| Self::MySql(Box::new(reader)))
             }
+            "sqlserver" => connectors::sqlserver_io::SqlServerReader::open(
+                &config_string(source, "url")?,
+                config,
+            )
+            .map(|reader| Self::SqlServer(Box::new(reader))),
             connector => FileFeed::open(connector, &config_string(source, "path")?, config)
                 .map(|feed| Self::Files(Box::new(feed))),
         }
@@ -442,6 +448,7 @@ impl SourceReader {
         match self {
             Self::Postgres(reader) => reader.cursor(),
             Self::MySql(reader) => reader.cursor(),
+            Self::SqlServer(reader) => reader.cursor(),
             Self::Files(_) => None,
         }
     }
@@ -451,7 +458,7 @@ impl SourceReader {
     pub fn files(&self) -> Vec<std::path::PathBuf> {
         match self {
             Self::Files(feed) => feed.files().to_vec(),
-            Self::Postgres(_) | Self::MySql(_) => Vec::new(),
+            Self::Postgres(_) | Self::MySql(_) | Self::SqlServer(_) => Vec::new(),
         }
     }
 
@@ -467,6 +474,10 @@ impl SourceReader {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
             },
+            Self::SqlServer(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
         }
     }
 }
@@ -478,6 +489,7 @@ impl Iterator for SourceReader {
             Self::Files(feed) => feed.next(),
             Self::Postgres(reader) => reader.next(),
             Self::MySql(reader) => reader.next(),
+            Self::SqlServer(reader) => reader.next(),
         }
     }
 }
