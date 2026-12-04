@@ -13,11 +13,18 @@
 //! connectors by a [`ReferenceLoader`] that the runner supplies, with the
 //! columns an operator needs pushed down to the source (E4-2).
 pub mod spec;
+mod spool;
+
+pub use spool::SpoolReader;
 
 use data_batch::arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use data_batch::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::catalog::MemTable;
 use datafusion::common::ScalarValue;
+use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
+use datafusion::execution::memory_pool::FairSpillPool;
+use datafusion::execution::options::ArrowReadOptions;
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::functions_aggregate::expr_fn as agg;
 use datafusion::functions_window::expr_fn as win;
 use datafusion::logical_expr::expr::WindowFunction;
@@ -27,8 +34,9 @@ use datafusion::logical_expr::{
 use datafusion::prelude::{
     DataFrame, Expr, SessionConfig, SessionContext, cast, coalesce, ident, lit,
 };
-use executor_native::arrow_ops::{LeanOperator, apply_batches};
+use executor_native::arrow_ops::{LeanOperator, StreamingTransform, output_schema};
 use executor_native::quality::QualityStep;
+use futures::StreamExt;
 use planner::{ExecutorKind, PhysicalPlan};
 use platform_core::Diagnostic;
 use serde_json::Value;
@@ -37,10 +45,10 @@ use spec::{
     NormalizeSpec, Step, WindowSpec,
 };
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The ordinal column every input carries while this executor runs.
-const ORDINAL: &str = "__cdp_ordinal";
+use spool::{ORDINAL, SpoolDir, SpoolWriter};
 const RIGHT_ORDINAL: &str = "__cdp_right_ordinal";
 const HIT: &str = "__cdp_hit";
 
@@ -60,14 +68,18 @@ fn df_error(what: &str, error: &datafusion::error::DataFusionError) -> Diagnosti
     ))
 }
 
-/// Buffers the input, then runs the plan on `DataFusion` at [`Self::finish`].
+/// Spools the input to disk, then runs the plan on `DataFusion` at
+/// [`Self::finish`]. Memory is bounded by the pool (`CDP_DATAFUSION_MEMORY_MB`,
+/// default 2048); sorts, aggregates and windows spill beyond it.
 pub struct DataFusionTransform {
     steps: Vec<Step>,
     quality: Vec<QualityStep>,
     loader: Arc<ReferenceLoader>,
-    schema: Option<SchemaRef>,
-    input: Vec<RecordBatch>,
+    spool: Option<(Arc<SpoolDir>, SpoolWriter)>,
 }
+
+/// Output batches, read back from disk as the sink takes them.
+pub type Output = Box<dyn Iterator<Item = Result<RecordBatch, Diagnostic>> + Send>;
 
 impl DataFusionTransform {
     /// Builds the executor for a plan made for `DataFusion`.
@@ -104,8 +116,7 @@ impl DataFusionTransform {
             steps,
             quality,
             loader,
-            schema: None,
-            input: Vec::new(),
+            spool: None,
         })
     }
 
@@ -115,31 +126,135 @@ impl DataFusionTransform {
         self.quality.clone()
     }
 
-    /// Buffers one input batch; output comes from [`Self::finish`].
-    pub fn push(&mut self, batch: RecordBatch) {
-        self.schema.get_or_insert_with(|| batch.schema());
-        self.input.push(batch);
+    /// Spools one input batch; output comes from [`Self::finish`].
+    ///
+    /// # Errors
+    /// Returns a diagnostic when the spool cannot be written.
+    pub fn push(&mut self, batch: &RecordBatch) -> Result<(), Diagnostic> {
+        if self.spool.is_none() {
+            let dir = SpoolDir::create()?;
+            let writer = SpoolWriter::create(&dir, &batch.schema())?;
+            self.spool = Some((dir, writer));
+        }
+        match &mut self.spool {
+            Some((_, writer)) => writer.write(batch),
+            None => Ok(()),
+        }
     }
 
-    /// Runs the plan over everything pushed.
+    /// Runs the plan over everything pushed; the output streams from disk.
     ///
     /// # Errors
     /// Returns the first operator error.
-    pub fn finish(&mut self) -> Result<Vec<RecordBatch>, Diagnostic> {
-        let Some(schema) = self.schema.take() else {
-            return Ok(Vec::new());
+    pub fn finish(&mut self) -> Result<Output, Diagnostic> {
+        let Some((dir, writer)) = self.spool.take() else {
+            return Ok(Box::new(std::iter::empty()));
         };
-        let input = std::mem::take(&mut self.input);
+        let input = writer.finish()?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .build()
             .map_err(|e| exec_error(format!("cannot start the DataFusion runtime: {e}")))?;
-        let (_, batches) =
-            runtime.block_on(run(&self.steps, schema, input, self.loader.as_ref()))?;
-        Ok(batches)
+        let output = runtime.block_on(execute(
+            &self.steps,
+            &dir,
+            input,
+            self.loader.as_ref(),
+            memory_limit(),
+        ))?;
+        Ok(Box::new(SpoolReader::open(&output, dir)?))
     }
 }
 
-/// Runs `steps` over materialised batches.
+/// The memory a plan may use before it spills: `CDP_DATAFUSION_MEMORY_MB`.
+fn memory_limit() -> usize {
+    std::env::var("CDP_DATAFUSION_MEMORY_MB")
+        .ok()
+        .and_then(|mb| mb.parse::<usize>().ok())
+        .filter(|mb| *mb > 0)
+        .unwrap_or(2048)
+        << 20
+}
+
+fn context(dir: &SpoolDir, memory: usize) -> Result<SessionContext, Diagnostic> {
+    let runtime = RuntimeEnvBuilder::new()
+        .with_memory_pool(Arc::new(FairSpillPool::new(memory)))
+        .with_disk_manager_builder(
+            DiskManagerBuilder::default()
+                .with_mode(DiskManagerMode::Directories(vec![dir.path().to_path_buf()])),
+        )
+        .build_arc()
+        .map_err(|e| df_error("runtime", &e))?;
+    let config = SessionConfig::new().with_batch_size(8192);
+    // Each sorting partition reserves memory for its merge; keep the total
+    // well inside the pool so a small pool still spills instead of failing.
+    let partitions = config.target_partitions().max(1);
+    let reservation = (memory / (4 * partitions)).clamp(256 << 10, 10 << 20);
+    Ok(SessionContext::new_with_config_rt(
+        config.with_sort_spill_reservation_bytes(reservation),
+        runtime,
+    ))
+}
+
+/// Runs the steps file to file; returns the final spool file.
+async fn execute(
+    steps: &[Step],
+    dir: &Arc<SpoolDir>,
+    input: PathBuf,
+    loader: &ReferenceLoader,
+    memory: usize,
+) -> Result<PathBuf, Diagnostic> {
+    let context = context(dir, memory)?;
+    let mut current = input;
+    for step in steps {
+        current = match step {
+            Step::Native(ops) => native_step(dir, &current, ops)?,
+            relational => {
+                let path = current
+                    .to_str()
+                    .ok_or_else(|| exec_error("the spool path is not UTF-8"))?;
+                let frame = context
+                    .read_arrow(path, ArrowReadOptions::default())
+                    .await
+                    .map_err(|e| df_error("input", &e))?;
+                let out = relational_step(&context, frame, relational, loader).await?;
+                let schema = out.schema().as_arrow().clone();
+                let mut stream = out
+                    .execute_stream()
+                    .await
+                    .map_err(|e| df_error("execution", &e))?;
+                let mut writer = SpoolWriter::create(dir, &schema)?;
+                while let Some(batch) = stream.next().await {
+                    writer.write(&batch.map_err(|e| df_error("execution", &e))?)?;
+                }
+                writer.finish()?
+            }
+        };
+    }
+    Ok(current)
+}
+
+/// Streams a spool file through row-level native operators into a new one.
+fn native_step(
+    dir: &Arc<SpoolDir>,
+    input: &Path,
+    ops: &[LeanOperator],
+) -> Result<PathBuf, Diagnostic> {
+    let reader = SpoolReader::open(input, dir.clone())?;
+    let schema = output_schema(&reader.schema(), ops)?;
+    let mut transform = StreamingTransform::new(ops.to_vec());
+    let mut writer = SpoolWriter::create(dir, &schema)?;
+    for batch in reader {
+        if let Some(out) = transform.push(batch?)? {
+            writer.write(&out)?;
+        }
+    }
+    for out in transform.finish()? {
+        writer.write(&out)?;
+    }
+    writer.finish()
+}
+
+/// Runs `steps` over materialised batches (tests and small inputs).
 ///
 /// # Errors
 /// Returns the first operator error.
@@ -149,23 +264,34 @@ pub async fn run(
     input: Vec<RecordBatch>,
     loader: &ReferenceLoader,
 ) -> Result<(SchemaRef, Vec<RecordBatch>), Diagnostic> {
-    let context = SessionContext::new_with_config(SessionConfig::new().with_batch_size(8192));
-    let mut data = (schema, input);
-    for step in steps {
-        data = match step {
-            Step::Native(ops) => apply_batches(&data.0, data.1, ops)?,
-            relational => {
-                let (schema, batches) = with_ordinal(&data.0, data.1, ORDINAL)?;
-                let frame = frame(&context, schema, batches)?;
-                let out = relational_step(&context, frame, relational, loader).await?;
-                collect(out).await?
-            }
-        };
-    }
-    Ok(data)
+    run_with_memory(steps, schema, input, loader, memory_limit()).await
 }
 
-/// Appends a `UInt64` position to every row.
+/// Like [`run`], within `memory` bytes; operators spill beyond it.
+///
+/// # Errors
+/// Returns the first operator error, including running out of memory for
+/// an operator that cannot spill.
+pub async fn run_with_memory(
+    steps: &[Step],
+    schema: SchemaRef,
+    input: Vec<RecordBatch>,
+    loader: &ReferenceLoader,
+    memory: usize,
+) -> Result<(SchemaRef, Vec<RecordBatch>), Diagnostic> {
+    let dir = SpoolDir::create()?;
+    let mut writer = SpoolWriter::create(&dir, &schema)?;
+    for batch in &input {
+        writer.write(batch)?;
+    }
+    let output = execute(steps, &dir, writer.finish()?, loader, memory).await?;
+    let reader = SpoolReader::open(&output, dir)?;
+    let schema = reader.schema();
+    let batches = reader.collect::<Result<Vec<_>, _>>()?;
+    Ok((schema, batches))
+}
+
+/// Appends a `UInt64` position to every row (reference datasets).
 fn with_ordinal(
     schema: &SchemaRef,
     batches: Vec<RecordBatch>,
@@ -205,15 +331,6 @@ fn frame(
     context
         .read_table(Arc::new(table))
         .map_err(|e| df_error("input", &e))
-}
-
-async fn collect(frame: DataFrame) -> Result<(SchemaRef, Vec<RecordBatch>), Diagnostic> {
-    let schema: SchemaRef = Arc::new(frame.schema().as_arrow().clone());
-    let batches = frame
-        .collect()
-        .await
-        .map_err(|e| df_error("execution", &e))?;
-    Ok((schema, batches))
 }
 
 fn columns_of(frame: &DataFrame) -> Vec<String> {

@@ -568,3 +568,50 @@ fn malformed_relational_operators_name_their_argument() {
         .unwrap();
     assert!(error.message.contains("connector"), "{}", error.message);
 }
+
+#[test]
+fn sorts_and_aggregates_spill_beyond_the_memory_limit() {
+    // Two million rows (about 60 MB) through a 32 MiB pool.
+    let rows: i64 = 2_000_000;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("key", DataType::Int64, false),
+        Field::new("payload", DataType::Utf8, false),
+    ]));
+    let batches: Vec<RecordBatch> = (0..rows)
+        .step_by(8192)
+        .map(|start| {
+            let end = (start + 8192).min(rows);
+            let keys: Int64Array = (start..end).map(|i| (i * 7_919) % rows).collect();
+            let payload: StringArray = (start..end)
+                .map(|i| Some(format!("payload-{i:012}")))
+                .collect();
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(keys), Arc::new(payload)]).unwrap()
+        })
+        .collect();
+    let operators = planned(
+        "[{ type: sort, field: key, order: desc }, { type: aggregate, group_by: [key], measures: [{ name: n, function: count }] }]",
+    );
+    let steps = spec::steps(&operators).unwrap();
+    let loader = no_references();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .build()
+        .unwrap();
+    let (_, out) = runtime
+        .block_on(executor_datafusion::run_with_memory(
+            &steps,
+            schema,
+            batches,
+            loader.as_ref(),
+            32 << 20,
+        ))
+        .unwrap();
+    let total: usize = out.iter().map(RecordBatch::num_rows).sum();
+    assert_eq!(total, 2_000_000, "every key is distinct, so one group each");
+    let first = out[0]
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(first.value(0), 0, "groups come in key order");
+}

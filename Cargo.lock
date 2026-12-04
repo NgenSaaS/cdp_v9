@@ -1710,6 +1710,7 @@ dependencies = [
  "data-batch",
  "datafusion",
  "executor-native",
+ "futures",
  "pipeline-model",
  "planner",
  "platform-core",

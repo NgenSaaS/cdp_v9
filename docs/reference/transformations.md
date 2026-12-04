@@ -58,7 +58,11 @@ A lookup reference must have unique keys, or the run fails with `PLAT-EXEC-004`.
 
 ## Limits
 
-- **Memory:** the executor holds its input in memory until the plan finishes. Very large inputs need more memory for now; spilling to disk is planned.
+- **Memory and disk:**
+  - The input and each intermediate result are written to Arrow IPC files in `CDP_SPILL_DIR` (default: the system temporary directory). The files are removed when the run ends.
+  - DataFusion works within a memory pool of `CDP_DATAFUSION_MEMORY_MB` (default 2048). Sorts, aggregates and windows spill to disk beyond it.
+  - The output streams back from disk to the sink.
+  - The join or lookup reference itself is held in memory, so keep references to lookup-sized tables.
 - **Output column order:**
   - A map of measures or window columns gives the columns in name order. A list keeps the order you write.
   - `project` mappings are also in name order.
