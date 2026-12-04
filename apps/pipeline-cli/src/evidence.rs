@@ -84,6 +84,8 @@ pub struct Evidence {
     pub sink_mode: String,
     pub sink_tls: Option<String>,
     pub reconciliation: Option<Reconciliation>,
+    /// Source files moved to the archive after the commit.
+    pub archived: Vec<String>,
     pub diagnostics: Vec<DiagnosticRecord>,
 }
 
@@ -248,6 +250,17 @@ impl Evidence {
             );
         }
         out.push_str("</table>");
+        if !self.archived.is_empty() {
+            let _ = write!(
+                out,
+                "<h2>Archived files</h2><p>{} file(s):</p><ul>",
+                self.archived.len()
+            );
+            for file in &self.archived {
+                let _ = write!(out, "<li>{}</li>", escape(file));
+            }
+            out.push_str("</ul>");
+        }
         if !self.diagnostics.is_empty() {
             out.push_str(
                 "<h2>Diagnostics</h2><table><tr><th>Code</th><th>Where</th><th>Message</th></tr>",

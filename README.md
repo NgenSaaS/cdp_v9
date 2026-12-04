@@ -55,6 +55,31 @@ Transformations can filter, derive and project with SQL-like expressions; see `d
 
 Diagnostics name the line and the reason, never the record's values. In JSON, the first batch fixes the schema: a key missing later becomes NULL, and a new key fails with `PLAT-SRC-004`.
 
+### Excel, Parquet, fixed-width and file feeds
+
+```yaml
+source:
+  connector: csv                      # also json, excel, parquet, fixed_width
+  config:
+    path: /data/inbox/orders-*.csv    # wildcards: matching files are loaded in name order
+    archive: { directory: /data/archive }   # moved only after the run commits
+---
+source: { connector: excel, config: { path: q1.xlsx, sheet: Orders, skip_rows: 1 } }
+source:
+  connector: fixed_width
+  config:
+    path: bank.txt
+    skip_lines: 1
+    columns: [{ name: account, width: 10 }, { name: amount, start: 11, length: 12 }]
+sink: { connector: parquet, config: { path: lake/orders-{run_id}.parquet, compression: zstd } }
+```
+
+- **Columns:** Excel and fixed-width columns arrive as text, like CSV; type them with `cast`. Parquet keeps its own types.
+- **Wildcards:** the first file of a pattern fixes the columns. A later file with different columns fails the run, and the message names that file.
+- **No matching files:** the run fails with `PLAT-SRC-005`.
+- **Archiving:** files move to the archive only after the sink and the checkpoint have committed, and the evidence bundle lists them.
+- **Parquet sink:** writes a temporary file and renames it into place on commit, so readers never see a half-written file.
+
 ### PostgreSQL
 
 ```yaml

@@ -2,7 +2,9 @@
 pub mod api;
 pub mod csv;
 pub mod extensions;
+pub mod file_connectors;
 pub mod files;
+pub mod formats;
 pub mod json;
 pub mod mysql;
 pub mod parquet;
@@ -25,5 +27,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(postgres::PostgresConnector))?;
     registry.register(Arc::new(mysql::MySqlConnector))?;
     registry.register(Arc::new(parquet::ParquetConnector))?;
+    registry.register(Arc::new(file_connectors::ExcelConnector))?;
+    registry.register(Arc::new(file_connectors::FixedWidthConnector))?;
     Ok(registry)
 }

@@ -276,10 +276,140 @@ pub(crate) fn count(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
-/// A source connector producing Arrow batches.
-pub enum SourceReader {
+/// One file of a feed.
+enum FileReader {
     Csv(CsvBatchReader),
     Json(JsonBatchReader),
+    Excel(connectors::formats::ExcelReader),
+    Parquet(connectors::formats::ParquetReader),
+    FixedWidth(connectors::formats::FixedWidthReader),
+}
+
+impl FileReader {
+    fn open(connector: &str, path: &Path, config: &Value) -> Result<Self, Diagnostic> {
+        match connector {
+            "csv" => CsvBatchReader::open(path, config).map(Self::Csv),
+            "json" => JsonBatchReader::open(path, config).map(Self::Json),
+            "excel" => connectors::formats::ExcelReader::open(path, config).map(Self::Excel),
+            "parquet" => connectors::formats::ParquetReader::open(path, config).map(Self::Parquet),
+            "fixed_width" => {
+                connectors::formats::FixedWidthReader::open(path, config).map(Self::FixedWidth)
+            }
+            other => Err(Diagnostic::invalid(
+                "spec.source.connector",
+                format!("unsupported source {other}"),
+            )),
+        }
+    }
+
+    fn stats(&self) -> ReadStats {
+        match self {
+            Self::Csv(r) => r.stats(),
+            Self::Json(r) => r.stats(),
+            Self::Excel(r) => r.stats(),
+            Self::Parquet(r) => r.stats(),
+            Self::FixedWidth(r) => r.stats(),
+        }
+    }
+
+    fn next_batch(&mut self) -> Option<Result<RecordBatch, Diagnostic>> {
+        match self {
+            Self::Csv(r) => r.next(),
+            Self::Json(r) => r.next(),
+            Self::Excel(r) => r.next(),
+            Self::Parquet(r) => r.next(),
+            Self::FixedWidth(r) => r.next(),
+        }
+    }
+}
+
+/// The files matching a source `path` (wildcards allowed), read one after
+/// another. The first file fixes the columns; later files are aligned to them.
+pub struct FileFeed {
+    connector: String,
+    config: Value,
+    files: Vec<std::path::PathBuf>,
+    next_file: usize,
+    current: Option<FileReader>,
+    schema: Option<data_batch::arrow::datatypes::SchemaRef>,
+    finished: ReadStats,
+}
+
+impl FileFeed {
+    fn open(connector: &str, path: &str, config: &Value) -> Result<Self, Diagnostic> {
+        let files = connectors::formats::expand(path)?;
+        Ok(Self {
+            connector: connector.to_owned(),
+            config: config.clone(),
+            files,
+            next_file: 0,
+            current: None,
+            schema: None,
+            finished: ReadStats::default(),
+        })
+    }
+
+    /// Every file of the feed.
+    #[must_use]
+    pub fn files(&self) -> &[std::path::PathBuf] {
+        &self.files
+    }
+
+    fn stats(&self) -> ReadStats {
+        let current = self
+            .current
+            .as_ref()
+            .map(FileReader::stats)
+            .unwrap_or_default();
+        ReadStats {
+            records_read: self.finished.records_read + current.records_read,
+            records_skipped: self.finished.records_skipped + current.records_skipped,
+            records_quarantined: self.finished.records_quarantined + current.records_quarantined,
+        }
+    }
+}
+
+impl Iterator for FileFeed {
+    type Item = Result<RecordBatch, Diagnostic>;
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.current.is_none() {
+                let path = self.files.get(self.next_file)?.clone();
+                self.next_file += 1;
+                match FileReader::open(&self.connector, &path, &self.config) {
+                    Ok(reader) => self.current = Some(reader),
+                    Err(error) => return Some(Err(error)),
+                }
+            }
+            let reader = self.current.as_mut()?;
+            match reader.next_batch() {
+                Some(Ok(batch)) => {
+                    let Some(schema) = &self.schema else {
+                        self.schema = Some(batch.schema());
+                        return Some(Ok(batch));
+                    };
+                    let file = self.files[self.next_file - 1].display().to_string();
+                    return Some(connectors::files::align(&batch, schema).map_err(|mut d| {
+                        d.message = format!("{file}: {}", d.message);
+                        d
+                    }));
+                }
+                Some(Err(error)) => return Some(Err(error)),
+                None => {
+                    let done = reader.stats();
+                    self.finished.records_read += done.records_read;
+                    self.finished.records_skipped += done.records_skipped;
+                    self.finished.records_quarantined += done.records_quarantined;
+                    self.current = None;
+                }
+            }
+        }
+    }
+}
+
+/// A source connector producing Arrow batches.
+pub enum SourceReader {
+    Files(Box<FileFeed>),
     Postgres(Box<connectors::pg::PostgresReader>),
 }
 
@@ -292,18 +422,12 @@ impl SourceReader {
         let source = &pipeline.spec.source;
         let config = &source.config;
         match source.connector.as_str() {
-            "csv" => CsvBatchReader::open(Path::new(&config_string(source, "path")?), config)
-                .map(Self::Csv),
-            "json" => JsonBatchReader::open(Path::new(&config_string(source, "path")?), config)
-                .map(Self::Json),
             "postgresql" => {
                 connectors::pg::PostgresReader::open(config_string(source, "url")?, config)
                     .map(|reader| Self::Postgres(Box::new(reader)))
             }
-            other => Err(Diagnostic::invalid(
-                "spec.source.connector",
-                format!("unsupported source {other}"),
-            )),
+            connector => FileFeed::open(connector, &config_string(source, "path")?, config)
+                .map(|feed| Self::Files(Box::new(feed))),
         }
     }
 
@@ -312,15 +436,23 @@ impl SourceReader {
     pub fn cursor(&self) -> Option<String> {
         match self {
             Self::Postgres(reader) => reader.cursor(),
-            _ => None,
+            Self::Files(_) => None,
+        }
+    }
+
+    /// The files read, for archiving.
+    #[must_use]
+    pub fn files(&self) -> Vec<std::path::PathBuf> {
+        match self {
+            Self::Files(feed) => feed.files().to_vec(),
+            Self::Postgres(_) => Vec::new(),
         }
     }
 
     #[must_use]
     pub fn stats(&self) -> ReadStats {
         match self {
-            Self::Csv(reader) => reader.stats(),
-            Self::Json(reader) => reader.stats(),
+            Self::Files(feed) => feed.stats(),
             Self::Postgres(reader) => ReadStats {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
@@ -333,8 +465,7 @@ impl Iterator for SourceReader {
     type Item = Result<RecordBatch, Diagnostic>;
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Self::Csv(reader) => reader.next(),
-            Self::Json(reader) => reader.next(),
+            Self::Files(feed) => feed.next(),
             Self::Postgres(reader) => reader.next(),
         }
     }
