@@ -12,14 +12,17 @@ path = "src/main.rs"
 
 [features]
 # Integration tests against docker compose --profile it (see tests/integration.rs).
-it = ["odbc"]
+it = ["odbc", "datafusion"]
 # ODBC source and sink for Oracle, Db2, SAP HANA and other legacy databases.
 odbc = ["connectors/odbc"]
+# The DataFusion executor: join, lookup, aggregate, window, normalize, denormalize.
+datafusion = ["dep:executor-datafusion", "planner/datafusion"]
 
 [dependencies]
 data-batch = { path = "../../crates/data-batch" }
 connectors = { path = "../../crates/connectors" }
 executor-native = { path = "../../crates/executor-native" }
+executor-datafusion = { path = "../../crates/executor-datafusion", optional = true }
 planner = { path = "../../crates/planner" }
 pipeline-model = { path = "../../crates/pipeline-model" }
 platform-core = { path = "../../crates/platform-core" }
@@ -30,6 +33,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+datafusion = { version = "56", default-features = false }
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }
 postgres = "0.19"
 

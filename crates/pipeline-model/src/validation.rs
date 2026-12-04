@@ -75,7 +75,7 @@ pub fn validate_pipeline_with(p: &Pipeline, options: ValidationOptions) -> Vec<D
             &mut out,
         );
     }
-    validate_lean_runtime(p, &mut out);
+    validate_lean_runtime(p, options, &mut out);
     out
 }
 
@@ -363,7 +363,7 @@ fn url_has_password(text: &str) -> bool {
 
 /// Capability checks for the current Lean runtime; these move into connector
 /// and executor capability declarations when the planner drives execution (E3).
-fn validate_lean_runtime(p: &Pipeline, out: &mut Vec<Diagnostic>) {
+fn validate_lean_runtime(p: &Pipeline, options: ValidationOptions, out: &mut Vec<Diagnostic>) {
     if !matches!(
         p.spec.source.connector.as_str(),
         "csv"
@@ -393,12 +393,42 @@ fn validate_lean_runtime(p: &Pipeline, out: &mut Vec<Diagnostic>) {
     for (index, transformation) in p.spec.transformations.iter().enumerate() {
         if !matches!(
             transformation.kind.as_str(),
-            "filter" | "project" | "derive" | "cast" | "deduplicate" | "sort" | "quality"
+            "filter"
+                | "project"
+                | "derive"
+                | "cast"
+                | "deduplicate"
+                | "sort"
+                | "quality"
+                | "join"
+                | "lookup"
+                | "aggregate"
+                | "window"
+                | "normalize"
+                | "denormalize"
         ) {
             out.push(Diagnostic::invalid(
                 format!("spec.transformations[{index}].type"),
-                "lean runtime supports filter, project, derive, cast, deduplicate, sort, and quality",
+                "use filter, project, derive, cast, deduplicate, sort, quality, join, lookup, aggregate, window, normalize or denormalize",
             ));
+        }
+        // A join or lookup reads another dataset: its settings follow the
+        // same secret rules as the source and sink.
+        if let Some(with) = Pipeline::transformation_argument(transformation, "with") {
+            if with.get("connector").and_then(Value::as_str).is_none() {
+                out.push(Diagnostic::invalid(
+                    format!("spec.transformations[{index}].with.connector"),
+                    "give the connector of the other dataset",
+                ));
+            }
+            if let Some(config) = with.get("config") {
+                validate_secrets(
+                    config,
+                    &format!("spec.transformations[{index}].with.config"),
+                    options,
+                    out,
+                );
+            }
         }
         let predicate_field = Pipeline::transformation_argument(transformation, "predicate")
             .and_then(|value| value.get("field"));

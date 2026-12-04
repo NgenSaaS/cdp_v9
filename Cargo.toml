@@ -9,6 +9,7 @@ members = [
   "crates/planner",
   "crates/executor-api",
   "crates/executor-native",
+  "crates/executor-datafusion",
   "crates/state",
   "crates/governance",
   "crates/lakehouse",

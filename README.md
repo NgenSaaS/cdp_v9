@@ -47,6 +47,8 @@ Every resolved secret, including the password inside a connection URL, is scrubb
 
 Transformations can filter, derive and project with SQL-like expressions; see `docs/reference/expressions.md`.
 
+Joins, lookups, aggregates, windows, normalize (columns to rows) and denormalize (rows to columns) run on the DataFusion executor. It needs a build with `--features datafusion` (the container image is one) and the `standard`, `analytical` or `enterprise` profile. The planner picks the executor and records why in `explain`; the `lean` profile refuses these operators before reading. See [`docs/reference/transformations.md`](docs/reference/transformations.md) and ADR-0012. A conformance suite checks that the native and DataFusion executors give the same rows, in the same order, on every operator both run.
+
 ### File sources
 
 `csv` and `json` sources stream Arrow record batches (ADR-0009), so memory is bounded by `batch_size` (default 8192) rather than the file size. A sort holds all rows, and deduplication keeps its seen keys.

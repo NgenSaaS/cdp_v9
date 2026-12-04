@@ -126,6 +126,14 @@ pub fn policy_for(profile: pipeline_model::Profile) -> planner::PlanPolicy {
             Profile::Standard => 8,
             Profile::Analytical | Profile::Enterprise => 32,
         },
+        // Lean stays on the native engine; the other profiles may use DataFusion.
+        allowed_executors: match profile {
+            Profile::Lean => vec![planner::ExecutorKind::NativeRust],
+            _ => vec![
+                planner::ExecutorKind::NativeRust,
+                planner::ExecutorKind::DataFusion,
+            ],
+        },
         ..planner::PlanPolicy::default()
     }
 }
@@ -423,7 +431,15 @@ impl SourceReader {
     /// # Errors
     /// Returns a diagnostic for an unsupported connector or unreadable input.
     pub fn open(pipeline: &Pipeline) -> Result<Self, Diagnostic> {
-        let source = &pipeline.spec.source;
+        Self::open_endpoint(&pipeline.spec.source)
+    }
+
+    /// Opens any endpoint as a source (the pipeline's, or a join or lookup
+    /// reference).
+    ///
+    /// # Errors
+    /// Returns a diagnostic for an unsupported connector or unreadable input.
+    pub fn open_endpoint(source: &pipeline_model::Endpoint) -> Result<Self, Diagnostic> {
         let config = &source.config;
         match source.connector.as_str() {
             "postgresql" => {
