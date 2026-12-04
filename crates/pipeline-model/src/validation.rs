@@ -364,10 +364,13 @@ fn url_has_password(text: &str) -> bool {
 /// Capability checks for the current Lean runtime; these move into connector
 /// and executor capability declarations when the planner drives execution (E3).
 fn validate_lean_runtime(p: &Pipeline, out: &mut Vec<Diagnostic>) {
-    if !matches!(p.spec.source.connector.as_str(), "csv" | "json") {
+    if !matches!(
+        p.spec.source.connector.as_str(),
+        "csv" | "json" | "postgresql"
+    ) {
         out.push(Diagnostic::invalid(
             "spec.source.connector",
-            "lean runtime supports csv or json sources",
+            "lean runtime supports csv, json or postgresql sources",
         ));
     }
     if p.spec.sink.connector != "postgresql" {

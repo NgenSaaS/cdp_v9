@@ -346,9 +346,11 @@ pub fn plan(
         ExecutionMode::Batch,
         override_executor.as_ref(),
         None,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build(
     ir: &CanonicalIr,
     source: &ConnectorDescriptor,
@@ -357,6 +359,7 @@ fn build(
     execution: ExecutionMode,
     override_executor: Option<&ExecutorKind>,
     allowed: Option<&[ExecutorKind]>,
+    requested_partitions: Option<u32>,
 ) -> Result<PhysicalPlan, Diagnostic> {
     ir.validate().map_err(|m| Diagnostic::invalid("ir", m))?;
     required_capability(sink, "write")?;
@@ -373,7 +376,9 @@ fn build(
                 .find_map(|parameter| parameter.strip_prefix("max_partitions="))
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(1)
-        });
+        })
+        .min(requested_partitions.unwrap_or(u32::MAX))
+        .max(1);
     let steps = operators
         .iter()
         .map(|o| format!("{:?}", o.operator).to_lowercase())
@@ -454,10 +459,8 @@ fn plan_statistics(
         execution,
         override_executor,
         policy,
+        statistics.available_partitions,
     )?;
-    if let Some(available) = statistics.available_partitions {
-        physical.partitions = physical.partitions.min(available).max(1);
-    }
     physical.resource_estimate = estimate_resources(statistics, physical.partitions);
     let limits = &policy.resource_limits;
     let enforced = limits.enforce(&physical.resource_estimate);
@@ -528,9 +531,11 @@ pub fn plan_with_policy(
         ExecutionMode::Batch,
         override_executor.as_ref(),
         policy,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn policy_plan(
     ir: &CanonicalIr,
     source: &ConnectorDescriptor,
@@ -539,6 +544,7 @@ fn policy_plan(
     execution: ExecutionMode,
     override_executor: Option<&ExecutorKind>,
     policy: &PlanPolicy,
+    requested_partitions: Option<u32>,
 ) -> Result<PhysicalPlan, Diagnostic> {
     let mut physical = build(
         ir,
@@ -548,6 +554,7 @@ fn policy_plan(
         execution,
         override_executor,
         Some(&policy.allowed_executors),
+        requested_partitions,
     )?;
     physical.policy_checks.push(PolicyCheck::new(
         "allowed_executors",

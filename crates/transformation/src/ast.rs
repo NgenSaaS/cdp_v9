@@ -96,7 +96,7 @@ pub fn parse_type_name(name: &str) -> Result<DataType, String> {
         "date" => DataType::Date,
         "timestamp" => DataType::Timestamp { timezone: None },
         "timestamptz" => DataType::Timestamp {
-            timezone: Some("UTC".into()),
+            timezone: Some(platform_core::UTC_ZONE.into()),
         },
         "json" => DataType::Json,
         other => {
@@ -199,7 +199,7 @@ pub fn common_type(left: &DataType, right: &DataType) -> Option<DataType> {
             })
         }
         (T::Timestamp { .. }, T::Timestamp { .. }) => Some(T::Timestamp {
-            timezone: Some("UTC".into()),
+            timezone: Some(platform_core::UTC_ZONE.into()),
         }),
         (T::String, T::Json) | (T::Json, T::String) => Some(T::String),
         _ => None,
@@ -598,7 +598,7 @@ fn resolve_function(
         Returns::String => DataType::String,
         Returns::Date => DataType::Date,
         Returns::Timestamp => DataType::Timestamp {
-            timezone: Some("UTC".into()),
+            timezone: Some(platform_core::UTC_ZONE.into()),
         },
         Returns::SameAs(index) => types[index].clone(),
         Returns::CommonFrom(index) => {
@@ -704,7 +704,7 @@ mod tests {
             (
                 "now()",
                 T::Timestamp {
-                    timezone: Some("UTC".into()),
+                    timezone: Some(platform_core::UTC_ZONE.into()),
                 },
             ),
             ("email = 'x' and not active or age in (1, 2)", T::Boolean),

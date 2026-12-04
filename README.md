@@ -46,6 +46,39 @@ Transformations can filter, derive and project with SQL-like expressions; see `d
 
 Diagnostics name the line and the reason, never the record's values. In JSON, the first batch fixes the schema: a key missing later becomes NULL, and a new key fails with `PLAT-SRC-004`.
 
+### PostgreSQL
+
+```yaml
+source:
+  connector: postgresql
+  config:
+    url: secret://source-db          # never inline credentials
+    table: public.orders             # or query: "SELECT ... FROM ..."
+    columns: [id, customer_id, amount, updated_at]   # optional
+    incremental: { column: updated_at, after: "2024-06-30 23:59:59+00" }
+    partition: { column: id, partitions: 4 }         # parallel, one consistent snapshot
+sink:
+  connector: postgresql
+  config:
+    url: secret://warehouse
+    table: analytics.orders
+    keys: [id]                       # upsert; omit for append
+    tls_ca_file: /etc/cdp/ca.pem     # private CA, optional
+```
+
+- **Sink:** binary `COPY` in one transaction, about 40× faster than row inserts (1M rows in 4.4 s against 183 s; 10M rows in 40 s, at a 16 MiB peak).
+  - With `keys`, rows go to a staging table and merge with `INSERT ... ON CONFLICT`. When a key repeats in the input, the last row wins.
+  - Columns match the target by name.
+  - A value the target type cannot take fails the run with `PLAT-PG-004`. The message names the column, never the value.
+- **Source:**
+  - Reads through a server-side cursor in `batch_size` rows.
+  - `numeric(p,s)` arrives as an exact decimal; `numeric` without a precision, and types the connector does not decode, arrive as text.
+  - Incremental reads run in cursor order, and the reader reports the largest cursor value for the next run.
+- **TLS:**
+  - Remote hosts always use TLS with certificate and host-name verification (`sslmode=verify-full` behaviour).
+  - Plaintext is only for `localhost`, or with `CDP_ALLOW_INSECURE_TLS=1` in development.
+  - `PLAT-TLS-001` refuses `sslmode=disable` for a remote host.
+
 ## Workspace layout
 
 | Crate | Responsibility |

@@ -4,9 +4,7 @@ use executor_native::arrow_ops::StreamingTransform;
 use executor_native::operators_for_plan;
 use pipeline_model::Pipeline;
 use platform_core::Diagnostic;
-use postgres::{Client, NoTls};
 use serde_json::Value;
-use std::fmt::Write;
 use std::path::Path;
 /// Parses (migrating older versions) and validates a pipeline. Warnings, such
 /// as migration notes, are returned alongside a valid pipeline.
@@ -40,6 +38,8 @@ pub fn migrate_yaml(input: &str) -> Result<(String, Vec<Diagnostic>), Vec<Diagno
 pub struct RunReport {
     pub rows_read: usize,
     pub rows_written: usize,
+    /// Rows inserted or updated in the target (repeated keys count once).
+    pub rows_affected: usize,
     pub ir_nodes: usize,
 }
 
@@ -82,14 +82,45 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
         profile: pipeline.spec.profile,
         execution: planner::effective_execution(pipeline.spec.lifecycle, pipeline.spec.execution),
         override_executor: None,
-        statistics: planner::PlanStatistics::default(),
-        policy: planner::PlanPolicy::default(),
+        statistics: planner::PlanStatistics {
+            // Parallel reads are opt-in: one partition unless the source asks for more.
+            available_partitions: Some(requested_partitions(&pipeline).unwrap_or(1)),
+            ..planner::PlanStatistics::default()
+        },
+        policy: policy_for(pipeline.spec.profile),
     })
     .map_err(|error| vec![error])?;
     Ok(Planned { pipeline, ir, plan })
 }
 
 pub mod explain;
+
+/// Partitions the source asks for (`partition.partitions`), if any.
+fn requested_partitions(pipeline: &Pipeline) -> Option<u32> {
+    pipeline
+        .spec
+        .source
+        .config
+        .get("partition")
+        .and_then(|p| p.get("partitions"))
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+}
+
+/// The plan policy each profile runs under.
+#[must_use]
+pub fn policy_for(profile: pipeline_model::Profile) -> planner::PlanPolicy {
+    use pipeline_model::Profile;
+    planner::PlanPolicy {
+        max_partitions: match profile {
+            Profile::Lean => 4,
+            Profile::Standard => 8,
+            Profile::Analytical | Profile::Enterprise => 32,
+        },
+        ..planner::PlanPolicy::default()
+    }
+}
 
 /// Compiles and plans without contacting source or sink connectors, and
 /// returns the explain document as JSON: pipeline, plan hash, IR and plan.
@@ -120,13 +151,16 @@ pub fn dry_run_yaml(input: &str) -> Result<DryRunReport, Vec<Diagnostic>> {
 /// in one transaction, streaming batch by batch (E1-5).
 pub fn run_yaml(input: &str) -> Result<RunReport, Vec<Diagnostic>> {
     let planned = plan_yaml(input)?;
-    let mut sink = PostgresSink::new(&planned.pipeline).map_err(|error| vec![error])?;
+    let url = config_string(&planned.pipeline.spec.sink, "url").map_err(|error| vec![error])?;
+    let mut sink = connectors::pg::PostgresSink::new(url, &planned.pipeline.spec.sink.config)
+        .map_err(|error| vec![error])?;
     let (stats, rows_out) =
         execute(&planned, |batch| sink.write(batch)).map_err(|error| vec![error])?;
-    sink.commit().map_err(|error| vec![error])?;
+    let report = sink.commit().map_err(|error| vec![error])?;
     Ok(RunReport {
         rows_read: count(stats.records_read),
         rows_written: rows_out,
+        rows_affected: usize::try_from(report.rows_affected).unwrap_or(usize::MAX),
         ir_nodes: planned.ir.nodes.len(),
     })
 }
@@ -139,6 +173,7 @@ fn count(n: u64) -> usize {
 pub enum SourceReader {
     Csv(CsvBatchReader),
     Json(JsonBatchReader),
+    Postgres(Box<connectors::pg::PostgresReader>),
 }
 
 impl SourceReader {
@@ -147,11 +182,17 @@ impl SourceReader {
     /// # Errors
     /// Returns a diagnostic for an unsupported connector or unreadable input.
     pub fn open(pipeline: &Pipeline) -> Result<Self, Diagnostic> {
-        let path = config_string(&pipeline.spec.source, "path")?;
-        let config = &pipeline.spec.source.config;
-        match pipeline.spec.source.connector.as_str() {
-            "csv" => CsvBatchReader::open(Path::new(&path), config).map(Self::Csv),
-            "json" => JsonBatchReader::open(Path::new(&path), config).map(Self::Json),
+        let source = &pipeline.spec.source;
+        let config = &source.config;
+        match source.connector.as_str() {
+            "csv" => CsvBatchReader::open(Path::new(&config_string(source, "path")?), config)
+                .map(Self::Csv),
+            "json" => JsonBatchReader::open(Path::new(&config_string(source, "path")?), config)
+                .map(Self::Json),
+            "postgresql" => {
+                connectors::pg::PostgresReader::open(config_string(source, "url")?, config)
+                    .map(|reader| Self::Postgres(Box::new(reader)))
+            }
             other => Err(Diagnostic::invalid(
                 "spec.source.connector",
                 format!("unsupported source {other}"),
@@ -164,6 +205,10 @@ impl SourceReader {
         match self {
             Self::Csv(reader) => reader.stats(),
             Self::Json(reader) => reader.stats(),
+            Self::Postgres(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
         }
     }
 }
@@ -174,6 +219,7 @@ impl Iterator for SourceReader {
         match self {
             Self::Csv(reader) => reader.next(),
             Self::Json(reader) => reader.next(),
+            Self::Postgres(reader) => reader.next(),
         }
     }
 }
@@ -212,193 +258,6 @@ fn config_string(endpoint: &pipeline_model::Endpoint, key: &str) -> Result<Strin
         .config_value(key, &platform_core::EnvironmentSecretProvider)
         .map(|value| value.expose_for_connector().to_owned())
 }
-fn safe_sql_identifier(identifier: &str) -> Result<&str, Diagnostic> {
-    if identifier
-        .split('.')
-        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-    {
-        Ok(identifier)
-    } else {
-        Err(Diagnostic::invalid(
-            "postgresql identifier",
-            "must contain only ASCII letters, digits, underscores, and optional schema separators",
-        ))
-    }
-}
-
-fn pg_error(code: &str, error: impl std::fmt::Display, remediation: &str) -> Diagnostic {
-    Diagnostic {
-        kind: platform_core::DiagnosticKind::Connector,
-        severity: platform_core::DiagnosticSeverity::Error,
-        code: code.into(),
-        message: error.to_string(),
-        path: None,
-        remediation: Some(remediation.into()),
-    }
-}
-
-/// Writes batches to `PostgreSQL` inside one transaction. The connection is
-/// opened on the first non-empty batch; nothing is written when no rows arrive.
-struct PostgresSink {
-    table: String,
-    url: String,
-    keys: Vec<String>,
-    state: Option<(Client, postgres::Statement, Vec<String>)>,
-}
-
-impl PostgresSink {
-    fn new(pipeline: &Pipeline) -> Result<Self, Diagnostic> {
-        let table = safe_sql_identifier(&config_string(&pipeline.spec.sink, "table")?)?.to_owned();
-        let url = config_string(&pipeline.spec.sink, "url")?;
-        let keys = pipeline
-            .spec
-            .sink
-            .config
-            .get("keys")
-            .and_then(Value::as_array)
-            .map_or_else(Vec::new, |keys| {
-                keys.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            });
-        Ok(Self {
-            table,
-            url,
-            keys,
-            state: None,
-        })
-    }
-
-    fn write(&mut self, batch: &RecordBatch) -> Result<(), Diagnostic> {
-        let columns: Vec<String> = batch
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.name().clone())
-            .collect();
-        if self.state.is_none() {
-            let keys: Vec<&str> = self.keys.iter().map(String::as_str).collect();
-            validate_sink_columns(&columns, &keys)?;
-            if columns.is_empty() {
-                return Ok(());
-            }
-            let query = upsert_query(&self.table, &columns, &keys)?;
-            let mut client = Client::connect(&self.url, NoTls).map_err(|error| Diagnostic {
-                path: Some("spec.sink.config.url".into()),
-                ..pg_error(
-                    "PLAT-PG-001",
-                    error,
-                    "verify PostgreSQL is reachable and the connection URL is valid",
-                )
-            })?;
-            let remediation = "verify the sink schema, credentials, and write permissions";
-            client
-                .batch_execute("BEGIN")
-                .map_err(|e| pg_error("PLAT-PG-002", e, remediation))?;
-            let statement = client
-                .prepare(&query)
-                .map_err(|e| pg_error("PLAT-PG-002", e, remediation))?;
-            self.state = Some((client, statement, columns.clone()));
-        }
-        let Some((client, statement, expected)) = self.state.as_mut() else {
-            return Ok(());
-        };
-        if *expected != columns {
-            return Err(Diagnostic::invalid(
-                "sink schema",
-                "every batch must have the same columns before writing to PostgreSQL",
-            ));
-        }
-        for row in data_batch::rows::batch_to_rows(batch)? {
-            let values: Vec<Option<String>> = expected
-                .iter()
-                .map(|c| row.get(c).and_then(value_text))
-                .collect();
-            let params: Vec<&(dyn postgres::types::ToSql + Sync)> = values
-                .iter()
-                .map(|v| v as &(dyn postgres::types::ToSql + Sync))
-                .collect();
-            client.execute(statement, &params).map_err(|e| {
-                pg_error(
-                    "PLAT-PG-002",
-                    e,
-                    "verify the sink schema, credentials, and write permissions",
-                )
-            })?;
-        }
-        Ok(())
-    }
-
-    fn commit(self) -> Result<(), Diagnostic> {
-        if let Some((mut client, _, _)) = self.state {
-            client.batch_execute("COMMIT").map_err(|e| {
-                pg_error(
-                    "PLAT-PG-002",
-                    e,
-                    "the transaction was rolled back; rerun the pipeline",
-                )
-            })?;
-        }
-        Ok(())
-    }
-}
-
-fn upsert_query(table: &str, columns: &[String], keys: &[&str]) -> Result<String, Diagnostic> {
-    let marks = (1..=columns.len())
-        .map(|i| format!("${i}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut query = format!(
-        "INSERT INTO {table} ({}) VALUES ({marks})",
-        columns.join(", ")
-    );
-    if !keys.is_empty() {
-        let updates = columns
-            .iter()
-            .filter(|column| !keys.contains(&column.as_str()))
-            .map(|column| format!("{column} = EXCLUDED.{column}"))
-            .collect::<Vec<_>>();
-        write!(
-            query,
-            " ON CONFLICT ({}) DO {}",
-            keys.join(", "),
-            if updates.is_empty() {
-                "NOTHING".into()
-            } else {
-                format!("UPDATE SET {}", updates.join(", "))
-            }
-        )
-        .map_err(|error| Diagnostic::invalid("postgresql.query", error.to_string()))?;
-    }
-    Ok(query)
-}
-
-fn validate_sink_columns(columns: &[String], keys: &[&str]) -> Result<(), Diagnostic> {
-    for column in columns {
-        safe_sql_identifier(column)?;
-    }
-    for key in keys {
-        safe_sql_identifier(key)?;
-        if !columns.iter().any(|column| column == key) {
-            return Err(Diagnostic::invalid(
-                "spec.sink.config.keys",
-                format!("key '{key}' is not present in the input schema"),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Text parameter for a value; JSON null becomes SQL NULL.
-fn value_text(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        Value::String(value) => Some(value.clone()),
-        other => Some(other.to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     fn scratch_csv(name: &str, body: &str) -> std::path::PathBuf {
@@ -503,15 +362,6 @@ mod tests {
 
     use super::*;
     #[test]
-    fn protects_sql_identifiers() {
-        assert!(safe_sql_identifier("people;drop table x").is_err());
-        assert_eq!(
-            safe_sql_identifier("public.people").unwrap(),
-            "public.people"
-        );
-    }
-
-    #[test]
     fn explain_and_dry_run_do_not_create_sink_effects() {
         let path =
             std::env::temp_dir().join(format!("platform-dry-run-{}.csv", std::process::id()));
@@ -526,20 +376,6 @@ mod tests {
         assert!(explain.contains("Filter"));
         assert_eq!(report.rows_read, 2);
         assert_eq!(report.rows_after_transform, 1);
-    }
-
-    #[test]
-    fn sink_checks_keys_and_maps_nulls() {
-        let columns = vec!["id".into(), "name".into()];
-        let error = validate_sink_columns(&columns, &["missing"]).unwrap_err();
-        assert_eq!(error.path.as_deref(), Some("spec.sink.config.keys"));
-        assert!(validate_sink_columns(&["bad;col".into()], &[]).is_err());
-        assert_eq!(value_text(&Value::Null), None);
-        assert_eq!(value_text(&serde_json::json!(7)).as_deref(), Some("7"));
-        assert_eq!(
-            upsert_query("people", &columns, &["id"]).unwrap(),
-            "INSERT INTO people (id, name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name"
-        );
     }
 
     #[test]

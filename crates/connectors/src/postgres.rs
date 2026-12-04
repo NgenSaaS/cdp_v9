@@ -8,11 +8,49 @@ impl Connector for PostgresConnector {
             version: "platform/v1".into(),
             capabilities: vec![
                 Capability {
+                    name: "read".into(),
+                    supported: true,
+                    parameters: vec![],
+                    limitations: vec![],
+                    evidence: vec!["integration suite".into()],
+                },
+                Capability {
+                    name: "incremental_read".into(),
+                    supported: true,
+                    parameters: vec!["cursor=configured column".into()],
+                    limitations: vec!["cursor must increase monotonically".into()],
+                    evidence: vec!["integration suite".into()],
+                },
+                Capability {
+                    name: "partitioned_read".into(),
+                    supported: true,
+                    parameters: vec![
+                        "max_partitions=64".into(),
+                        "partition_key=integer column".into(),
+                    ],
+                    limitations: vec!["integer partition column; one exported snapshot".into()],
+                    evidence: vec!["integration suite".into()],
+                },
+                Capability {
                     name: "write".into(),
                     supported: true,
                     parameters: vec![],
                     limitations: vec![],
                     evidence: vec!["docker e2e".into()],
+                },
+                Capability {
+                    name: "bulk_write".into(),
+                    supported: true,
+                    parameters: vec!["max_batch_rows=1000000".into()],
+                    limitations: vec!["supported column types only".into()],
+                    evidence: vec!["integration suite".into()],
+                },
+                Capability {
+                    name: "x-tls".into(),
+                    supported: true,
+                    parameters: vec![],
+                    limitations: vec!["plaintext only to localhost".into()],
+                    evidence: vec!["integration suite".into()],
                 },
                 Capability {
                     name: "upsert".into(),
@@ -49,6 +87,7 @@ impl Connector for PostgresConnector {
             lifecycle: vec![
                 "validate".into(),
                 "connect".into(),
+                "read".into(),
                 "write".into(),
                 "commit".into(),
                 "close".into(),
@@ -62,7 +101,10 @@ impl Connector for PostgresConnector {
                 "connector.write".into(),
                 "connector.commit".into(),
             ],
-            limitations: vec!["sink-only in lean runtime".into()],
+            limitations: vec![
+                "COPY writes bool, int, float, numeric, text, json(b), uuid, bytea, date and timestamp(tz) columns".into(),
+                "partitioned reads need an integer column".into(),
+            ],
             conformance_evidence: vec!["containerized PostgreSQL acceptance".into()],
         }
     }
@@ -73,6 +115,8 @@ mod tests {
     use super::*;
     #[test]
     fn declared_contract_passes_shared_verification() {
-        assert!(crate::api::verify_connector(&PostgresConnector).is_ok());
+        if let Err(e) = crate::api::verify_connector(&PostgresConnector) {
+            panic!("{e}");
+        }
     }
 }
