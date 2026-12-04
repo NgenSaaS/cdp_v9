@@ -2,7 +2,9 @@
 name = "control-plane"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 [dependencies]
 metadata = { path = "../metadata" }
 pipeline-model = { path = "../pipeline-model" }

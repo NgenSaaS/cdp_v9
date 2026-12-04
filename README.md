@@ -7,3 +7,20 @@ The source establishes that the platform is an engineering and operational contr
 This package expands those principles into substantive multi-section documents, architecture specifications, configuration contracts, engineering roadmap, ADRs, connector/executor specifications, examples, diagrams and presentations.
 
 **Architecture law: Pipeline definition describes WHAT. The planner decides HOW.**
+
+## Quick start
+
+```bash
+cargo test --workspace
+cargo run -p pipeline-cli -- validate configs/lean-csv-to-postgres.yaml
+
+# End to end against the Compose PostgreSQL
+docker compose up -d --wait postgres
+export CDP_SECRET_LEAN_PG_URL=postgres://platform:platform@localhost:55432/platform_test
+cargo run -p pipeline-cli -- run configs/lean-csv-to-postgres.yaml
+
+# Upgrade an older document to platform/v2
+cargo run -p pipeline-cli -- migrate old-pipeline.yaml > pipeline.yaml
+```
+
+Pipelines use the `platform/v2` contract (ADR-0010): `profile` (capability set), `lifecycle` (`one_time`, `scheduled`, `continuous`) and optional `execution` (`batch`, `incremental`, `streaming`, `hybrid`), or a `solution` template that fills them in. Credentials are never written inline: `secret://<name>` reads `CDP_SECRET_<NAME>` from the environment, and `secret://<provider>/<key>` names a provider explicitly. See `docs/TARGET_ARCHITECTURE.md` and `docs/IMPLEMENTATION_PLAN.md`.

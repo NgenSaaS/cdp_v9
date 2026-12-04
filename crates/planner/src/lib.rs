@@ -213,15 +213,16 @@ pub fn plan(
     ir.validate().map_err(|m| Diagnostic::invalid("ir", m))?;
     required_capability(sink, "write")?;
     let executor = override_executor.unwrap_or(match profile {
+        // Streaming selection keys off execution mode; the workload
+        // classifier (E3-2) wires that in. Until then it needs an override.
         Profile::Analytical => ExecutorKind::DataFusion,
-        Profile::Realtime => ExecutorKind::Streaming,
         _ => ExecutorKind::NativeRust,
     });
     if matches!(executor, ExecutorKind::DataFusion | ExecutorKind::Polars)
-        && !matches!(profile, Profile::Analytical | Profile::AiMl)
+        && !matches!(profile, Profile::Analytical | Profile::Enterprise)
     {
         return Err(Diagnostic::capability(
-            "analytical executor requires analytical or ai_ml profile",
+            "analytical executor requires analytical or enterprise profile",
         ));
     }
     let pushed_down = capability(source, "predicate_pushdown")
@@ -293,7 +294,7 @@ pub fn plan_pipeline(request: &PlanRequest<'_>) -> Result<PhysicalPlan, Diagnost
         request.ir,
         request.source,
         request.sink,
-        request.profile.clone(),
+        request.profile,
         request.override_executor.clone(),
         &request.statistics,
         &request.policy,

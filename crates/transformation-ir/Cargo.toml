@@ -2,7 +2,9 @@
 name = "transformation-ir"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 [dependencies]
 platform-core = { path = "../platform-core" }
 transformation-ast = { path = "../transformation-ast" }

@@ -1,8 +1,9 @@
-apiVersion: platform/v1
+apiVersion: platform/v2
 kind: Pipeline
 metadata:
   name: employee-load
 spec:
+  solution: one-time-ingestion
   profile: lean
   source:
     connector: csv
@@ -19,7 +20,8 @@ spec:
   sink:
     connector: postgresql
     config:
-      url: postgres://platform:platform@localhost:55432/platform_test
+      # Resolved from the CDP_SECRET_LEAN_PG_URL environment variable.
+      url: secret://lean-pg-url
       table: employees
       mode: upsert
       keys: [employee_id]

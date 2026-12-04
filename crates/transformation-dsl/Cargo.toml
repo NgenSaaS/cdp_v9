@@ -2,7 +2,9 @@
 name = "transformation-dsl"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+publish.workspace = true
 [dependencies]
 transformation-ast = { path = "../transformation-ast" }
 platform-core = { path = "../platform-core" }

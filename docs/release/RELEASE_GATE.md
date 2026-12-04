@@ -7,7 +7,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 docker compose up -d --wait postgres
-cargo run -p pipeline-cli -- run configs/lean-csv-to-postgres.yaml
+CDP_SECRET_LEAN_PG_URL=postgres://platform:platform@localhost:55432/platform_test \
+  cargo run -p pipeline-cli -- run configs/lean-csv-to-postgres.yaml
 ```
 
 Attach the requirement traceability matrix, dependency/security scan, coverage report, benchmark delta, compatibility assessment, known limitations, and rollback evidence to every release candidate.
