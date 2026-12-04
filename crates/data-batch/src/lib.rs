@@ -45,7 +45,6 @@ impl BatchStream {
         self.schema.clone()
     }
 
-    #[must_use]
     pub fn into_inner(self) -> BoxStream<'static, Result<RecordBatch, Diagnostic>> {
         self.inner
     }
