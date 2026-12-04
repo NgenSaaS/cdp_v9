@@ -701,7 +701,11 @@ mod tests {
         encoder.write(0, &mut out).unwrap();
         encoder.write(1, &mut out).unwrap();
         let micros = |at: usize| i64::from_be_bytes(out[at..at + 8].try_into().unwrap());
-        assert_eq!(micros(4), 762_582_600_000_000, "04:30 UTC on 2024-03-01 (day 8826)");
+        assert_eq!(
+            micros(4),
+            762_582_600_000_000,
+            "04:30 UTC on 2024-03-01 (day 8826)"
+        );
         assert_eq!(micros(16), 1_000_000, "text without an offset is UTC");
         let decoded: ArrayRef = Arc::new(
             data_batch::arrow::array::TimestampMicrosecondArray::from(vec![1_709_267_400_000_000])
