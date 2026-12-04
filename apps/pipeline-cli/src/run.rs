@@ -198,7 +198,8 @@ pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec
         started_at: now_rfc3339(),
         ..Evidence::default()
     };
-    let result = run_inner(input, options, &run_id, &mut evidence);
+    let result = run_inner(input, options, &run_id, &mut evidence)
+        .map_err(|errors| errors.iter().map(Diagnostic::redacted).collect::<Vec<_>>());
     evidence.finished_at = now_rfc3339();
     let mut result = match result {
         Ok(report) => {

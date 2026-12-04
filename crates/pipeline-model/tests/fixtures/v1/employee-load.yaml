@@ -1,0 +1,25 @@
+apiVersion: platform/v1
+kind: Pipeline
+metadata:
+  name: employee-load
+spec:
+  profile: lean
+  source:
+    connector: csv
+    config:
+      path: ./fixtures/employees.csv
+  transformations:
+    - type: filter
+      predicate: { field: status, operator: equals, value: ACTIVE }
+    - type: project
+      mapping:
+        employee_id: employee_id
+        first_name: first_name
+        last_name: last_name
+  sink:
+    connector: postgresql
+    config:
+      url: secret://lean-pg-url  # the original held inline credentials
+      table: employees
+      mode: upsert
+      keys: [employee_id]

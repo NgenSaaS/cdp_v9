@@ -135,12 +135,13 @@ pub fn policy_for(profile: pipeline_model::Profile) -> planner::PlanPolicy {
 pub fn explain_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
     let planned = plan_yaml(input)?;
     serde_json::to_string_pretty(&explain::explain_json(&planned))
+        .map(|text| platform_core::redact(&text))
         .map_err(|error| vec![Diagnostic::invalid("explain", error.to_string())])
 }
 
 /// Like [`explain_yaml`], as readable text.
 pub fn explain_text_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
-    plan_yaml(input).map(|planned| explain::explain_text(&planned))
+    plan_yaml(input).map(|planned| platform_core::redact(&explain::explain_text(&planned)))
 }
 
 /// Reads and transforms input according to the plan, without a sink effect.
@@ -345,8 +346,13 @@ pub(crate) fn config_string(
     endpoint: &pipeline_model::Endpoint,
     key: &str,
 ) -> Result<String, Diagnostic> {
+    static SECRETS: std::sync::OnceLock<connectors::secrets::PlatformSecrets> =
+        std::sync::OnceLock::new();
     endpoint
-        .config_value(key, &platform_core::EnvironmentSecretProvider)
+        .config_value(
+            key,
+            SECRETS.get_or_init(connectors::secrets::PlatformSecrets::from_env),
+        )
         .map(|value| value.expose_for_connector().to_owned())
 }
 #[cfg(test)]

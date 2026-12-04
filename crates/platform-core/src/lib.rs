@@ -168,11 +168,118 @@ impl SecretProvider for MemorySecretProvider {
         reference.validate()?;
         self.secrets
             .get(&(reference.provider.clone(), reference.key.clone()))
-            .cloned()
+            .map(|v| SecretValue::resolved(v.0.clone()))
             .ok_or_else(|| {
                 Diagnostic::invalid("secret", "referenced secret is unavailable")
                     .with_remediation("configure the selected secret provider and reference key")
             })
+    }
+}
+
+/// Known secret values, scrubbed from anything the platform prints or stores (E8-3).
+static REDACTIONS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Registers a resolved secret for redaction. A connection URL's password is
+/// registered on its own too. Values shorter than 4 characters are ignored,
+/// since scrubbing them would mangle ordinary text.
+pub fn register_secret(value: &str) {
+    let mut values = vec![value.to_owned()];
+    if let Some((_, rest)) = value.split_once("://")
+        && let Some((userinfo, _)) = rest.split_once('@')
+        && let Some((_, password)) = userinfo.split_once(':')
+    {
+        values.push(password.to_owned());
+    }
+    if let Ok(mut known) = REDACTIONS.lock() {
+        for value in values {
+            if value.chars().count() >= 4 && !known.contains(&value) {
+                known.push(value);
+            }
+        }
+        // Longest first, so a URL is replaced before the password inside it.
+        known.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    }
+}
+
+/// Replaces every registered secret in `text` with `[REDACTED]`.
+#[must_use]
+pub fn redact(text: &str) -> String {
+    let Ok(known) = REDACTIONS.lock() else {
+        return "[REDACTED: redaction state unavailable]".into();
+    };
+    known.iter().fold(text.to_owned(), |out, secret| {
+        out.replace(secret.as_str(), "[REDACTED]")
+    })
+}
+
+impl Diagnostic {
+    /// The diagnostic with registered secrets removed from every text field.
+    #[must_use]
+    pub fn redacted(&self) -> Self {
+        Self {
+            message: redact(&self.message),
+            path: self.path.as_deref().map(redact),
+            remediation: self.remediation.as_deref().map(redact),
+            ..self.clone()
+        }
+    }
+}
+
+impl SecretValue {
+    /// Wraps a value obtained from a secret provider and registers it for redaction.
+    #[must_use]
+    pub fn resolved(value: impl Into<String>) -> Self {
+        let value = value.into();
+        register_secret(&value);
+        Self(value)
+    }
+}
+
+/// Reads `secret://file/<name>` from `CDP_SECRET_DIR` (default `/run/secrets`),
+/// the layout Docker and Kubernetes use for mounted secrets. One trailing
+/// newline is removed.
+pub struct FileSecretProvider {
+    pub directory: std::path::PathBuf,
+}
+
+impl FileSecretProvider {
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            directory: std::env::var("CDP_SECRET_DIR")
+                .map_or_else(|_| "/run/secrets".into(), Into::into),
+        }
+    }
+}
+
+impl SecretProvider for FileSecretProvider {
+    fn resolve(&self, reference: &SecretReference) -> Result<SecretValue, Diagnostic> {
+        reference.validate()?;
+        let name = &reference.key;
+        if name.is_empty()
+            || name.starts_with('.')
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(Diagnostic::invalid(
+                "secret.key",
+                "file secret names are letters, digits, '-', '_' and '.' (no paths)",
+            )
+            .with_code("PLAT-SECRET-003"));
+        }
+        let path = self.directory.join(name);
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            Diagnostic::invalid(
+                "secret.key",
+                format!("cannot read secret file {name}: {}", e.kind()),
+            )
+            .with_code("PLAT-SECRET-004")
+            .with_remediation("mount the secret into CDP_SECRET_DIR")
+        })?;
+        let value = text.strip_suffix('\n').unwrap_or(&text);
+        let value = value.strip_suffix('\r').unwrap_or(value);
+        Ok(SecretValue::resolved(value))
     }
 }
 
@@ -187,17 +294,19 @@ impl SecretProvider for EnvironmentSecretProvider {
                 "expected provider 'env'",
             ));
         }
-        std::env::var(&reference.key).map(SecretValue).map_err(|_| {
-            Diagnostic::invalid(
-                "secret.key",
-                format!(
-                    "environment variable {} for a secret reference is not set",
-                    reference.key
-                ),
-            )
-            .with_code("PLAT-SECRET-004")
-            .with_remediation("set the environment variable before starting the platform")
-        })
+        std::env::var(&reference.key)
+            .map(SecretValue::resolved)
+            .map_err(|_| {
+                Diagnostic::invalid(
+                    "secret.key",
+                    format!(
+                        "environment variable {} for a secret reference is not set",
+                        reference.key
+                    ),
+                )
+                .with_code("PLAT-SECRET-004")
+                .with_remediation("set the environment variable before starting the platform")
+            })
     }
 }
 
@@ -389,5 +498,42 @@ mod tests {
             .validate()
             .is_ok()
         );
+    }
+
+    #[test]
+    fn file_secrets_and_redaction() {
+        let directory = std::env::temp_dir().join(format!("cdp-secrets-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("pg-url"), "postgres://app:Hunter2-Zq@db/x\n").unwrap();
+        let provider = FileSecretProvider {
+            directory: directory.clone(),
+        };
+        let reference = |key: &str| SecretReference {
+            provider: "file".into(),
+            key: key.into(),
+        };
+        let value = provider.resolve(&reference("pg-url")).unwrap();
+        assert_eq!(
+            value.expose_for_connector(),
+            "postgres://app:Hunter2-Zq@db/x"
+        );
+        assert_eq!(
+            redact("connect postgres://app:Hunter2-Zq@db/x failed; password Hunter2-Zq"),
+            "connect [REDACTED] failed; password [REDACTED]"
+        );
+        let diagnostic = Diagnostic::invalid("x", "saw Hunter2-Zq").redacted();
+        assert_eq!(diagnostic.message, "saw [REDACTED]");
+        for bad in ["../etc/passwd", ".hidden", "a/b"] {
+            assert_eq!(
+                provider.resolve(&reference(bad)).unwrap_err().code,
+                "PLAT-SECRET-003",
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            provider.resolve(&reference("missing")).unwrap_err().code,
+            "PLAT-SECRET-004"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

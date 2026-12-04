@@ -27,7 +27,16 @@ cargo run -p pipeline-cli -- run configs/lean-csv-to-postgres.yaml
 cargo run -p pipeline-cli -- migrate old-pipeline.yaml > pipeline.yaml
 ```
 
-Pipelines use the `platform/v2` contract (ADR-0010): `profile` (capability set), `lifecycle` (`one_time`, `scheduled`, `continuous`) and optional `execution` (`batch`, `incremental`, `streaming`, `hybrid`), or a `solution` template that fills them in. Credentials are never written inline: `secret://<name>` reads `CDP_SECRET_<NAME>` from the environment, and `secret://<provider>/<key>` names a provider explicitly. See `docs/TARGET_ARCHITECTURE.md` and `docs/IMPLEMENTATION_PLAN.md`.
+Pipelines use the `platform/v2` contract (ADR-0010): `profile` (capability set), `lifecycle` (`one_time`, `scheduled`, `continuous`) and optional `execution` (`batch`, `incremental`, `streaming`, `hybrid`), or a `solution` template that fills them in. Credentials are never written inline. A config value can reference a secret instead:
+
+| Reference | Source |
+| --- | --- |
+| `secret://<name>` | Environment variable `CDP_SECRET_<NAME>` |
+| `secret://env/<VAR>` | Any environment variable |
+| `secret://file/<name>` | A mounted file in `CDP_SECRET_DIR` (default `/run/secrets`, the Docker and Kubernetes layout) |
+| `secret://vault/<mount>/<path>#<field>` | HashiCorp Vault or OpenBao KV v2 at `VAULT_ADDR`, with `VAULT_TOKEN` or `VAULT_TOKEN_FILE`, and optionally `VAULT_NAMESPACE` and `VAULT_CACERT` (https is required for remote hosts) |
+
+Every resolved secret, including the password inside a connection URL, is scrubbed from diagnostics, explain output and evidence bundles. An automated audit seeds real passwords and searches every output for them. See `docs/TARGET_ARCHITECTURE.md` and `docs/IMPLEMENTATION_PLAN.md`.
 
 Transformations can filter, derive and project with SQL-like expressions; see `docs/reference/expressions.md`.
 

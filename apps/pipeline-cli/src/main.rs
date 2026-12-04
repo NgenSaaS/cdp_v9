@@ -40,7 +40,7 @@ fn read_input(file: &std::path::Path) -> String {
 }
 
 fn print_diagnostics(diagnostics: Vec<platform_core::Diagnostic>) -> ! {
-    for diagnostic in diagnostics {
+    for diagnostic in diagnostics.iter().map(platform_core::Diagnostic::redacted) {
         let level = if diagnostic.is_error() {
             "error"
         } else {

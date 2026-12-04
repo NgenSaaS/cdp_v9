@@ -36,8 +36,8 @@ impl From<&platform_core::Diagnostic> for DiagnosticRecord {
         Self {
             code: d.code.clone(),
             severity: format!("{:?}", d.severity).to_lowercase(),
-            path: d.path.clone(),
-            message: d.message.clone(),
+            path: d.path.as_deref().map(platform_core::redact),
+            message: platform_core::redact(&d.message),
         }
     }
 }
@@ -108,9 +108,18 @@ impl Evidence {
     pub fn write(&self, root: &Path) -> Result<PathBuf, String> {
         let directory = self.directory(root);
         std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(directory.join("evidence.json"), json).map_err(|e| e.to_string())?;
-        std::fs::write(directory.join("evidence.html"), self.html()).map_err(|e| e.to_string())?;
+        // Defence in depth (E8-3): scrub every registered secret from both files.
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(
+            directory.join("evidence.json"),
+            platform_core::redact(&json),
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            directory.join("evidence.html"),
+            platform_core::redact(&self.html()),
+        )
+        .map_err(|e| e.to_string())?;
         Ok(directory)
     }
 
