@@ -79,8 +79,8 @@ impl ControlPlane {
         self.register(pipeline, actor)
     }
     pub fn register(&mut self, pipeline: Pipeline, actor: &str) -> Result<(), String> {
-        if !pipeline.is_v1() {
-            return Err("only platform/v1 pipelines can be registered".into());
+        if !pipeline.is_current() {
+            return Err("only platform/v2 pipelines can be registered".into());
         }
         let id = pipeline.metadata.name.to_string();
         self.pipelines.insert(id.clone(), pipeline);

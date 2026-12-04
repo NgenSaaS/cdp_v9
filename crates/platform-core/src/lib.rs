@@ -4,6 +4,11 @@ use std::fmt;
 use uuid::Uuid;
 
 pub const API_VERSION_V1: &str = "platform/v1";
+pub const API_VERSION_V2: &str = "platform/v2";
+/// Current pipeline contract version (ADR-0010).
+pub const API_VERSION_CURRENT: &str = API_VERSION_V2;
+/// Prefix of a secret reference inside configuration values.
+pub const SECRET_URI_PREFIX: &str = "secret://";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -46,6 +51,51 @@ pub struct SecretReference {
     pub key: String,
 }
 impl SecretReference {
+    /// Parses a `secret://` reference found in a configuration value.
+    ///
+    /// * `secret://<name>` uses the default `env` provider and the environment
+    ///   variable `CDP_SECRET_<NAME>` (upper-cased, `-` and `.` become `_`).
+    /// * `secret://<provider>/<key>` names the provider explicitly.
+    ///
+    /// Returns `None` when the value is not a secret reference.
+    ///
+    /// # Errors
+    /// Returns a diagnostic (`PLAT-SECRET-003`) when the reference is malformed.
+    #[must_use]
+    pub fn parse_uri(value: &str) -> Option<Result<Self, Diagnostic>> {
+        let rest = value.strip_prefix(SECRET_URI_PREFIX)?;
+        let malformed = || {
+            Diagnostic::invalid("secret", "malformed secret reference")
+                .with_code("PLAT-SECRET-003")
+                .with_remediation("use secret://<name> or secret://<provider>/<key>")
+        };
+        let valid_name = |part: &str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        let reference = match rest.split_once('/') {
+            None if valid_name(rest) => Self {
+                provider: "env".into(),
+                key: format!(
+                    "CDP_SECRET_{}",
+                    rest.to_ascii_uppercase().replace(['-', '.'], "_")
+                ),
+            },
+            Some((provider, key))
+                if valid_name(provider) && !key.is_empty() && !key.contains(char::is_control) =>
+            {
+                Self {
+                    provider: provider.into(),
+                    key: key.into(),
+                }
+            }
+            _ => return Some(Err(malformed())),
+        };
+        Some(Ok(reference))
+    }
+
     pub fn validate(&self) -> Result<(), Diagnostic> {
         if self.provider.trim().is_empty() || self.key.trim().is_empty() {
             return Err(Diagnostic::invalid(
@@ -67,6 +117,11 @@ impl SecretReference {
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretValue(String);
 impl SecretValue {
+    /// Wraps a configuration value so plain and secret values share one redacting type.
+    #[must_use]
+    pub fn from_config(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
     #[must_use]
     pub fn expose_for_connector(&self) -> &str {
         &self.0
@@ -130,8 +185,12 @@ impl SecretProvider for EnvironmentSecretProvider {
         std::env::var(&reference.key).map(SecretValue).map_err(|_| {
             Diagnostic::invalid(
                 "secret.key",
-                "referenced environment variable is unavailable",
+                format!(
+                    "environment variable {} for a secret reference is not set",
+                    reference.key
+                ),
             )
+            .with_code("PLAT-SECRET-004")
             .with_remediation("set the environment variable before starting the platform")
         })
     }
@@ -187,6 +246,20 @@ impl Diagnostic {
         }
     }
     #[must_use]
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = code.into();
+        self
+    }
+    #[must_use]
+    pub fn warning(mut self) -> Self {
+        self.severity = DiagnosticSeverity::Warning;
+        self
+    }
+    #[must_use]
+    pub fn is_error(&self) -> bool {
+        self.severity == DiagnosticSeverity::Error
+    }
+    #[must_use]
     pub fn with_remediation(mut self, remediation: impl Into<String>) -> Self {
         self.remediation = Some(remediation.into());
         self
@@ -217,6 +290,25 @@ impl RunId {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parses_default_and_explicit_secret_uris() {
+        let default = SecretReference::parse_uri("secret://lean-pg.url")
+            .unwrap()
+            .unwrap();
+        assert_eq!(default.provider, "env");
+        assert_eq!(default.key, "CDP_SECRET_LEAN_PG_URL");
+        let explicit = SecretReference::parse_uri("secret://vault/kv/data/pg")
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit.provider, "vault");
+        assert_eq!(explicit.key, "kv/data/pg");
+        assert!(SecretReference::parse_uri("postgres://host/db").is_none());
+        for bad in ["secret://", "secret://bad name", "secret://vault/"] {
+            let error = SecretReference::parse_uri(bad).unwrap().unwrap_err();
+            assert_eq!(error.code, "PLAT-SECRET-003");
+        }
+    }
+
     use super::*;
     #[test]
     fn identifier_rejects_unsafe_characters() {

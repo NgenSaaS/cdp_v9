@@ -8,5 +8,6 @@ publish.workspace = true
 pipeline-model = { path = "../pipeline-model" }
 transformation-dsl = { path = "../transformation-dsl" }
 platform-core = { path = "../platform-core" }
+serde_json.workspace = true
 [lints]
 workspace = true

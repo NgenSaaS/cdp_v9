@@ -6,11 +6,32 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
+/// Parses (migrating older versions) and validates a pipeline. Warnings, such
+/// as migration notes, are returned alongside a valid pipeline.
+pub fn validate_yaml_with_warnings(
+    input: &str,
+) -> Result<(Pipeline, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let (p, mut notes) = Pipeline::load_yaml(input)?;
+    notes.extend(validation::validate_pipeline_with(
+        &p,
+        validation::ValidationOptions::from_env(),
+    ));
+    if notes.iter().any(Diagnostic::is_error) {
+        Err(notes)
+    } else {
+        Ok((p, notes))
+    }
+}
+
 pub fn validate_yaml(input: &str) -> Result<Pipeline, Vec<Diagnostic>> {
-    let p = Pipeline::parse_yaml(input)
-        .map_err(|e| vec![Diagnostic::invalid("pipeline", e.to_string())])?;
-    let d = validation::validate_pipeline(&p);
-    if d.is_empty() { Ok(p) } else { Err(d) }
+    validate_yaml_with_warnings(input).map(|(pipeline, _)| pipeline)
+}
+
+/// Migrates a document of any supported version to `platform/v2` YAML.
+pub fn migrate_yaml(input: &str) -> Result<(String, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let (pipeline, notes) = Pipeline::load_yaml(input)?;
+    let yaml = pipeline.to_yaml().map_err(|d| vec![d])?;
+    Ok((yaml, notes))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,18 +88,12 @@ pub fn run_yaml(input: &str) -> Result<RunReport, Vec<Diagnostic>> {
     })
 }
 
+/// Reads a string config value, resolving `secret://` references through the
+/// environment provider. The value is exposed only at the connector boundary.
 fn config_string(endpoint: &pipeline_model::Endpoint, key: &str) -> Result<String, Diagnostic> {
     endpoint
-        .config
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            Diagnostic::invalid(
-                format!("connector.config.{key}"),
-                "a non-empty string is required",
-            )
-        })
+        .config_value(key, &platform_core::EnvironmentSecretProvider)
+        .map(|value| value.expose_for_connector().to_owned())
 }
 fn safe_sql_identifier(identifier: &str) -> Result<&str, Diagnostic> {
     if identifier
