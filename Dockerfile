@@ -4,7 +4,6 @@ WORKDIR /workspace
 COPY Cargo.toml Cargo.lock ./
 COPY apps ./apps
 COPY crates ./crates
-COPY extensions ./extensions
 RUN cargo build --release --locked -p pipeline-cli
 
 FROM debian:bookworm-slim AS runtime

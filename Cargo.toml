@@ -1,14 +1,19 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/platform-core", "crates/data-batch", "crates/pipeline-model", "crates/transformation-dsl", "crates/transformation-ast",
-  "crates/transformation-ir", "crates/connector-api", "crates/connector-registry",
-  "crates/validation", "crates/planner", "crates/executor-api", "crates/executor-rust",
-  "crates/lineage", "crates/checkpoint", "crates/observability",
-  "crates/quality", "crates/metadata", "crates/cdc", "crates/streaming", "crates/lakehouse", "extensions/executors",
-  "crates/data-products", "crates/control-plane",
-  "crates/connector-csv", "crates/connector-json", "crates/connector-postgres", "crates/connector-mysql", "crates/connector-parquet", "extensions/connectors",
-  "apps/pipeline-runner", "apps/pipeline-cli"
+  "crates/platform-core",
+  "crates/data-batch",
+  "crates/pipeline-model",
+  "crates/transformation",
+  "crates/connectors",
+  "crates/planner",
+  "crates/executor-api",
+  "crates/executor-native",
+  "crates/state",
+  "crates/governance",
+  "crates/lakehouse",
+  "crates/control-plane",
+  "apps/pipeline-cli",
 ]
 
 [workspace.package]
@@ -27,7 +32,6 @@ clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml_ng = "0.10"
-thiserror = "2.0"
 uuid = { version = "1.18", features = ["v5", "serde"] }
 
 [workspace.lints.rust]

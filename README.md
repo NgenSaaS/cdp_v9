@@ -24,3 +24,37 @@ cargo run -p pipeline-cli -- migrate old-pipeline.yaml > pipeline.yaml
 ```
 
 Pipelines use the `platform/v2` contract (ADR-0010): `profile` (capability set), `lifecycle` (`one_time`, `scheduled`, `continuous`) and optional `execution` (`batch`, `incremental`, `streaming`, `hybrid`), or a `solution` template that fills them in. Credentials are never written inline: `secret://<name>` reads `CDP_SECRET_<NAME>` from the environment, and `secret://<provider>/<key>` names a provider explicitly. See `docs/TARGET_ARCHITECTURE.md` and `docs/IMPLEMENTATION_PLAN.md`.
+
+### File sources
+
+`csv` and `json` sources stream Arrow record batches (ADR-0009), so memory is bounded by `batch_size` (default 8192) rather than the file size. A sort holds all rows, and deduplication keeps its seen keys.
+
+| Option | Sources | Meaning |
+| --- | --- | --- |
+| `path` | both | Input file |
+| `delimiter`, `has_headers` | csv | One ASCII character (default `,`); without headers, columns are `column_1..N`. CSV columns are text, so use a `cast` to type them |
+| `fields`, `max_bytes` | json | Keep only these keys; refuse inputs larger than this. JSON Lines stream; a JSON array is read whole |
+| `batch_size` | both | Records per batch, 1 to 1,000,000 |
+| `on_malformed` | both | `fail` (default), `skip`, or `quarantine` |
+| `quarantine_path` | both | Required with `quarantine`: JSON Lines of `{line, reason, raw}` for each rejected record |
+
+Diagnostics name the line and the reason, never the record's values. In JSON, the first batch fixes the schema: a key missing later becomes NULL, and a new key fails with `PLAT-SRC-004`.
+
+## Workspace layout
+
+| Crate | Responsibility |
+|---|---|
+| `platform-core` | Identifiers, diagnostics, secrets |
+| `pipeline-model` | `platform/v2` contract, migrations, validation |
+| `transformation` | Expression AST, DSL, canonical IR |
+| `data-batch` | Arrow version pin, type mapping, batch streams (ADR-0009) |
+| `connectors` | Connector contract, registry, built-in connectors |
+| `planner` | Capability-aware physical planning |
+| `executor-api`, `executor-native` | Executor contract; Lean operators on Arrow |
+| `state` | Checkpoints, CDC replay guards, streaming primitives |
+| `governance` | Lineage, quality, metadata, observability, data products |
+| `lakehouse` | Snapshot tables |
+| `control-plane` | Registry, runs, audit, RBAC |
+| `apps/pipeline-cli` | Runner library and the `pipeline` CLI |
+
+`scripts/check-deps.py` enforces the allowed dependency direction in CI.
