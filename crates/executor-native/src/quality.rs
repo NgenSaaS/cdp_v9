@@ -438,7 +438,7 @@ mod tests {
             "null fails a check"
         );
         assert_eq!(quarantined[2].reasons, vec!["one_per_id"]);
-        assert!(step.drain_quarantined().is_empty());
+        assert_eq!(step.drain_quarantined(), Vec::new());
         let reports = step.reports();
         assert_eq!((reports[0].checked, reports[0].failed), (5, 2));
         assert_eq!((reports[1].checked, reports[1].failed), (5, 1));
