@@ -111,7 +111,7 @@ fn postgres_sink_rejects_unknown_conflict_key_before_writing() {
     let csv = scratch.write("people.csv", "id,name,status\n1,Ada,ACTIVE\n");
     let errors = pipeline_cli::run_yaml(&pipeline(&csv, &unique("it_never"), "missing_key"))
         .expect_err("unknown key must fail");
-    assert!(!errors.is_empty());
+    assert_ne!(errors, Vec::<platform_core::Diagnostic>::new());
 }
 
 /// Every Compose service accepts TCP connections, so connector suites added in
