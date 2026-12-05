@@ -30,6 +30,7 @@ pub struct JobRow {
     pub run_id: Option<String>,
     pub rows_read: Option<i64>,
     pub rows_written: Option<i64>,
+    pub bytes_written: Option<i64>,
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
@@ -39,7 +40,8 @@ pub struct JobRow {
 /// The columns [`job_row`] reads, in order.
 pub(crate) const JOB_COLUMNS: &str =
     "id, pipeline, version, scheduled_for, reason, state, attempts,
-    max_attempts, run_id, rows_read, rows_written, error, created_at, started_at, finished_at";
+    max_attempts, run_id, rows_read, rows_written, error, created_at, started_at, finished_at,
+    bytes_written";
 
 pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
     JobRow {
@@ -58,6 +60,7 @@ pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
         created_at: row.get(12),
         started_at: row.get(13),
         finished_at: row.get(14),
+        bytes_written: row.get(15),
     }
 }
 
@@ -75,6 +78,8 @@ pub enum Outcome {
         run_id: String,
         rows_read: u64,
         rows_written: u64,
+        /// In-memory size of the batches written.
+        bytes_written: u64,
         /// The run's evidence bundle, stored with the job.
         artifacts: Vec<Artifact>,
         /// The datasets it read and wrote, for the catalog.
@@ -222,6 +227,7 @@ impl Control {
                 run_id,
                 rows_read,
                 rows_written,
+                bytes_written,
                 artifacts,
                 lineage,
             } => {
@@ -229,8 +235,8 @@ impl Control {
                     .execute(
                         &format!(
                             "UPDATE {s}.jobs SET state = 'succeeded', run_id = $3, rows_read = $4,
-                                 rows_written = $5, finished_at = now(), lease_owner = NULL,
-                                 lease_until = NULL
+                                 rows_written = $5, bytes_written = $6, finished_at = now(),
+                                 lease_owner = NULL, lease_until = NULL
                              WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
                         ),
                         &[
@@ -239,6 +245,7 @@ impl Control {
                             run_id,
                             &i64::try_from(*rows_read).unwrap_or(i64::MAX),
                             &i64::try_from(*rows_written).unwrap_or(i64::MAX),
+                            &i64::try_from(*bytes_written).unwrap_or(i64::MAX),
                         ],
                     )
                     .map_err(|e| db_error("complete", &e))?;

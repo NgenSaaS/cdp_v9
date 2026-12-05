@@ -1513,6 +1513,49 @@
         "x-required-role": "viewer",
         "description": "Requires the viewer role."
       }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "summary": "Prometheus metrics from the control database",
+        "tags": [
+          "service"
+        ],
+        "description": "Prometheus text format. Requires the scraper role or above: the CDP_METRICS_TOKEN bearer token reads this route and nothing else.",
+        "x-required-role": "scraper",
+        "responses": {
+          "200": {
+            "description": "Metrics; cdp_up is 0 when the control database did not answer.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The identity provider is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

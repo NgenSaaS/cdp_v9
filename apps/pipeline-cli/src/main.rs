@@ -156,6 +156,9 @@ enum Command {
         /// A shared bearer token that acts as admin (default: `CDP_API_TOKEN`).
         #[arg(long, env = "CDP_API_TOKEN", hide_env_values = true)]
         token: Option<String>,
+        /// A bearer token Prometheus presents to read /metrics, and nothing else.
+        #[arg(long, env = "CDP_METRICS_TOKEN", hide_env_values = true)]
+        metrics_token: Option<String>,
         /// OIDC issuer URL; access tokens it signs are accepted.
         #[arg(long, env = "CDP_OIDC_ISSUER")]
         oidc_issuer: Option<String>,
@@ -653,7 +656,7 @@ fn set_enabled(db: &DbArgs, pipeline: &str, enable: bool) {
 /// `pipeline serve`: OIDC is `(issuer, audience, roles claim, role map)`.
 fn serve(
     listen: std::net::SocketAddr,
-    token: Option<String>,
+    (token, metrics_token): (Option<String>, Option<String>),
     oidc: Option<(String, String, String, String)>,
     db: &DbArgs,
 ) {
@@ -676,6 +679,7 @@ fn serve(
     let options = pipeline_cli::api::ApiOptions {
         db: db.db(),
         token: token.filter(|t| !t.is_empty()),
+        metrics_token: metrics_token.filter(|t| !t.is_empty()),
         oidc,
     };
     if let Err(error) = pipeline_cli::api::serve(listen, &options) {
@@ -709,11 +713,16 @@ fn validate(file: &std::path::Path, json: bool) {
 
 fn main() {
     let cli = Cli::parse();
+    pipeline_cli::telemetry::init_logging(matches!(
+        cli.command,
+        Command::Serve { .. } | Command::Worker { .. } | Command::Scheduler { .. }
+    ));
     match cli.command {
         Command::Validate { file, json } => validate(&file, json),
         Command::Serve {
             listen,
             token,
+            metrics_token,
             oidc_issuer,
             oidc_audience,
             oidc_roles_claim,
@@ -721,7 +730,7 @@ fn main() {
             db,
         } => serve(
             listen,
-            token,
+            (token, metrics_token),
             oidc_issuer.map(|issuer| (issuer, oidc_audience, oidc_roles_claim, oidc_role_map)),
             &db,
         ),

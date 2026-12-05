@@ -1,0 +1,74 @@
+# Prometheus alert rules for the platform (E10-3).
+# Load with `rule_files: [alerts.yaml]`. Every alert links to its runbook.
+# Thresholds are starting points: tune `for:` and the limits to each pilot.
+groups:
+  - name: cdp-control-plane
+    rules:
+      - alert: CdpControlDatabaseDown
+        expr: cdp_up == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: The API cannot read the control database.
+          description: Scheduling, workers, the API and the catalog all depend on it.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-control-database-is-unavailable
+      - alert: CdpApiDown
+        expr: up{job="cdp-api"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: Prometheus cannot scrape the platform API.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-api-is-down
+      - alert: CdpScheduleOverdue
+        expr: cdp_schedule_overdue_seconds > 900
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.pipeline }} has not been queued for {{ $value | humanizeDuration }} past its fire time."
+          description: No scheduler is running, or it cannot reach the control database.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-scheduler-is-not-queueing-runs
+      - alert: CdpQueueBacklog
+        expr: cdp_queue_lag_seconds > 600
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: The oldest runnable job has waited {{ $value | humanizeDuration }}.
+          description: Workers are down, all busy, or blocked on dependencies.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#jobs-are-waiting
+      - alert: CdpRefusedRequests
+        expr: increase(cdp_audit_denied_total[10m]) > 20
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} API requests were refused in 10 minutes."
+          description: A misconfigured client, an expired credential, or someone probing the API.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#requests-are-being-refused
+  - name: cdp-pipelines
+    rules:
+      - alert: CdpRunFailed
+        expr: increase(cdp_runs_total{outcome="failed"}[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.pipeline }} failed after its last retry."
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/FAILURES.md#a-run-failed
+      - alert: CdpDataStale
+        expr: cdp_freshness_lag_seconds > 93600
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.pipeline }} last succeeded {{ $value | humanizeDuration }} ago."
+          description: The default limit suits daily pipelines (26 hours); set one per pipeline with a label selector.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/FAILURES.md#data-is-stale
+      - alert: CdpCheckpointNotAdvancing
+        expr: cdp_checkpoint_age_seconds > 172800
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.pipeline }} has not committed a checkpoint for {{ $value | humanizeDuration }}."
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/FAILURES.md#the-checkpoint-is-not-advancing
+      - alert: CdpRunsSlow
+        expr: histogram_quantile(0.95, sum by (le, pipeline) (rate(cdp_run_duration_seconds_bucket[6h]))) > 3600
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.pipeline }} runs take {{ $value | humanizeDuration }} at the 95th percentile."
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/FAILURES.md#runs-are-slow

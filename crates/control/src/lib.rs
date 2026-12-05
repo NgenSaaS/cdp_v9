@@ -25,6 +25,7 @@
 //! migrated on connect.
 pub mod audit;
 pub mod catalog;
+pub mod metrics;
 pub mod queue;
 pub mod registry;
 pub mod runs;
@@ -184,6 +185,10 @@ CREATE TABLE {s}.column_lineage (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (output_id, output_column, input_id, input_column, pipeline)
 );
+",
+    r"
+ALTER TABLE {s}.jobs ADD COLUMN bytes_written bigint;
+CREATE INDEX jobs_finished ON {s}.jobs (pipeline, state, finished_at);
 ",
 ];
 

@@ -440,6 +440,15 @@ This converts Kettle transformations and jobs into pipelines.
 
 The step-by-step mapping is in [docs/migration/KETTLE.md](docs/migration/KETTLE.md).
 
+## Operations
+
+- **Logs:** structured logs (`CDP_LOG`, `CDP_LOG_FORMAT=json`).
+- **Traces:** one OpenTelemetry trace per run, over OTLP/HTTP (`OTEL_EXPORTER_OTLP_ENDPOINT`). The trace id is the run's lineage id.
+- **Metrics:** Prometheus metrics at the API's `/metrics`, readable with `CDP_METRICS_TOKEN`.
+- **Alerts and dashboard:** alert rules and a Grafana dashboard live in `deploy/monitoring/`.
+
+See [docs/operations/OBSERVABILITY.md](docs/operations/OBSERVABILITY.md). Each alert links to a runbook, and the on-call guide is [docs/runbooks/ON_CALL.md](docs/runbooks/ON_CALL.md).
+
 ## Releases
 
 Releases are signed multi-arch images on `ghcr.io/ngensaas/cdp`, cut by pushing a `vX.Y.Z` tag. Each comes with an SBOM attestation, binaries and generated notes; see [docs/operations/RELEASING.md](docs/operations/RELEASING.md).

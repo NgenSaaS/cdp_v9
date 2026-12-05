@@ -97,6 +97,9 @@ pub struct Evidence {
     pub version: String,
     pub run_id: String,
     pub pipeline: String,
+    /// The control-plane job, when a worker ran it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<i64>,
     /// `succeeded` or `failed`.
     pub status: String,
     pub started_at: String,
@@ -127,6 +130,12 @@ pub struct Evidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lineage: Option<control::catalog::RunLineage>,
     pub diagnostics: Vec<DiagnosticRecord>,
+    /// Stage timings with their start and end, for the trace (E10-1).
+    #[serde(skip)]
+    pub spans: Vec<crate::telemetry::StageSpan>,
+    /// The plan's operators, `node kind (provenance)`, for the trace.
+    #[serde(skip)]
+    pub operators: Vec<String>,
 }
 
 fn escape(text: &str) -> String {

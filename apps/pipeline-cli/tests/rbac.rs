@@ -133,6 +133,7 @@ fn app(url: &str, schema: &str, oidc: Arc<Oidc>, token: Option<&str>) -> Router 
             schema: schema.to_owned(),
         },
         token: token.map(str::to_owned),
+        metrics_token: None,
         oidc: Some(oidc),
     })
 }
@@ -278,6 +279,7 @@ async fn tokens_are_checked_for_signature_issuer_audience_lifetime_and_role() {
             schema: "cdp_control".into(),
         },
         token: None,
+        metrics_token: None,
         oidc: Some(oidc(
             &idp,
             "realm_access.roles",
