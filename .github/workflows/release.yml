@@ -46,6 +46,7 @@ jobs:
     name: Image (${{ matrix.arch }})
     needs: version
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
