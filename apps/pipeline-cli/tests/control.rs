@@ -121,7 +121,7 @@ fn registry_versions_and_scheduler_misfires() {
     assert_eq!(queued("nightly-skip"), [at(9, 30)]);
     assert_eq!(tick.skipped, 3 + 3);
     let again = control.tick(at(9, 33)).unwrap();
-    assert!(again.queued.is_empty(), "a fire time is queued once");
+    assert_eq!(again.queued, [], "a fire time is queued once");
 
     // Down for a whole day with run_once: one job, for the latest fire.
     let late = control

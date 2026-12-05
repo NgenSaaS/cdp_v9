@@ -234,6 +234,9 @@ mod tests {
             [due[2]],
             "only the latest missed fire"
         );
-        assert!(select(Misfire::Skip, &due[..3], now).is_empty());
+        assert_eq!(
+            select(Misfire::Skip, &due[..3], now),
+            Vec::<DateTime<Utc>>::new()
+        );
     }
 }
