@@ -70,6 +70,9 @@ pub struct Resources {
     pub rows_per_second: Option<u64>,
     /// Peak resident memory of the process (`VmHWM`, Linux only).
     pub peak_rss_bytes: Option<u64>,
+    /// The profile's memory policy the run used (E1-6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_policy: Option<pipeline_model::MemoryPolicy>,
 }
 
 impl Resources {
@@ -303,9 +306,14 @@ impl Evidence {
             let _ = write!(out, "<tr><td>Rows per second</td><td>{rate}</td></tr>");
         }
         if let Some(bytes) = self.resources.peak_rss_bytes {
+            let limit = self
+                .resources
+                .memory_policy
+                .map(|p| format!(" of {} MiB", p.memory_limit_mb))
+                .unwrap_or_default();
             let _ = write!(
                 out,
-                "<tr><td>Peak memory</td><td>{} MiB</td></tr>",
+                "<tr><td>Peak memory</td><td>{} MiB{limit}</td></tr>",
                 bytes / (1024 * 1024)
             );
         }

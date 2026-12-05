@@ -25,6 +25,47 @@ pub enum Profile {
     Enterprise,
 }
 
+/// How much memory a profile's runs may use, and how (E1-6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryPolicy {
+    /// Rows per batch when the source does not set `batch_size`.
+    pub batch_size: usize,
+    /// Batches a source reader may queue ahead of the pipeline (per
+    /// partition) before it waits: the backpressure bound.
+    pub in_flight_batches: usize,
+    /// The process's peak resident memory budget; a run above it is
+    /// flagged in its evidence (`PLAT-MEM-001`).
+    pub memory_limit_mb: u64,
+    /// `DataFusion`'s memory pool; sorts, joins and aggregates spill beyond it.
+    pub datafusion_pool_mb: u64,
+}
+
+impl Profile {
+    /// The profile's memory policy. `CDP_MEMORY_LIMIT_MB` and
+    /// `CDP_DATAFUSION_MEMORY_MB` override the two limits for a deployment.
+    #[must_use]
+    pub fn memory_policy(self) -> MemoryPolicy {
+        let (batch_size, in_flight_batches, memory_limit_mb, datafusion_pool_mb) = match self {
+            Self::Lean => (8_192, 2, 512, 256),
+            Self::Standard => (8_192, 4, 2_048, 1_024),
+            Self::Analytical | Self::Enterprise => (32_768, 8, 8_192, 4_096),
+        };
+        let env = |name: &str, default: u64| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(default)
+        };
+        MemoryPolicy {
+            batch_size,
+            in_flight_batches,
+            memory_limit_mb: env("CDP_MEMORY_LIMIT_MB", memory_limit_mb),
+            datafusion_pool_mb: env("CDP_DATAFUSION_MEMORY_MB", datafusion_pool_mb),
+        }
+    }
+}
+
 /// When a pipeline runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

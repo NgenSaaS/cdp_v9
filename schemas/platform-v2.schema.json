@@ -947,7 +947,7 @@
                   "config": {
                     "properties": {
                       "batch_size": {
-                        "description": "Rows per batch.",
+                        "description": "Rows per batch (default from the profile's memory policy).",
                         "minimum": 1,
                         "type": "integer"
                       },
@@ -957,6 +957,11 @@
                           "type": "string"
                         },
                         "type": "array"
+                      },
+                      "in_flight": {
+                        "description": "Batches queued ahead of the pipeline, 1 to 64 (default from the profile).",
+                        "minimum": 1,
+                        "type": "integer"
                       },
                       "incremental": {
                         "description": "Read only rows past the committed cursor.",
@@ -1024,7 +1029,7 @@
                   "config": {
                     "properties": {
                       "batch_size": {
-                        "description": "Rows per batch.",
+                        "description": "Rows per batch (default from the profile's memory policy).",
                         "minimum": 1,
                         "type": "integer"
                       },
@@ -1038,6 +1043,11 @@
                           "type": "string"
                         },
                         "type": "array"
+                      },
+                      "in_flight": {
+                        "description": "Batches queued ahead of the pipeline, 1 to 64 (default from the profile).",
+                        "minimum": 1,
+                        "type": "integer"
                       },
                       "incremental": {
                         "description": "Read only rows past the committed cursor.",
@@ -1178,7 +1188,7 @@
                   "config": {
                     "properties": {
                       "batch_size": {
-                        "description": "Rows per batch.",
+                        "description": "Rows per batch (default from the profile's memory policy).",
                         "minimum": 1,
                         "type": "integer"
                       },
@@ -1188,6 +1198,11 @@
                           "type": "string"
                         },
                         "type": "array"
+                      },
+                      "in_flight": {
+                        "description": "Batches queued ahead of the pipeline, 1 to 64 (default from the profile).",
+                        "minimum": 1,
+                        "type": "integer"
                       },
                       "incremental": {
                         "description": "Read only rows past the committed cursor.",
@@ -1346,7 +1361,7 @@
                   "config": {
                     "properties": {
                       "batch_size": {
-                        "description": "Rows per batch.",
+                        "description": "Rows per batch (default from the profile's memory policy).",
                         "minimum": 1,
                         "type": "integer"
                       },
@@ -1356,6 +1371,11 @@
                           "type": "string"
                         },
                         "type": "array"
+                      },
+                      "in_flight": {
+                        "description": "Batches queued ahead of the pipeline, 1 to 64 (default from the profile).",
+                        "minimum": 1,
+                        "type": "integer"
                       },
                       "incremental": {
                         "description": "Read only rows past the committed cursor.",

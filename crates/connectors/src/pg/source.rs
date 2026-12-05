@@ -417,7 +417,7 @@ impl PostgresReader {
                 where_clause(&[])
             )
         });
-        let (sender, receiver) = sync_channel(2 * partitions);
+        let (sender, receiver) = sync_channel(crate::files::in_flight(config) * partitions);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let schema = query.schema.clone();
         let worker = {

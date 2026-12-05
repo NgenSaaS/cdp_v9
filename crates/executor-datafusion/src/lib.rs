@@ -76,6 +76,7 @@ pub struct DataFusionTransform {
     quality: Vec<QualityStep>,
     loader: Arc<ReferenceLoader>,
     spool: Option<(Arc<SpoolDir>, SpoolWriter)>,
+    memory: usize,
 }
 
 /// Output batches, read back from disk as the sink takes them.
@@ -117,7 +118,16 @@ impl DataFusionTransform {
             quality,
             loader,
             spool: None,
+            memory: memory_limit(),
         })
+    }
+
+    /// Sets the memory pool from the profile's policy (E1-6); the
+    /// `CDP_DATAFUSION_MEMORY_MB` setting the policy already applied wins.
+    #[must_use]
+    pub fn with_memory_limit(mut self, bytes: usize) -> Self {
+        self.memory = bytes.max(16 << 20);
+        self
     }
 
     /// Handles to the plan's quality steps (results and quarantined rows).
@@ -159,7 +169,7 @@ impl DataFusionTransform {
             &dir,
             input,
             self.loader.as_ref(),
-            memory_limit(),
+            self.memory,
         ))?;
         Ok(Box::new(SpoolReader::open(&output, dir)?))
     }

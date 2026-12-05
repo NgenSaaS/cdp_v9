@@ -67,6 +67,23 @@ Joins, lookups, aggregates, windows, normalize (columns to rows) and denormalize
 
 `integrations/python` provides an Airflow operator (`CdpRunOperator`) and a Dagster resource (`CdpResource`) that map these codes to each scheduler's retry behaviour. See [docs/operations/ORCHESTRATORS.md](docs/operations/ORCHESTRATORS.md).
 
+### Memory policy
+
+Each profile sets how much memory a run may use (E1-6):
+
+| Profile | Batch size | Batches in flight per reader | Memory budget | DataFusion pool |
+| --- | --- | --- | --- | --- |
+| `lean` | 8,192 | 2 | 512 MiB | 256 MiB |
+| `standard` | 8,192 | 4 | 2 GiB | 1 GiB |
+| `analytical`, `enterprise` | 32,768 | 8 | 8 GiB | 4 GiB |
+
+- **Batches:** a source's own `batch_size` or `in_flight` wins over its profile's.
+- **Backpressure:** database readers wait once their in-flight batches are queued, so a slow sink holds them back instead of buffering.
+- **Spilling:** DataFusion sorts, joins and aggregates spill to disk beyond the pool.
+- **Budget check:** the evidence records the policy and the peak memory. A run whose peak exceeds the budget is flagged with `PLAT-MEM-001`.
+- **Overrides:** `CDP_MEMORY_LIMIT_MB` and `CDP_DATAFUSION_MEMORY_MB` change the budget and the pool for a deployment, for example to match a container's limit.
+- **Tested:** the 10M-row performance test checks that a Lean run stays inside its budget.
+
 ### Starting from a solution template
 
 ```sh

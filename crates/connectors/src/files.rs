@@ -141,6 +141,17 @@ pub(crate) fn quarantine_for(policy: &MalformedPolicy) -> Option<Quarantine> {
     }
 }
 
+/// Batches a database reader queues ahead of the pipeline (`in_flight`,
+/// 1 to 64; default 2): the backpressure bound (E1-6).
+#[must_use]
+pub fn in_flight(config: &Value) -> usize {
+    config
+        .get("in_flight")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(2, |n| n.clamp(1, 64))
+}
+
 pub(crate) fn batch_size(config: &Value) -> Result<usize, Diagnostic> {
     config
         .get("batch_size")
@@ -773,5 +784,19 @@ mod range_tests {
         );
         assert!(range(&json!({"column": "id", "from": 5, "after": 3})).is_err());
         assert!(range(&json!({"column": "t", "to": "x", "lookback": "1 hour"})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod in_flight_tests {
+    use super::in_flight;
+    use serde_json::json;
+
+    #[test]
+    fn in_flight_is_bounded() {
+        assert_eq!(in_flight(&json!({})), 2);
+        assert_eq!(in_flight(&json!({ "in_flight": 8 })), 8);
+        assert_eq!(in_flight(&json!({ "in_flight": 0 })), 1);
+        assert_eq!(in_flight(&json!({ "in_flight": 500 })), 64);
     }
 }

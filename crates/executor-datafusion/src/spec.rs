@@ -45,7 +45,6 @@
 //! order, then the right order, with right-only rows last; aggregate and
 //! denormalize are ordered by their group keys (nulls last); normalize gives
 //! each input row's columns in the listed order. Join keys never match nulls.
-use crate::exec_error;
 use datafusion::common::ScalarValue;
 use executor_native::arrow_ops::LeanOperator;
 use planner::PlannedOperator;
@@ -463,8 +462,7 @@ pub fn steps(operators: &[PlannedOperator]) -> Result<Vec<Step>, Diagnostic> {
             (_, next) => out.push(next),
         }
     }
-    if out.is_empty() {
-        return Err(exec_error("the plan has no operators for DataFusion"));
-    }
+    // No operators is a valid plan: the rows pass through unchanged (an
+    // analytical-profile copy picks DataFusion before it has work to do).
     Ok(out)
 }

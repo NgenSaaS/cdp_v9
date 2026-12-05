@@ -615,3 +615,11 @@ fn sorts_and_aggregates_spill_beyond_the_memory_limit() {
         .unwrap();
     assert_eq!(first.value(0), 0, "groups come in key order");
 }
+
+#[test]
+fn a_plan_without_operators_passes_rows_through() {
+    let rows = input();
+    let expected = concat_batches(&schema(), &rows).unwrap();
+    let out = datafusion(&planned("[]"), rows, no_references().as_ref()).unwrap();
+    assert_same("no operators", &expected, &out);
+}

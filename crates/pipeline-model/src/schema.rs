@@ -121,7 +121,14 @@ fn database_source(extra: &[(&str, Value)]) -> Value {
         ),
         ("columns", names("Columns to read (default all).")),
         ("incremental", incremental()),
-        ("batch_size", number("Rows per batch.")),
+        (
+            "batch_size",
+            number("Rows per batch (default from the profile's memory policy)."),
+        ),
+        (
+            "in_flight",
+            number("Batches queued ahead of the pipeline, 1 to 64 (default from the profile)."),
+        ),
         (
             "tls_ca_file",
             text("PEM file of a private certificate authority."),
