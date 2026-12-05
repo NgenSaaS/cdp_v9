@@ -271,7 +271,8 @@ pub fn parse_duration_seconds(value: &str) -> Option<u64> {
     number.checked_mul(multiplier)
 }
 
-const SENSITIVE_KEYS: [&str; 8] = [
+const SENSITIVE_KEYS: [&str; 9] = [
+    "passphrase",
     "password",
     "passwd",
     "secret",
@@ -372,22 +373,23 @@ fn validate_lean_runtime(p: &Pipeline, options: ValidationOptions, out: &mut Vec
             | "mysql"
             | "sqlserver"
             | "odbc"
+            | "sftp"
             | "excel"
             | "parquet"
             | "fixed_width"
     ) {
         out.push(Diagnostic::invalid(
             "spec.source.connector",
-            "lean runtime supports csv, json, excel, parquet, fixed_width, postgresql, mysql, sqlserver or odbc sources",
+            "lean runtime supports csv, json, excel, parquet, fixed_width, postgresql, mysql, sqlserver, odbc or sftp sources",
         ));
     }
     if !matches!(
         p.spec.sink.connector.as_str(),
-        "postgresql" | "mysql" | "sqlserver" | "odbc" | "parquet"
+        "postgresql" | "mysql" | "sqlserver" | "odbc" | "sftp" | "parquet"
     ) {
         out.push(Diagnostic::invalid(
             "spec.sink.connector",
-            "lean runtime supports postgresql, mysql, sqlserver, odbc and parquet sinks",
+            "lean runtime supports postgresql, mysql, sqlserver, odbc, sftp and parquet sinks",
         ));
     }
     for (index, transformation) in p.spec.transformations.iter().enumerate() {

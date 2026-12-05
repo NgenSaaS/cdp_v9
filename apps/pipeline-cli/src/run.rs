@@ -28,12 +28,14 @@ pub(crate) struct Progress {
     pub quality: Vec<RuleReport>,
     pub quarantined: u64,
     pub files: Vec<PathBuf>,
+    pub sftp: Option<crate::SftpFiles>,
 }
 
 /// Where the rows go.
 enum Sink {
     Postgres(Box<connectors::pg::PostgresSink>),
     Parquet(Box<connectors::formats::ParquetSink>),
+    Sftp(Box<connectors::sftp_io::SftpSink>),
     MySql(Box<connectors::mysql_io::MySqlSink>),
     SqlServer(Box<connectors::sqlserver_io::SqlServerSink>),
     #[cfg(feature = "odbc")]
@@ -45,6 +47,7 @@ impl Sink {
         match self {
             Self::Postgres(sink) => sink.write(batch),
             Self::Parquet(sink) => sink.write(batch),
+            Self::Sftp(sink) => sink.write(batch),
             Self::MySql(sink) => sink.write(batch),
             Self::SqlServer(sink) => sink.write(batch),
             #[cfg(feature = "odbc")]
@@ -65,6 +68,7 @@ impl Sink {
                 mode: "replace".into(),
                 tls: None,
             }),
+            Self::Sftp(sink) => sink.commit(),
         }
     }
 }
@@ -190,6 +194,7 @@ pub(crate) fn execute(
     progress.stats = source.stats();
     progress.cursor = source.cursor();
     progress.files = source.files();
+    progress.sftp = source.sftp_files();
     progress.quality = steps.iter().flat_map(QualityStep::reports).collect();
     result
 }
@@ -431,12 +436,26 @@ fn run_inner(
     let sink_config = planned.pipeline.spec.sink.config.clone();
     let sink_kind = planned.pipeline.spec.sink.connector.clone();
     let postgres_sink = sink_kind == "postgresql";
-    let url = if postgres_sink || ["mysql", "sqlserver", "odbc"].contains(&sink_kind.as_str()) {
-        config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?
-    } else {
-        String::new()
-    };
-    let mut sink = if sink_kind == "mysql" {
+    let url =
+        if postgres_sink || ["mysql", "sqlserver", "odbc", "sftp"].contains(&sink_kind.as_str()) {
+            config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?
+        } else {
+            String::new()
+        };
+    let mut sink = if sink_kind == "sftp" {
+        let mut config = sink_config.clone();
+        for key in ["private_key", "passphrase"] {
+            if sink_config.get(key).is_some() {
+                let value = config_string(&planned.pipeline.spec.sink, key).map_err(wrap)?;
+                if let Some(object) = config.as_object_mut() {
+                    object.insert(key.into(), Value::String(value));
+                }
+            }
+        }
+        Sink::Sftp(Box::new(
+            connectors::sftp_io::SftpSink::new(url.clone(), &config, run_id).map_err(wrap)?,
+        ))
+    } else if sink_kind == "mysql" {
         Sink::MySql(Box::new(
             connectors::mysql_io::MySqlSink::new(url.clone(), &sink_config).map_err(wrap)?,
         ))
@@ -538,11 +557,22 @@ fn run_inner(
         .pointer("/archive/directory")
         .and_then(Value::as_str)
     {
-        let moved = timed(evidence, "archive", || {
-            connectors::formats::archive(&progress.files, std::path::Path::new(directory), run_id)
-        })
-        .map_err(wrap)?;
-        evidence.archived = moved.iter().map(|p| p.display().to_string()).collect();
+        evidence.archived = match &progress.sftp {
+            Some(remote) => {
+                timed(evidence, "archive", || remote.archive(directory, run_id)).map_err(wrap)?
+            }
+            None => timed(evidence, "archive", || {
+                connectors::formats::archive(
+                    &progress.files,
+                    std::path::Path::new(directory),
+                    run_id,
+                )
+            })
+            .map_err(wrap)?
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        };
     }
     if let Some((spec, fail)) = reconcile {
         let source_url = config_string(&planned.pipeline.spec.source, "url").map_err(wrap)?;

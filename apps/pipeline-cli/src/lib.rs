@@ -345,8 +345,16 @@ pub struct FileFeed {
 
 impl FileFeed {
     fn open(connector: &str, path: &str, config: &Value) -> Result<Self, Diagnostic> {
-        let files = connectors::formats::expand(path)?;
-        Ok(Self {
+        Ok(Self::from_files(
+            connector,
+            connectors::formats::expand(path)?,
+            config,
+        ))
+    }
+
+    /// A feed over files already on local disk (SFTP downloads).
+    fn from_files(connector: &str, files: Vec<std::path::PathBuf>, config: &Value) -> Self {
+        Self {
             connector: connector.to_owned(),
             config: config.clone(),
             files,
@@ -354,7 +362,7 @@ impl FileFeed {
             current: None,
             schema: None,
             finished: ReadStats::default(),
-        })
+        }
     }
 
     /// Every file of the feed.
@@ -415,9 +423,70 @@ impl Iterator for FileFeed {
     }
 }
 
+/// Remote files read through SFTP: a feed over their staged copies.
+pub struct SftpFeed {
+    feed: FileFeed,
+    fetched: SftpFiles,
+}
+
+/// What an SFTP run read, for archiving after the commit.
+#[derive(Clone)]
+pub struct SftpFiles {
+    url: String,
+    config: Value,
+    files: Vec<(connectors::sftp_io::RemoteFile, std::path::PathBuf)>,
+}
+
+impl SftpFiles {
+    /// Moves the remote files aside once the run has committed.
+    ///
+    /// # Errors
+    /// Returns a diagnostic naming the file that could not be moved.
+    pub fn archive(&self, directory: &str, run_id: &str) -> Result<Vec<String>, Diagnostic> {
+        connectors::sftp_io::archive(&self.url, &self.config, &self.files, directory, run_id)
+    }
+}
+
+impl SftpFeed {
+    fn open(source: &pipeline_model::Endpoint) -> Result<Self, Diagnostic> {
+        let url = config_string(source, "url")?;
+        // Key material may be a secret reference: resolve it for the session.
+        let mut config = source.config.clone();
+        for key in ["private_key", "passphrase"] {
+            if source.config.get(key).is_some() {
+                let value = config_string(source, key)?;
+                if let Some(object) = config.as_object_mut() {
+                    object.insert(key.into(), Value::String(value));
+                }
+            }
+        }
+        let format = config
+            .get("format")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                Diagnostic::invalid(
+                    "spec.source.config.format",
+                    "name the file format: csv, json, excel, parquet or fixed_width",
+                )
+            })?
+            .to_owned();
+        let fetched = connectors::sftp_io::fetch(&url, &config)?.files;
+        let local = fetched.iter().map(|(_, path)| path.clone()).collect();
+        Ok(Self {
+            feed: FileFeed::from_files(&format, local, &config),
+            fetched: SftpFiles {
+                url,
+                config,
+                files: fetched,
+            },
+        })
+    }
+}
+
 /// A source connector producing Arrow batches.
 pub enum SourceReader {
     Files(Box<FileFeed>),
+    Sftp(Box<SftpFeed>),
     MySql(Box<connectors::mysql_io::MySqlReader>),
     SqlServer(Box<connectors::sqlserver_io::SqlServerReader>),
     #[cfg(feature = "odbc")]
@@ -460,6 +529,7 @@ impl SourceReader {
                 .map(|reader| Self::Odbc(Box::new(reader))),
             #[cfg(not(feature = "odbc"))]
             "odbc" => Err(odbc_missing("spec.source.connector")),
+            "sftp" => SftpFeed::open(source).map(|feed| Self::Sftp(Box::new(feed))),
             connector => FileFeed::open(connector, &config_string(source, "path")?, config)
                 .map(|feed| Self::Files(Box::new(feed))),
         }
@@ -474,7 +544,16 @@ impl SourceReader {
             Self::SqlServer(reader) => reader.cursor(),
             #[cfg(feature = "odbc")]
             Self::Odbc(reader) => reader.cursor(),
-            Self::Files(_) => None,
+            Self::Files(_) | Self::Sftp(_) => None,
+        }
+    }
+
+    /// The remote files of an SFTP source, for archiving after the commit.
+    #[must_use]
+    pub fn sftp_files(&self) -> Option<SftpFiles> {
+        match self {
+            Self::Sftp(sftp) => Some(sftp.fetched.clone()),
+            _ => None,
         }
     }
 
@@ -483,6 +562,12 @@ impl SourceReader {
     pub fn files(&self) -> Vec<std::path::PathBuf> {
         match self {
             Self::Files(feed) => feed.files().to_vec(),
+            Self::Sftp(sftp) => sftp
+                .fetched
+                .files
+                .iter()
+                .map(|(remote, _)| std::path::PathBuf::from(&remote.path))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -491,6 +576,7 @@ impl SourceReader {
     pub fn stats(&self) -> ReadStats {
         match self {
             Self::Files(feed) => feed.stats(),
+            Self::Sftp(sftp) => sftp.feed.stats(),
             Self::Postgres(reader) => ReadStats {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
@@ -517,6 +603,7 @@ impl Iterator for SourceReader {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Files(feed) => feed.next(),
+            Self::Sftp(sftp) => sftp.feed.next(),
             Self::Postgres(reader) => reader.next(),
             Self::MySql(reader) => reader.next(),
             Self::SqlServer(reader) => reader.next(),

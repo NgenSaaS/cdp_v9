@@ -85,6 +85,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
       - run: df -h / && free -h
       - run: ./infra/tls/generate.sh
+      - run: ./infra/sftp/generate.sh
       - run: docker compose --profile it up -d --wait
       - name: Integration tests
         run: |

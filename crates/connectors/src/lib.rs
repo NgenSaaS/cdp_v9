@@ -18,6 +18,8 @@ pub mod postgres;
 pub mod reference;
 pub mod registry;
 pub mod secrets;
+pub mod sftp;
+pub mod sftp_io;
 pub mod sqlserver;
 pub mod sqlserver_io;
 
@@ -36,6 +38,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(mysql::MySqlConnector))?;
     registry.register(Arc::new(sqlserver::SqlServerConnector))?;
     registry.register(Arc::new(odbc::OdbcConnector))?;
+    registry.register(Arc::new(sftp::SftpConnector))?;
     registry.register(Arc::new(parquet::ParquetConnector))?;
     registry.register(Arc::new(file_connectors::ExcelConnector))?;
     registry.register(Arc::new(file_connectors::FixedWidthConnector))?;

@@ -150,6 +150,29 @@ sink:
 - **TLS:** remote hosts need encryption with a verified certificate, with an optional `tls_ca_file`. `PLAT-TLS-001` refuses `encrypt=false` or `TrustServerCertificate=true` for a remote host.
 - **Not yet:** explicit values for `IDENTITY` columns, source queries that end in `ORDER BY`, and bulk copy (writes are parameterised multi-row inserts).
 
+### SFTP
+
+`connector: sftp` reads partner file drops and delivers Parquet back.
+
+```yaml
+source:
+  connector: sftp
+  config:
+    url: secret://partner-sftp                 # sftp://user[:password]@host[:port]
+    host_key: "ssh-ed25519 AAAAC3Nza..."       # or SHA256:..., a list, or known_hosts: <file>
+    private_key: secret://file/partner-key     # optional; otherwise the URL's password
+    path: /outgoing/sales_*.csv
+    format: csv                                # csv, json, excel, parquet or fixed_width
+    archive: { directory: /outgoing/done }     # remote move after the run commits
+```
+
+- **Host keys:** the server's host key is always checked. A connection with no `host_key` or `known_hosts` is refused (`PLAT-TLS-002`), and a mismatch names the key the server presented.
+- **Downloads:**
+  - Files are downloaded to `CDP_SFTP_STAGING` (or `staging`) before they are read.
+  - A broken transfer resumes where it stopped, within the run or in the next run, if the remote file is unchanged. Transfers reconnect up to three times.
+  - Remote files are archived only after the run commits.
+- **Sink:** writes one Parquet file per run (`path` may contain `{run_id}`). It uploads to `<path>.part`, resuming after a dropped connection, and renames the file into place when it's complete.
+
 ### Oracle, Db2, SAP HANA and other databases (ODBC)
 
 `connector: odbc` reads from and writes to any database with an ODBC driver, in builds made with `--features odbc` (the container image is one):
