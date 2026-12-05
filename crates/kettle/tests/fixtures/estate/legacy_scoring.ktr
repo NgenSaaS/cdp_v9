@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info><name>legacy_scoring</name></info>
+  <connection><name>dwh</name><type>POSTGRESQL</type><access>Native</access></connection>
+  <order>
+    <hop><from>Scores in</from><to>Score in JS</to><enabled>Y</enabled></hop>
+    <hop><from>Score in JS</from><to>Scores out</to><enabled>Y</enabled></hop>
+  </order>
+  <step><name>Scores in</name><type>TableInput</type><connection>dwh</connection><sql>SELECT * FROM scoring.input WHERE run_date = '${RUN_DATE}'</sql><lookup/></step>
+  <step><name>Score in JS</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_name>Script 1</jsScript_name><jsScript_script>var score = a * 2;</jsScript_script></jsScript></jsScripts></step>
+  <step><name>Scores out</name><type>TableOutput</type><connection>dwh</connection><table>scores</table></step>
+</transformation>

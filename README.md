@@ -275,6 +275,19 @@ pipeline-cli pause orders-daily       # resume continues from the next fire time
 - **Retries:** a failed run is retried with backoff starting at 30 s and doubling, up to an hour. When it runs out of attempts, the job is `failed` with its diagnostic code.
 - **Versions:** every job records the pipeline version it ran.
 
+### Migrating from Kettle
+
+```sh
+pipeline-cli convert-kettle /srv/kettle --out migrated/ --timezone Asia/Kolkata
+```
+
+This converts Kettle transformations and jobs into pipelines.
+- It covers 24 Kettle step types, the most common ones.
+- Job schedules and ordering become `spec.schedule` and `depends_on`.
+- `conversion-report.md` lists what still needs a manual edit, and which steps block the most files.
+
+The step-by-step mapping is in [docs/migration/KETTLE.md](docs/migration/KETTLE.md).
+
 ## Workspace layout
 
 | Crate | Responsibility |

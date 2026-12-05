@@ -11,6 +11,7 @@ members = [
   "crates/executor-native",
   "crates/executor-datafusion",
   "crates/control",
+  "crates/kettle",
   "crates/state",
   "crates/governance",
   "crates/lakehouse",

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info><name>daily_sales</name></info>
+  <connection><name>dwh</name><type>POSTGRESQL</type><access>Native</access></connection>
+  <order>
+    <hop><from>Orders</from><to>Sort by day</to><enabled>Y</enabled></hop>
+    <hop><from>Sort by day</from><to>Sales per day</to><enabled>Y</enabled></hop>
+    <hop><from>Sales per day</from><to>Upsert daily sales</to><enabled>Y</enabled></hop>
+  </order>
+  <step>
+    <name>Orders</name>
+    <type>TableInput</type>
+    <connection>dwh</connection>
+    <sql>SELECT region, ordered_on, total
+FROM sales.orders;</sql>
+    <limit>0</limit>
+    <lookup/>
+  </step>
+  <step>
+    <name>Sort by day</name>
+    <type>SortRows</type>
+    <fields>
+      <field><name>region</name><ascending>Y</ascending></field>
+      <field><name>ordered_on</name><ascending>Y</ascending></field>
+    </fields>
+    <unique_rows>N</unique_rows>
+  </step>
+  <step>
+    <name>Sales per day</name>
+    <type>GroupBy</type>
+    <all_rows>N</all_rows>
+    <group>
+      <field><name>region</name></field>
+      <field><name>ordered_on</name></field>
+    </group>
+    <fields>
+      <field><aggregate>orders</aggregate><subject/><type>COUNT_ANY</type></field>
+      <field><aggregate>revenue</aggregate><subject>total</subject><type>SUM</type></field>
+    </fields>
+  </step>
+  <step>
+    <name>Upsert daily sales</name>
+    <type>InsertUpdate</type>
+    <connection>dwh</connection>
+    <commit>100</commit>
+    <update_bypassed>N</update_bypassed>
+    <lookup>
+      <schema>sales</schema>
+      <table>daily_sales</table>
+      <key><name>region</name><field>region</field><condition>=</condition><name2/></key>
+      <key><name>ordered_on</name><field>sale_date</field><condition>=</condition><name2/></key>
+      <value><name>region</name><rename>region</rename><update>N</update></value>
+      <value><name>sale_date</name><rename>ordered_on</rename><update>N</update></value>
+      <value><name>orders</name><rename>orders</rename><update>Y</update></value>
+      <value><name>revenue</name><rename>revenue</rename><update>Y</update></value>
+    </lookup>
+  </step>
+</transformation>

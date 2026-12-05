@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info>
+    <name>load_orders</name>
+    <description>Daily order load</description>
+  </info>
+  <connection>
+    <name>dwh</name>
+    <server>dwh.internal</server>
+    <type>POSTGRESQL</type>
+    <access>Native</access>
+    <database>dwh</database>
+    <port>5432</port>
+    <username>etl</username>
+    <password>Encrypted 2be98afc86aa7f2e4cb79ce10df90acde</password>
+  </connection>
+  <order>
+    <hop><from>Read orders</from><to>Active only</to><enabled>Y</enabled></hop>
+    <hop><from>Active only</from><to>Order totals</to><enabled>Y</enabled></hop>
+    <hop><from>Active only</from><to>Inactive</to><enabled>Y</enabled></hop>
+    <hop><from>Read regions</from><to>Region name</to><enabled>Y</enabled></hop>
+    <hop><from>Order totals</from><to>Region name</to><enabled>Y</enabled></hop>
+    <hop><from>Region name</from><to>Keep columns</to><enabled>Y</enabled></hop>
+    <hop><from>Keep columns</from><to>Write orders</to><enabled>Y</enabled></hop>
+  </order>
+  <step>
+    <name>Read orders</name>
+    <type>CsvInput</type>
+    <filename>${Internal.Transformation.Filename.Directory}/orders.csv</filename>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+    <fields>
+      <field><name>order_id</name><type>Integer</type><format>#</format><length>15</length><precision>0</precision></field>
+      <field><name>region_code</name><type>String</type><format/><length>2</length><precision>-1</precision></field>
+      <field><name>status</name><type>String</type><format/><length>-1</length><precision>-1</precision></field>
+      <field><name>qty</name><type>Integer</type><format>#</format><length>-1</length><precision>-1</precision></field>
+      <field><name>unit_price</name><type>BigNumber</type><format/><length>12</length><precision>2</precision></field>
+      <field><name>ordered_on</name><type>Date</type><format>dd/MM/yyyy</format><length>-1</length><precision>-1</precision></field>
+    </fields>
+  </step>
+  <step>
+    <name>Active only</name>
+    <type>FilterRows</type>
+    <send_true_to>Order totals</send_true_to>
+    <send_false_to>Inactive</send_false_to>
+    <compare>
+      <condition>
+        <negate>N</negate>
+        <conditions>
+          <condition>
+            <negate>N</negate>
+            <leftvalue>status</leftvalue>
+            <function>=</function>
+            <rightvalue/>
+            <value><name>constant</name><type>String</type><text>ACTIVE</text><length>-1</length><precision>-1</precision><isnull>N</isnull><mask/></value>
+          </condition>
+          <condition>
+            <negate>N</negate>
+            <operator>AND</operator>
+            <leftvalue>qty</leftvalue>
+            <function>&gt;</function>
+            <rightvalue/>
+            <value><name>constant</name><type>Integer</type><text>0</text><length>-1</length><precision>0</precision><isnull>N</isnull><mask>####0;-####0</mask></value>
+          </condition>
+        </conditions>
+      </condition>
+    </compare>
+  </step>
+  <step>
+    <name>Inactive</name>
+    <type>Dummy</type>
+  </step>
+  <step>
+    <name>Order totals</name>
+    <type>Calculator</type>
+    <calculation><field_name>tax_rate</field_name><calc_type>CONSTANT</calc_type><field_a>18</field_a><field_b/><field_c/><value_type>Integer</value_type><remove>N</remove></calculation>
+    <calculation><field_name>total</field_name><calc_type>MULTIPLY</calc_type><field_a>qty</field_a><field_b>unit_price</field_b><field_c/><value_type>BigNumber</value_type><value_length>14</value_length><value_precision>2</value_precision><remove>N</remove></calculation>
+    <calculation><field_name>total_with_tax</field_name><calc_type>PERCENT_3</calc_type><field_a>total</field_a><field_b>tax_rate</field_b><field_c/><value_type>BigNumber</value_type><remove>N</remove></calculation>
+  </step>
+  <step>
+    <name>Read regions</name>
+    <type>CsvInput</type>
+    <filename>${Internal.Transformation.Filename.Directory}/regions.csv</filename>
+    <separator>,</separator>
+    <header>Y</header>
+    <fields>
+      <field><name>code</name><type>String</type></field>
+      <field><name>name</name><type>String</type></field>
+    </fields>
+  </step>
+  <step>
+    <name>Region name</name>
+    <type>StreamLookup</type>
+    <from>Read regions</from>
+    <input_sorted>N</input_sorted>
+    <lookup>
+      <key><name>region_code</name><field>code</field></key>
+      <value><name>name</name><rename>region_name</rename><default>Unknown</default><type>String</type></value>
+    </lookup>
+  </step>
+  <step>
+    <name>Keep columns</name>
+    <type>SelectValues</type>
+    <fields>
+      <field><name>order_id</name><rename/></field>
+      <field><name>region_name</name><rename>region</rename></field>
+      <field><name>ordered_on</name><rename/></field>
+      <field><name>total</name><rename/></field>
+      <field><name>total_with_tax</name><rename/></field>
+      <select_unspecified>N</select_unspecified>
+    </fields>
+  </step>
+  <step>
+    <name>Write orders</name>
+    <type>TableOutput</type>
+    <connection>dwh</connection>
+    <schema>sales</schema>
+    <table>orders</table>
+    <truncate>Y</truncate>
+    <commit>1000</commit>
+  </step>
+</transformation>

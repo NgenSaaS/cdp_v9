@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<transformation>
+  <info><name>customers</name></info>
+  <connection><name>crm</name><type>ORACLE</type><access>Native</access></connection>
+  <connection><name>dwh</name><type>POSTGRESQL</type><access>Native</access></connection>
+  <order>
+    <hop><from>Customers</from><to>Sort customers</to><enabled>Y</enabled></hop>
+    <hop><from>Accounts</from><to>Sort accounts</to><enabled>Y</enabled></hop>
+    <hop><from>Sort accounts</from><to>Join accounts</to><enabled>Y</enabled></hop>
+    <hop><from>Sort customers</from><to>Join accounts</to><enabled>Y</enabled></hop>
+    <hop><from>Join accounts</from><to>Segment</to><enabled>Y</enabled></hop>
+    <hop><from>Segment</from><to>Tidy names</to><enabled>Y</enabled></hop>
+    <hop><from>Tidy names</from><to>No null email</to><enabled>Y</enabled></hop>
+    <hop><from>No null email</from><to>Source system</to><enabled>Y</enabled></hop>
+    <hop><from>Source system</from><to>Row number</to><enabled>Y</enabled></hop>
+    <hop><from>Row number</from><to>One per customer</to><enabled>Y</enabled></hop>
+    <hop><from>One per customer</from><to>Customers out</to><enabled>Y</enabled></hop>
+  </order>
+  <step><name>Accounts</name><type>TableInput</type><connection>crm</connection><sql>SELECT customer_id AS account_customer, tier FROM crm.accounts</sql><lookup/></step>
+  <step><name>Sort accounts</name><type>SortRows</type><fields><field><name>account_customer</name><ascending>Y</ascending></field></fields></step>
+  <step><name>Customers</name><type>TableInput</type><connection>crm</connection><sql>SELECT customer_id, first_name, email FROM crm.customers</sql><lookup/></step>
+  <step><name>Sort customers</name><type>SortRows</type><fields><field><name>customer_id</name><ascending>Y</ascending></field></fields></step>
+  <step>
+    <name>Join accounts</name>
+    <type>MergeJoin</type>
+    <join_type>LEFT OUTER</join_type>
+    <step1>Sort customers</step1>
+    <step2>Sort accounts</step2>
+    <keys_1><key>customer_id</key></keys_1>
+    <keys_2><key>account_customer</key></keys_2>
+  </step>
+  <step>
+    <name>Segment</name>
+    <type>ValueMapper</type>
+    <field_to_use>tier</field_to_use>
+    <target_field>segment</target_field>
+    <non_match_default>standard</non_match_default>
+    <fields>
+      <field><source_value>G</source_value><target_value>gold</target_value></field>
+      <field><source_value>S</source_value><target_value>silver</target_value></field>
+    </fields>
+  </step>
+  <step>
+    <name>Tidy names</name>
+    <type>StringOperations</type>
+    <fields>
+      <field><in_stream_name>first_name</in_stream_name><out_stream_name/><trim_type>both</trim_type><lower_upper>none</lower_upper><padding_type>none</padding_type><pad_char/><pad_len/><init_cap>yes</init_cap><mask_xml>none</mask_xml><digits>none</digits><remove_special_characters>none</remove_special_characters></field>
+      <field><in_stream_name>email</in_stream_name><out_stream_name>email_key</out_stream_name><trim_type>both</trim_type><lower_upper>lower</lower_upper><padding_type>none</padding_type><init_cap>no</init_cap><mask_xml>none</mask_xml><digits>none</digits><remove_special_characters>none</remove_special_characters></field>
+    </fields>
+  </step>
+  <step>
+    <name>No null email</name>
+    <type>IfNull</type>
+    <selectFields>Y</selectFields>
+    <fields><field><name>email_key</name><value>unknown@example.invalid</value><mask/><set_empty_string>N</set_empty_string></field></fields>
+  </step>
+  <step>
+    <name>Source system</name>
+    <type>Constant</type>
+    <fields><field><name>source_system</name><type>String</type><nullif>CRM</nullif><set_empty_string>N</set_empty_string></field></fields>
+  </step>
+  <step><name>Row number</name><type>AddSequence</type><valuename>load_seq</valuename><use_database>N</use_database><use_counter>Y</use_counter><start_at>1000</start_at><increment_by>1</increment_by></step>
+  <step><name>One per customer</name><type>Unique</type><count_rows>N</count_rows><reject_duplicate_row>N</reject_duplicate_row><fields><field><name>customer_id</name><case_insensitive>N</case_insensitive></field></fields></step>
+  <step><name>Customers out</name><type>TableOutput</type><connection>dwh</connection><schema>crm</schema><table>customers</table><truncate>N</truncate></step>
+</transformation>
