@@ -439,6 +439,7 @@ fn run_inner(
     let mut planned = timed(evidence, "plan", || plan_yaml(input))?;
     evidence.executor = format!("{:?}", planned.plan.executor);
     evidence.plan_hash = planned.plan.hash();
+    crate::apply_pushdown(&mut planned);
     let policy = planned.pipeline.spec.profile.memory_policy();
     apply_memory_policy(&mut planned.pipeline.spec.source.config, policy);
     evidence.resources.memory_policy = Some(policy);

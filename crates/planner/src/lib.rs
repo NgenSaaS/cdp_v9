@@ -1,5 +1,6 @@
 //! Capability-aware physical planner; it never changes canonical semantics.
 use connectors::api::{ConnectorDescriptor, capability, required_capability, validate_descriptor};
+pub mod pushdown;
 pub mod selection;
 pub mod workload;
 
@@ -59,6 +60,9 @@ pub struct PhysicalPlan {
     /// The workload class (E3-2), set once the pipeline is known.
     #[serde(default)]
     pub workload: workload::Workload,
+    /// Filters and columns offered to a SQL source (E3-4).
+    #[serde(default, skip_serializing_if = "pushdown::Pushdown::is_empty")]
+    pub pushdown: pushdown::Pushdown,
 }
 
 fn default_execution() -> ExecutionMode {
@@ -420,6 +424,7 @@ fn build(
         partitions,
         resource_estimate: estimate_resources(&PlanStatistics::default(), partitions),
         workload: workload::Workload::default(),
+        pushdown: pushdown::Pushdown::default(),
     })
 }
 
@@ -951,6 +956,7 @@ mod tests {
             partitions: 0,
             resource_estimate: ResourceEstimate::default(),
             workload: workload::Workload::default(),
+            pushdown: pushdown::Pushdown::default(),
         };
         assert!(invalid.validate().is_err());
     }

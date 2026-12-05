@@ -11,6 +11,21 @@ fn lower<T: std::fmt::Debug>(value: &T) -> String {
     format!("{value:?}").to_lowercase()
 }
 
+/// What the plan offers the source, if anything.
+fn pushdown_line(pushdown: &planner::pushdown::Pushdown) -> Option<String> {
+    if pushdown.is_empty() {
+        return None;
+    }
+    let columns = pushdown
+        .columns
+        .as_ref()
+        .map_or_else(|| "all".to_owned(), |c| c.join(", "));
+    Some(format!(
+        "Pushdown: {} filter clause(s) offered to the source; columns read: {columns}",
+        pushdown.filters.len()
+    ))
+}
+
 /// The workload class, its reason and traits, on one line.
 fn workload_line(workload: &planner::workload::Workload) -> String {
     let class = serde_json::to_value(workload.class)
@@ -134,6 +149,9 @@ pub fn explain_text(planned: &Planned) -> String {
     );
     let _ = writeln!(out, "Plan sha256:{}", plan.hash());
     let _ = writeln!(out, "{}", workload_line(&plan.workload));
+    if let Some(line) = pushdown_line(&plan.pushdown) {
+        let _ = writeln!(out, "{line}");
+    }
     let _ = writeln!(
         out,
         "\nExecutor: {:?} ({})",
