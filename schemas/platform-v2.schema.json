@@ -1,0 +1,2166 @@
+{
+  "$id": "https://raw.githubusercontent.com/NgenSaaS/cdp_v9/main/schemas/platform-v2.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "platform/v2"
+    },
+    "kind": {
+      "const": "Pipeline"
+    },
+    "metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "description": "Pipeline name: letters, digits, '-', '_' or '.'.",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "lifecycle"
+          ]
+        },
+        {
+          "description": "A solution template supplies the lifecycle.",
+          "required": [
+            "solution"
+          ]
+        }
+      ],
+      "properties": {
+        "execution": {
+          "description": "How it moves data; inferred when absent.",
+          "enum": [
+            "batch",
+            "incremental",
+            "streaming",
+            "hybrid"
+          ]
+        },
+        "lifecycle": {
+          "description": "When the pipeline runs.",
+          "enum": [
+            "one_time",
+            "scheduled",
+            "continuous"
+          ]
+        },
+        "poll_interval": {
+          "description": "Polling interval for continuous batch, e.g. 30s, 5m, 1h.",
+          "pattern": "^[0-9]+(s|m|h)$",
+          "type": "string"
+        },
+        "profile": {
+          "description": "Deployment profile (default lean); standard enables DataFusion.",
+          "enum": [
+            "lean",
+            "standard",
+            "analytical",
+            "enterprise"
+          ]
+        },
+        "quality": {
+          "additionalProperties": false,
+          "properties": {
+            "level": {
+              "description": "Quality level (default standard).",
+              "enum": [
+                "standard",
+                "high"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "schedule": {
+          "additionalProperties": false,
+          "properties": {
+            "cron": {
+              "description": "Five-field cron, e.g. '0 2 * * *'.",
+              "type": "string"
+            },
+            "depends_on": {
+              "description": "Pipelines that must succeed first.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "misfire": {
+              "description": "Missed fire times (default run_once).",
+              "enum": [
+                "run_once",
+                "catch_up",
+                "skip"
+              ]
+            },
+            "retries": {
+              "description": "Retries of a failed run (default 2).",
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "timezone": {
+              "description": "IANA time zone (default UTC), e.g. Asia/Kolkata.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "cron"
+          ],
+          "type": "object"
+        },
+        "sink": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "mysql"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "keys": {
+                        "description": "Key columns: rows upsert on them.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "mode": {
+                        "description": "append, upsert (with keys) or replace.",
+                        "enum": [
+                          "append",
+                          "upsert",
+                          "replace"
+                        ]
+                      },
+                      "schema_drift": {
+                        "description": "What a column change since the last run does (default warn).",
+                        "enum": [
+                          "warn",
+                          "fail",
+                          "ignore_new",
+                          "evolve"
+                        ]
+                      },
+                      "table": {
+                        "description": "Target table.",
+                        "type": "string"
+                      },
+                      "tls_ca_file": {
+                        "description": "PEM file of a private certificate authority.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection URL. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "table"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "odbc"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "keys": {
+                        "description": "Key columns: rows upsert on them.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "mode": {
+                        "description": "append, upsert (with keys) or replace.",
+                        "enum": [
+                          "append",
+                          "replace"
+                        ]
+                      },
+                      "schema_drift": {
+                        "description": "What a column change since the last run does (default warn).",
+                        "enum": [
+                          "warn",
+                          "fail",
+                          "ignore_new",
+                          "evolve"
+                        ]
+                      },
+                      "table": {
+                        "description": "Target table.",
+                        "type": "string"
+                      },
+                      "tls_ca_file": {
+                        "description": "PEM file of a private certificate authority.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection URL. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "table"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "parquet"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "compression": {
+                        "description": "Default zstd.",
+                        "enum": [
+                          "zstd",
+                          "snappy",
+                          "gzip",
+                          "none"
+                        ]
+                      },
+                      "max_file_mb": {
+                        "description": "Dataset file size limit in MiB (default 256).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "max_file_rows": {
+                        "description": "Dataset file size limit in rows (default 1,000,000).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "max_open_files": {
+                        "description": "Partitions open at once (default 32).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "partition_by": {
+                        "description": "Write a Hive-partitioned dataset on these columns.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "path": {
+                        "description": "File (may contain {run_id}), or a dataset folder with partition_by; local or object URL.",
+                        "type": "string"
+                      },
+                      "schema_drift": {
+                        "description": "What a column change since the last run does (default warn).",
+                        "enum": [
+                          "warn",
+                          "fail",
+                          "ignore_new",
+                          "evolve"
+                        ]
+                      },
+                      "staging": {
+                        "description": "Local folder for object-storage uploads.",
+                        "type": "string"
+                      },
+                      "storage": {
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "boolean",
+                            "number"
+                          ]
+                        },
+                        "description": "Object storage settings (aws_region, aws_endpoint, aws_access_key_id, azure_storage_account_name, google_service_account, ...). Credentials as secret:// references.",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "postgresql"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "keys": {
+                        "description": "Key columns: rows upsert on them.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "mode": {
+                        "description": "append, upsert (with keys) or replace.",
+                        "enum": [
+                          "append",
+                          "upsert",
+                          "replace"
+                        ]
+                      },
+                      "reconcile": {
+                        "description": "Compare source and target after the commit (PostgreSQL source).",
+                        "properties": {
+                          "hash": {
+                            "description": "Columns in an order-independent hash.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "keys": {
+                            "description": "Keys that split the comparison into ranges.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "on_mismatch": {
+                            "description": "Mark the run failed on a mismatch.",
+                            "enum": [
+                              "warn",
+                              "fail"
+                            ]
+                          },
+                          "ranges": {
+                            "description": "Number of key ranges.",
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "sums": {
+                            "description": "Columns to total per range.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "schema_drift": {
+                        "description": "What a column change since the last run does (default warn).",
+                        "enum": [
+                          "warn",
+                          "fail",
+                          "ignore_new",
+                          "evolve"
+                        ]
+                      },
+                      "table": {
+                        "description": "Target table.",
+                        "type": "string"
+                      },
+                      "tls_ca_file": {
+                        "description": "PEM file of a private certificate authority.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection URL. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "table"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "sftp"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "compression": {
+                        "description": "Default zstd.",
+                        "enum": [
+                          "zstd",
+                          "snappy",
+                          "gzip",
+                          "none"
+                        ]
+                      },
+                      "format": {
+                        "description": "The SFTP sink writes Parquet.",
+                        "enum": [
+                          "parquet"
+                        ]
+                      },
+                      "host_key": {
+                        "description": "Pinned host key line, SHA256: fingerprint, or a list of them."
+                      },
+                      "known_hosts": {
+                        "description": "known_hosts file to pin the host key from.",
+                        "type": "string"
+                      },
+                      "passphrase": {
+                        "description": "Private key passphrase. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "path": {
+                        "description": "Remote file; may contain {run_id}.",
+                        "type": "string"
+                      },
+                      "private_key": {
+                        "description": "Private key. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "sftp://user[:password]@host[:port]. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "sqlserver"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "keys": {
+                        "description": "Key columns: rows upsert on them.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "mode": {
+                        "description": "append, upsert (with keys) or replace.",
+                        "enum": [
+                          "append",
+                          "upsert",
+                          "replace"
+                        ]
+                      },
+                      "schema_drift": {
+                        "description": "What a column change since the last run does (default warn).",
+                        "enum": [
+                          "warn",
+                          "fail",
+                          "ignore_new",
+                          "evolve"
+                        ]
+                      },
+                      "table": {
+                        "description": "Target table.",
+                        "type": "string"
+                      },
+                      "tls_ca_file": {
+                        "description": "PEM file of a private certificate authority.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection URL. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "table"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          ],
+          "description": "The sink: a connector and its settings.",
+          "properties": {
+            "config": {
+              "type": "object"
+            },
+            "connector": {
+              "description": "sink connector.",
+              "enum": [
+                "mysql",
+                "odbc",
+                "parquet",
+                "postgresql",
+                "sftp",
+                "sqlserver"
+              ]
+            },
+            "secret": {
+              "description": "Legacy secret reference; prefer secret:// values in config."
+            }
+          },
+          "required": [
+            "connector"
+          ],
+          "type": "object"
+        },
+        "solution": {
+          "description": "Solution template: fills spec defaults.",
+          "enum": [
+            "one-time-ingestion",
+            "scheduled-elt",
+            "bi-data-product",
+            "cdc-realtime",
+            "aiml-data-product",
+            "data-marketplace"
+          ]
+        },
+        "source": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "csv"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "archive": {
+                        "description": "Move the files read into this directory after the run commits.",
+                        "properties": {
+                          "directory": {
+                            "description": "Archive directory or object URL.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "directory"
+                        ],
+                        "type": "object"
+                      },
+                      "batch_size": {
+                        "description": "Records per batch, 1 to 1,000,000 (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "delimiter": {
+                        "description": "One ASCII character (default ,).",
+                        "type": "string"
+                      },
+                      "has_headers": {
+                        "description": "First line holds column names (default true).",
+                        "type": "boolean"
+                      },
+                      "on_malformed": {
+                        "description": "What a malformed record does (default fail).",
+                        "enum": [
+                          "fail",
+                          "skip",
+                          "quarantine"
+                        ]
+                      },
+                      "path": {
+                        "description": "File, wildcard pattern or object URL (s3://, gs://, az://, abfss://).",
+                        "type": "string"
+                      },
+                      "quarantine_path": {
+                        "description": "JSON Lines file for rejected records (with quarantine).",
+                        "type": "string"
+                      },
+                      "staging": {
+                        "description": "Local folder for object-storage downloads.",
+                        "type": "string"
+                      },
+                      "storage": {
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "boolean",
+                            "number"
+                          ]
+                        },
+                        "description": "Object storage settings (aws_region, aws_endpoint, aws_access_key_id, azure_storage_account_name, google_service_account, ...). Credentials as secret:// references.",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "excel"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "archive": {
+                        "description": "Move the files read into this directory after the run commits.",
+                        "properties": {
+                          "directory": {
+                            "description": "Archive directory or object URL.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "directory"
+                        ],
+                        "type": "object"
+                      },
+                      "batch_size": {
+                        "description": "Records per batch, 1 to 1,000,000 (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "path": {
+                        "description": "File, wildcard pattern or object URL (s3://, gs://, az://, abfss://).",
+                        "type": "string"
+                      },
+                      "sheet": {
+                        "description": "Sheet name (default the first).",
+                        "type": "string"
+                      },
+                      "skip_rows": {
+                        "description": "Rows before the header.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "staging": {
+                        "description": "Local folder for object-storage downloads.",
+                        "type": "string"
+                      },
+                      "storage": {
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "boolean",
+                            "number"
+                          ]
+                        },
+                        "description": "Object storage settings (aws_region, aws_endpoint, aws_access_key_id, azure_storage_account_name, google_service_account, ...). Credentials as secret:// references.",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "fixed_width"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "archive": {
+                        "description": "Move the files read into this directory after the run commits.",
+                        "properties": {
+                          "directory": {
+                            "description": "Archive directory or object URL.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "directory"
+                        ],
+                        "type": "object"
+                      },
+                      "batch_size": {
+                        "description": "Records per batch, 1 to 1,000,000 (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "columns": {
+                        "description": "Columns as { name, width } or { name, start, length } (1-based).",
+                        "items": {
+                          "properties": {
+                            "length": {
+                              "description": "Characters.",
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "name": {
+                              "description": "Column name.",
+                              "type": "string"
+                            },
+                            "start": {
+                              "description": "First character, 1-based.",
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "width": {
+                              "description": "Characters, following the previous column.",
+                              "minimum": 1,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "name"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "path": {
+                        "description": "File, wildcard pattern or object URL (s3://, gs://, az://, abfss://).",
+                        "type": "string"
+                      },
+                      "skip_lines": {
+                        "description": "Lines to skip first.",
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "staging": {
+                        "description": "Local folder for object-storage downloads.",
+                        "type": "string"
+                      },
+                      "storage": {
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "boolean",
+                            "number"
+                          ]
+                        },
+                        "description": "Object storage settings (aws_region, aws_endpoint, aws_access_key_id, azure_storage_account_name, google_service_account, ...). Credentials as secret:// references.",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "json"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "archive": {
+                        "description": "Move the files read into this directory after the run commits.",
+                        "properties": {
+                          "directory": {
+                            "description": "Archive directory or object URL.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "directory"
+                        ],
+                        "type": "object"
+                      },
+                      "batch_size": {
+                        "description": "Records per batch, 1 to 1,000,000 (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "fields": {
+                        "description": "Keep only these keys.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "max_bytes": {
+                        "description": "Refuse inputs larger than this.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "on_malformed": {
+                        "description": "What a malformed record does (default fail).",
+                        "enum": [
+                          "fail",
+                          "skip",
+                          "quarantine"
+                        ]
+                      },
+                      "path": {
+                        "description": "File, wildcard pattern or object URL (s3://, gs://, az://, abfss://).",
+                        "type": "string"
+                      },
+                      "quarantine_path": {
+                        "description": "JSON Lines file for rejected records (with quarantine).",
+                        "type": "string"
+                      },
+                      "staging": {
+                        "description": "Local folder for object-storage downloads.",
+                        "type": "string"
+                      },
+                      "storage": {
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "boolean",
+                            "number"
+                          ]
+                        },
+                        "description": "Object storage settings (aws_region, aws_endpoint, aws_access_key_id, azure_storage_account_name, google_service_account, ...). Credentials as secret:// references.",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "mysql"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Rows per batch.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "columns": {
+                        "description": "Columns to read (default all).",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "incremental": {
+                        "description": "Read only rows past the committed cursor.",
+                        "properties": {
+                          "after": {
+                            "description": "Start after this value instead of the committed cursor."
+                          },
+                          "column": {
+                            "description": "Cursor column, ordered and increasing.",
+                            "type": "string"
+                          },
+                          "from": {
+                            "description": "Backfill range start (inclusive); set by pipeline-cli backfill."
+                          },
+                          "lookback": {
+                            "description": "Re-read a window before the cursor: a number, or text such as '10 minutes'."
+                          },
+                          "to": {
+                            "description": "Backfill range end (exclusive); set by pipeline-cli backfill."
+                          }
+                        },
+                        "required": [
+                          "column"
+                        ],
+                        "type": "object"
+                      },
+                      "query": {
+                        "description": "SELECT statement to read instead of a table.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table to read: table, schema.table.",
+                        "type": "string"
+                      },
+                      "tls_ca_file": {
+                        "description": "PEM file of a private certificate authority.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection URL. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "odbc"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Rows per batch.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "column_types": {
+                        "description": "Override a column's type, by name.",
+                        "type": "object"
+                      },
+                      "columns": {
+                        "description": "Columns to read (default all).",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "incremental": {
+                        "description": "Read only rows past the committed cursor.",
+                        "properties": {
+                          "after": {
+                            "description": "Start after this value instead of the committed cursor."
+                          },
+                          "column": {
+                            "description": "Cursor column, ordered and increasing.",
+                            "type": "string"
+                          },
+                          "from": {
+                            "description": "Backfill range start (inclusive); set by pipeline-cli backfill."
+                          },
+                          "lookback": {
+                            "description": "Re-read a window before the cursor: a number, or text such as '10 minutes'."
+                          },
+                          "to": {
+                            "description": "Backfill range end (exclusive); set by pipeline-cli backfill."
+                          }
+                        },
+                        "required": [
+                          "column"
+                        ],
+                        "type": "object"
+                      },
+                      "max_text_bytes": {
+                        "description": "Largest text value (default 65536).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "query": {
+                        "description": "SELECT statement to read instead of a table.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table to read: table, schema.table.",
+                        "type": "string"
+                      },
+                      "tls_ca_file": {
+                        "description": "PEM file of a private certificate authority.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection URL. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "parquet"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "archive": {
+                        "description": "Move the files read into this directory after the run commits.",
+                        "properties": {
+                          "directory": {
+                            "description": "Archive directory or object URL.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "directory"
+                        ],
+                        "type": "object"
+                      },
+                      "batch_size": {
+                        "description": "Records per batch, 1 to 1,000,000 (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "columns": {
+                        "description": "Columns to read.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "path": {
+                        "description": "File, wildcard pattern or object URL (s3://, gs://, az://, abfss://).",
+                        "type": "string"
+                      },
+                      "staging": {
+                        "description": "Local folder for object-storage downloads.",
+                        "type": "string"
+                      },
+                      "storage": {
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "boolean",
+                            "number"
+                          ]
+                        },
+                        "description": "Object storage settings (aws_region, aws_endpoint, aws_access_key_id, azure_storage_account_name, google_service_account, ...). Credentials as secret:// references.",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "postgresql"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Rows per batch.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "columns": {
+                        "description": "Columns to read (default all).",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "incremental": {
+                        "description": "Read only rows past the committed cursor.",
+                        "properties": {
+                          "after": {
+                            "description": "Start after this value instead of the committed cursor."
+                          },
+                          "column": {
+                            "description": "Cursor column, ordered and increasing.",
+                            "type": "string"
+                          },
+                          "from": {
+                            "description": "Backfill range start (inclusive); set by pipeline-cli backfill."
+                          },
+                          "lookback": {
+                            "description": "Re-read a window before the cursor: a number, or text such as '10 minutes'."
+                          },
+                          "to": {
+                            "description": "Backfill range end (exclusive); set by pipeline-cli backfill."
+                          }
+                        },
+                        "required": [
+                          "column"
+                        ],
+                        "type": "object"
+                      },
+                      "partition": {
+                        "description": "Parallel read from one snapshot.",
+                        "properties": {
+                          "column": {
+                            "description": "Numeric column to split on.",
+                            "type": "string"
+                          },
+                          "partitions": {
+                            "description": "Parallel readers.",
+                            "minimum": 1,
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "query": {
+                        "description": "SELECT statement to read instead of a table.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table to read: table, schema.table.",
+                        "type": "string"
+                      },
+                      "tls_ca_file": {
+                        "description": "PEM file of a private certificate authority.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection URL. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "sftp"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "archive": {
+                        "description": "Move the files read into this directory after the run commits.",
+                        "properties": {
+                          "directory": {
+                            "description": "Archive directory or object URL.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "directory"
+                        ],
+                        "type": "object"
+                      },
+                      "format": {
+                        "description": "File format.",
+                        "enum": [
+                          "csv",
+                          "json",
+                          "excel",
+                          "parquet",
+                          "fixed_width"
+                        ]
+                      },
+                      "host_key": {
+                        "description": "Pinned host key line, SHA256: fingerprint, or a list of them."
+                      },
+                      "known_hosts": {
+                        "description": "known_hosts file to pin the host key from.",
+                        "type": "string"
+                      },
+                      "passphrase": {
+                        "description": "Private key passphrase. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "path": {
+                        "description": "Remote file or pattern.",
+                        "type": "string"
+                      },
+                      "private_key": {
+                        "description": "Private key. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "staging": {
+                        "description": "Local folder for downloads.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "sftp://user[:password]@host[:port]. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "path",
+                      "format"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "sqlserver"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Rows per batch.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "columns": {
+                        "description": "Columns to read (default all).",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "incremental": {
+                        "description": "Read only rows past the committed cursor.",
+                        "properties": {
+                          "after": {
+                            "description": "Start after this value instead of the committed cursor."
+                          },
+                          "column": {
+                            "description": "Cursor column, ordered and increasing.",
+                            "type": "string"
+                          },
+                          "from": {
+                            "description": "Backfill range start (inclusive); set by pipeline-cli backfill."
+                          },
+                          "lookback": {
+                            "description": "Re-read a window before the cursor: a number, or text such as '10 minutes'."
+                          },
+                          "to": {
+                            "description": "Backfill range end (exclusive); set by pipeline-cli backfill."
+                          }
+                        },
+                        "required": [
+                          "column"
+                        ],
+                        "type": "object"
+                      },
+                      "query": {
+                        "description": "SELECT statement to read instead of a table.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table to read: table, schema.table.",
+                        "type": "string"
+                      },
+                      "tls_ca_file": {
+                        "description": "PEM file of a private certificate authority.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection URL. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          ],
+          "description": "The source: a connector and its settings.",
+          "properties": {
+            "config": {
+              "type": "object"
+            },
+            "connector": {
+              "description": "source connector.",
+              "enum": [
+                "csv",
+                "excel",
+                "fixed_width",
+                "json",
+                "mysql",
+                "odbc",
+                "parquet",
+                "postgresql",
+                "sftp",
+                "sqlserver"
+              ]
+            },
+            "secret": {
+              "description": "Legacy secret reference; prefer secret:// values in config."
+            }
+          },
+          "required": [
+            "connector"
+          ],
+          "type": "object"
+        },
+        "state": {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint": {
+              "type": "boolean"
+            },
+            "store": {
+              "description": "State store.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "transformations": {
+          "items": {
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "filter"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Keep rows where the expression is true.",
+                  "properties": {
+                    "expression": {
+                      "description": "Condition, e.g. \"status = 'ACTIVE' and amount > 0\".",
+                      "type": "string"
+                    },
+                    "field": {
+                      "description": "Older form: column to compare.",
+                      "type": "string"
+                    },
+                    "predicate": {
+                      "description": "Older form: { field, operator, value }.",
+                      "type": "object"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "project"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Choose and rename the output columns.",
+                  "properties": {
+                    "keep_input": {
+                      "description": "Also keep the unlisted columns.",
+                      "type": "boolean"
+                    },
+                    "mapping": {
+                      "description": "Output column → input column or { expression }.",
+                      "type": "object"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "derive"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Add or replace columns from expressions.",
+                  "properties": {
+                    "fields": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Column → expression.",
+                      "type": "object"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "cast"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Convert one column's type.",
+                  "properties": {
+                    "field": {
+                      "description": "Column.",
+                      "type": "string"
+                    },
+                    "to": {
+                      "description": "Target type.",
+                      "enum": [
+                        "string",
+                        "integer",
+                        "float",
+                        "boolean",
+                        "date"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "deduplicate"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Keep the first row per key.",
+                  "properties": {
+                    "keys": {
+                      "description": "Key columns.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "sort"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Order rows (stable).",
+                  "properties": {
+                    "by": {
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "properties": {
+                              "field": {
+                                "type": "string"
+                              },
+                              "order": {
+                                "enum": [
+                                  "asc",
+                                  "desc"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "field"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "field": {
+                      "description": "Column.",
+                      "type": "string"
+                    },
+                    "order": {
+                      "description": "Default asc.",
+                      "enum": [
+                        "asc",
+                        "desc"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "quality"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Check rules: warn, quarantine or fail.",
+                  "properties": {
+                    "quarantine": {
+                      "description": "{ table } or { path } for quarantined rows.",
+                      "type": "object"
+                    },
+                    "rules": {
+                      "items": {
+                        "properties": {
+                          "check": {
+                            "description": "Expression that must hold.",
+                            "type": "string"
+                          },
+                          "name": {
+                            "description": "Rule name, used as the reason code.",
+                            "type": "string"
+                          },
+                          "on_fail": {
+                            "description": "What a failing row does.",
+                            "enum": [
+                              "warn",
+                              "quarantine",
+                              "fail"
+                            ]
+                          },
+                          "unique": {
+                            "description": "Columns that must be unique together.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "join"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Join another dataset (DataFusion executor).",
+                  "properties": {
+                    "how": {
+                      "description": "Default inner.",
+                      "enum": [
+                        "inner",
+                        "left",
+                        "right",
+                        "full",
+                        "semi",
+                        "anti"
+                      ]
+                    },
+                    "on": {
+                      "description": "Join columns, or { left: right } when names differ.",
+                      "oneOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "prefix": {
+                      "description": "Prefix for clashing right-hand columns (default right_).",
+                      "type": "string"
+                    },
+                    "with": {
+                      "description": "Another dataset, as { connector, config } like a source.",
+                      "properties": {
+                        "config": {
+                          "type": "object"
+                        },
+                        "connector": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "connector"
+                      ],
+                      "type": "object"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "lookup"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Add fields by a key unique in another dataset.",
+                  "properties": {
+                    "fields": {
+                      "description": "Fields to add, or { new_name: field }.",
+                      "oneOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "key": {
+                      "description": "Key column, or { stream: reference }.",
+                      "oneOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "on_missing": {
+                      "description": "Rows without a match (default keep).",
+                      "enum": [
+                        "keep",
+                        "drop",
+                        "fail"
+                      ]
+                    },
+                    "with": {
+                      "description": "Another dataset, as { connector, config } like a source.",
+                      "properties": {
+                        "config": {
+                          "type": "object"
+                        },
+                        "connector": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "connector"
+                      ],
+                      "type": "object"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "aggregate"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Group and aggregate.",
+                  "properties": {
+                    "group_by": {
+                      "description": "Group columns.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "measures": {
+                      "description": "List of measures, or a map of name → measure.",
+                      "oneOf": [
+                        {
+                          "items": {
+                            "properties": {
+                              "field": {
+                                "description": "Input column (count without it counts rows).",
+                                "type": "string"
+                              },
+                              "function": {
+                                "description": "Aggregate.",
+                                "enum": [
+                                  "count",
+                                  "count_distinct",
+                                  "sum",
+                                  "avg",
+                                  "min",
+                                  "max",
+                                  "first",
+                                  "last"
+                                ]
+                              },
+                              "name": {
+                                "description": "Output column.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "function"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "additionalProperties": {
+                            "properties": {
+                              "field": {
+                                "description": "Input column (count without it counts rows).",
+                                "type": "string"
+                              },
+                              "function": {
+                                "description": "Aggregate.",
+                                "enum": [
+                                  "count",
+                                  "count_distinct",
+                                  "sum",
+                                  "avg",
+                                  "min",
+                                  "max",
+                                  "first",
+                                  "last"
+                                ]
+                              },
+                              "name": {
+                                "description": "Output column.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "function"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "window"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Window functions over partitions.",
+                  "properties": {
+                    "columns": {
+                      "additionalProperties": {
+                        "properties": {
+                          "default": {
+                            "description": "Value where lag or lead has no row."
+                          },
+                          "field": {
+                            "description": "Input column.",
+                            "type": "string"
+                          },
+                          "function": {
+                            "description": "Window function.",
+                            "enum": [
+                              "row_number",
+                              "rank",
+                              "dense_rank",
+                              "lag",
+                              "lead",
+                              "sum",
+                              "avg",
+                              "min",
+                              "max",
+                              "count",
+                              "first_value",
+                              "last_value"
+                            ]
+                          },
+                          "offset": {
+                            "description": "Rows back or ahead (lag, lead).",
+                            "minimum": 1,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "function"
+                        ],
+                        "type": "object"
+                      },
+                      "description": "Output column → window function.",
+                      "type": "object"
+                    },
+                    "order_by": {
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "properties": {
+                              "field": {
+                                "type": "string"
+                              },
+                              "order": {
+                                "enum": [
+                                  "asc",
+                                  "desc"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "field"
+                            ],
+                            "type": "object"
+                          }
+                        ]
+                      },
+                      "type": "array"
+                    },
+                    "partition_by": {
+                      "description": "Partition columns.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "normalize"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Columns to rows.",
+                  "properties": {
+                    "columns": {
+                      "description": "Columns to turn into rows.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "keep": {
+                      "description": "Columns to carry onto every row.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "keep_nulls": {
+                      "description": "Keep rows whose value is null.",
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "description": "Output column for the column name (default name).",
+                      "type": "string"
+                    },
+                    "value": {
+                      "description": "Output column for the value (default value).",
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "denormalize"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "Rows to columns.",
+                  "properties": {
+                    "columns": {
+                      "description": "Columns to create.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "function": {
+                      "description": "Default first.",
+                      "enum": [
+                        "first",
+                        "last",
+                        "sum",
+                        "avg",
+                        "min",
+                        "max",
+                        "count"
+                      ]
+                    },
+                    "group_by": {
+                      "description": "Group columns.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "name": {
+                      "description": "Column whose values become columns.",
+                      "type": "string"
+                    },
+                    "value": {
+                      "description": "Column of the values.",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "type": {
+                "description": "Transformation type.",
+                "enum": [
+                  "filter",
+                  "project",
+                  "derive",
+                  "cast",
+                  "deduplicate",
+                  "sort",
+                  "quality",
+                  "join",
+                  "lookup",
+                  "aggregate",
+                  "window",
+                  "normalize",
+                  "denormalize"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "source",
+        "sink"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "CDP pipeline (platform/v2)",
+  "type": "object"
+}

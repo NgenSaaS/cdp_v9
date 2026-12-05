@@ -36,6 +36,8 @@ enum Command {
         #[arg(long)]
         to: Option<String>,
     },
+    /// Prints the JSON Schema of platform/v2 documents, for editors.
+    Schema,
     /// Rewrites a platform/v0 or platform/v1 document as platform/v2 YAML on stdout.
     Migrate {
         file: std::path::PathBuf,
@@ -339,6 +341,11 @@ fn main() {
             out,
             timezone,
         } => convert_kettle(&paths, &out, timezone),
+        Command::Schema => println!(
+            "{}",
+            serde_json::to_string_pretty(&pipeline_model::schema::json_schema())
+                .unwrap_or_default()
+        ),
         Command::Migrate { file } => match pipeline_cli::migrate_yaml(&read_input(&file)) {
             Ok((yaml, notes)) => {
                 for note in notes {

@@ -4,6 +4,7 @@
 //! `lifecycle` and data-movement `execution` are separate settings, and an
 //! optional `solution` template pre-fills them. `platform/v1` and `platform/v0`
 //! documents are migrated on load with a warning diagnostic per rewritten field.
+pub mod schema;
 pub mod validation;
 use platform_core::{
     API_VERSION_CURRENT, API_VERSION_V1, API_VERSION_V2, Diagnostic, Identifier, SecretProvider,
