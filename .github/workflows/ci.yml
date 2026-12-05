@@ -40,6 +40,8 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q unixodbc-dev
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Orchestrator integrations (Airflow, Dagster) against the built CLI
+        run: cd integrations/python && python3 -m unittest discover -s tests -t . -v
       - name: Validate example pipelines
         run: |
           for f in configs/*.yaml; do

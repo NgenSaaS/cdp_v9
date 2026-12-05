@@ -25,6 +25,9 @@ enum Command {
     },
     Run {
         file: std::path::PathBuf,
+        /// Print the outcome as one JSON object on stdout, for orchestrators.
+        #[arg(long)]
+        json: bool,
     },
     /// Reloads a range of an incremental source; the live cursor does not move.
     Backfill {
@@ -35,6 +38,9 @@ enum Command {
         /// Cursor value to stop before (exclusive); default: the latest row.
         #[arg(long)]
         to: Option<String>,
+        /// Print the outcome as one JSON object on stdout, for orchestrators.
+        #[arg(long)]
+        json: bool,
     },
     /// Writes a starting pipeline for a solution template.
     Init {
@@ -174,7 +180,7 @@ fn print_diagnostics(diagnostics: Vec<platform_core::Diagnostic>) -> ! {
         };
         eprintln!("{level} {diagnostic}");
     }
-    std::process::exit(1);
+    std::process::exit(pipeline_cli::exit::code(&diagnostics));
 }
 
 /// The control-plane subcommands (E9-1, E9-3, E9-4).
@@ -296,7 +302,47 @@ fn convert_kettle(paths: &[std::path::PathBuf], out: &std::path::Path, timezone:
     }
 }
 
-fn print_run(result: Result<pipeline_cli::RunReport, Vec<platform_core::Diagnostic>>) {
+fn print_run(result: Result<pipeline_cli::RunReport, Vec<platform_core::Diagnostic>>, json: bool) {
+    if json {
+        let (code, value) = match &result {
+            Ok(report) => (
+                pipeline_cli::exit::SUCCESS,
+                serde_json::json!({
+                    "status": "succeeded",
+                    "exit_code": 0,
+                    "run_id": report.run_id,
+                    "rows_read": report.rows_read,
+                    "rows_written": report.rows_written,
+                    "rows_affected": report.rows_affected,
+                    "quarantined": report.quarantined,
+                    "checkpoint": report.checkpoint,
+                    "evidence": report.evidence,
+                }),
+            ),
+            Err(diagnostics) => {
+                let code = pipeline_cli::exit::code(diagnostics);
+                let list: Vec<serde_json::Value> = diagnostics
+                    .iter()
+                    .map(platform_core::Diagnostic::redacted)
+                    .map(|d| {
+                        serde_json::json!({
+                            "code": d.code,
+                            "severity": if d.is_error() { "error" } else { "warning" },
+                            "message": d.message,
+                            "path": d.path,
+                            "remediation": d.remediation,
+                        })
+                    })
+                    .collect();
+                (
+                    code,
+                    serde_json::json!({ "status": "failed", "exit_code": code, "diagnostics": list }),
+                )
+            }
+        };
+        println!("{value}");
+        std::process::exit(code);
+    }
     match result {
         Ok(report) => println!(
             "completed run={} rows_read={} rows_written={} rows_affected={} quarantined={} checkpoint={} ir_nodes={} evidence={}",
@@ -313,6 +359,25 @@ fn print_run(result: Result<pipeline_cli::RunReport, Vec<platform_core::Diagnost
                 .map_or_else(|| "-".into(), |p| p.display().to_string())
         ),
         Err(diagnostics) => print_diagnostics(diagnostics),
+    }
+}
+
+fn init(solution: &str, name: &str, out: Option<std::path::PathBuf>) {
+    let text = pipeline_cli::templates::render(solution, name)
+        .unwrap_or_else(|error| print_diagnostics(vec![error]));
+    match out {
+        Some(path) if path.exists() => print_diagnostics(vec![platform_core::Diagnostic::invalid(
+            "--out",
+            format!("{} exists; choose another file", path.display()),
+        )]),
+        Some(path) => match std::fs::write(&path, text) {
+            Ok(()) => println!("wrote {} ({solution})", path.display()),
+            Err(e) => print_diagnostics(vec![platform_core::Diagnostic::invalid(
+                "--out",
+                e.to_string(),
+            )]),
+        },
+        None => print!("{text}"),
     }
 }
 
@@ -358,25 +423,7 @@ fn main() {
             solution,
             name,
             out,
-        } => match pipeline_cli::templates::render(&solution, &name) {
-            Ok(text) => match out {
-                Some(path) if path.exists() => {
-                    print_diagnostics(vec![platform_core::Diagnostic::invalid(
-                        "--out",
-                        format!("{} exists; choose another file", path.display()),
-                    )])
-                }
-                Some(path) => match std::fs::write(&path, text) {
-                    Ok(()) => println!("wrote {} ({solution})", path.display()),
-                    Err(e) => print_diagnostics(vec![platform_core::Diagnostic::invalid(
-                        "--out",
-                        e.to_string(),
-                    )]),
-                },
-                None => print!("{text}"),
-            },
-            Err(error) => print_diagnostics(vec![error]),
-        },
+        } => init(&solution, &name, out),
         Command::Schema => println!(
             "{}",
             serde_json::to_string_pretty(&pipeline_model::schema::json_schema())
@@ -414,15 +461,23 @@ fn main() {
         | Command::Resume { .. }
         | Command::Scheduler { .. }
         | Command::Worker { .. }) => control_command(command),
-        Command::Run { file } => {
-            print_run(pipeline_cli::run_yaml(&read_input(&file)));
+        Command::Run { file, json } => {
+            print_run(pipeline_cli::run_yaml(&read_input(&file)), json);
         }
-        Command::Backfill { file, from, to } => {
+        Command::Backfill {
+            file,
+            from,
+            to,
+            json,
+        } => {
             let options = pipeline_cli::RunOptions {
                 backfill: Some(pipeline_cli::Backfill { from, to }),
                 ..pipeline_cli::RunOptions::default()
             };
-            print_run(pipeline_cli::run_yaml_with(&read_input(&file), &options));
+            print_run(
+                pipeline_cli::run_yaml_with(&read_input(&file), &options),
+                json,
+            );
         }
     }
 }
