@@ -416,8 +416,10 @@ pipeline-cli pause orders-daily       # resume continues from the next fire time
 ### REST API
 
 ```sh
-CDP_API_TOKEN=… pipeline-cli serve --listen 0.0.0.0:8080
+CDP_OIDC_ISSUER=https://login.example.com/realms/cdp pipeline-cli serve --listen 0.0.0.0:8080
 ```
+
+Callers present OIDC access tokens. Their roles claim makes them viewer, operator, engineer or admin. Privileged actions and refused requests from the API and the CLI go to an append-only, hash-chained audit log (`pipeline-cli audit --verify`).
 
 The API validates and plans documents, registers pipelines, queues and cancels runs, lists runs and serves their evidence. Its OpenAPI 3.1 description is at `/v1/openapi.json`. Its answers are the JSON documents the CLI prints with `--json` (`validate`, `explain`, `register`, `trigger`, `jobs`, `cancel`), so the CLI and the API agree. Failures carry the CLI's exit code; see [docs/operations/API.md](docs/operations/API.md).
 

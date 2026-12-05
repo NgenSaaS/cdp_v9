@@ -114,6 +114,7 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
 }
 
 pub mod api;
+pub mod auth;
 pub mod control_plane;
 pub mod drift;
 pub mod evidence;

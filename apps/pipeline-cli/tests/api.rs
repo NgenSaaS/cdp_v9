@@ -19,6 +19,7 @@ fn app(url: &str, schema: &str, token: Option<&str>) -> Router {
             schema: schema.to_owned(),
         },
         token: token.map(str::to_owned),
+        oidc: None,
     })
 }
 
@@ -138,7 +139,7 @@ async fn a_token_guards_every_v1_route() {
     );
     let (status, body) = call(&app, "GET", "/healthz", None, None).await;
     assert_eq!((status, &body["status"]), (StatusCode::OK, &"ok".into()));
-    for (method, path) in pipeline_cli::api::ROUTES {
+    for pipeline_cli::api::Route { method, path, .. } in pipeline_cli::api::ROUTES {
         if !path.starts_with("/v1") {
             continue;
         }

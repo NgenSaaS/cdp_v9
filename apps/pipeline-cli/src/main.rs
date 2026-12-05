@@ -150,12 +150,41 @@ enum Command {
     },
     /// Serves the REST API (its description is at /v1/openapi.json).
     Serve {
-        /// Address to listen on. A non-loopback address needs a token.
+        /// Address to listen on. A non-loopback address needs OIDC or a token.
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: std::net::SocketAddr,
-        /// Bearer token every /v1 call must present (default: `CDP_API_TOKEN`).
+        /// A shared bearer token that acts as admin (default: `CDP_API_TOKEN`).
         #[arg(long, env = "CDP_API_TOKEN", hide_env_values = true)]
         token: Option<String>,
+        /// OIDC issuer URL; access tokens it signs are accepted.
+        #[arg(long, env = "CDP_OIDC_ISSUER")]
+        oidc_issuer: Option<String>,
+        /// The audience access tokens must carry.
+        #[arg(long, env = "CDP_OIDC_AUDIENCE", default_value = "cdp")]
+        oidc_audience: String,
+        /// The claim holding roles or groups (dots descend, e.g. `realm_access.roles`).
+        #[arg(long, env = "CDP_OIDC_ROLES_CLAIM", default_value = "roles")]
+        oidc_roles_claim: String,
+        /// Claim values to roles, e.g. `admin=cdp-admins,viewer=staff`
+        /// (default: values are role names).
+        #[arg(long, env = "CDP_OIDC_ROLE_MAP", default_value = "")]
+        oidc_role_map: String,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Lists the audit log, newest first, or checks its hash chain.
+    Audit {
+        #[arg(long)]
+        actor: Option<String>,
+        #[arg(long)]
+        action: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+        /// Check every entry against the hash chain instead of listing.
+        #[arg(long)]
+        verify: bool,
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         db: DbArgs,
     },
@@ -252,32 +281,62 @@ fn print_jobs(jobs: Result<Vec<control::queue::JobRow>, platform_core::Diagnosti
     }
 }
 
+fn register(file: &std::path::Path, db: &DbArgs, json: bool) {
+    let input = read_input(file);
+    let pipeline =
+        pipeline_cli::validate_yaml(&input).unwrap_or_else(|diagnostics| fail(diagnostics, json));
+    let name = pipeline.metadata.name.as_str().to_owned();
+    match audited(
+        &mut db.connect_or_fail(json),
+        "pipeline.register",
+        &name,
+        |c| c.register(&pipeline, &input, chrono::Utc::now()),
+        |r| format!("{} v{}", r.name, r.version),
+    ) {
+        Ok(r) if json => print_json(&pipeline_cli::views::registered(&r)),
+        Ok(r) => println!(
+            "registered pipeline={} version={} changed={} next_fire_at={}",
+            r.name,
+            r.version,
+            r.changed,
+            r.next_fire_at
+                .map_or_else(|| "-".into(), |t| t.to_rfc3339())
+        ),
+        Err(error) => fail(vec![error], json),
+    }
+}
+
+/// Runs a privileged action between audit entries, as the CLI's user.
+fn audited<T>(
+    control: &mut control::Control,
+    action: &str,
+    resource: &str,
+    run: impl FnOnce(&mut control::Control) -> Result<T, platform_core::Diagnostic>,
+    detail: impl FnOnce(&T) -> String,
+) -> Result<T, platform_core::Diagnostic> {
+    pipeline_cli::control_plane::audited(
+        control,
+        &pipeline_cli::control_plane::cli_actor(),
+        action,
+        resource,
+        run,
+        detail,
+    )
+}
+
 /// The control-plane subcommands (E9-1, E9-3, E9-4).
 fn control_command(command: Command) {
     match command {
-        Command::Register { file, db, json } => {
-            let input = read_input(&file);
-            let pipeline = pipeline_cli::validate_yaml(&input)
-                .unwrap_or_else(|diagnostics| fail(diagnostics, json));
-            match db
-                .connect_or_fail(json)
-                .register(&pipeline, &input, chrono::Utc::now())
-            {
-                Ok(r) if json => print_json(&pipeline_cli::views::registered(&r)),
-                Ok(r) => println!(
-                    "registered pipeline={} version={} changed={} next_fire_at={}",
-                    r.name,
-                    r.version,
-                    r.changed,
-                    r.next_fire_at
-                        .map_or_else(|| "-".into(), |t| t.to_rfc3339())
-                ),
-                Err(error) => fail(vec![error], json),
-            }
-        }
+        Command::Register { file, db, json } => register(&file, &db, json),
         Command::Trigger { pipeline, db, json } => {
             let mut control = db.connect_or_fail(json);
-            match control.trigger(&pipeline, chrono::Utc::now()) {
+            match audited(
+                &mut control,
+                "run.trigger",
+                &pipeline,
+                |c| c.trigger(&pipeline, chrono::Utc::now()),
+                |id| format!("job {id}"),
+            ) {
                 Ok(id) if json => match control.job(id) {
                     Ok(job) => print_json(&pipeline_cli::views::job(&job, None)),
                     Err(error) => fail(vec![error], true),
@@ -297,12 +356,35 @@ fn control_command(command: Command) {
         ),
         Command::Cancel { job, db, json } => {
             let mut control = db.connect_or_fail(json);
-            match control.cancel(job).and_then(|()| control.job(job)) {
+            match audited(
+                &mut control,
+                "run.cancel",
+                &format!("job {job}"),
+                |c| c.cancel(job),
+                |()| String::new(),
+            )
+            .and_then(|()| control.job(job))
+            {
                 Ok(row) if json => print_json(&pipeline_cli::views::job(&row, None)),
                 Ok(_) => println!("cancelled job={job}"),
                 Err(error) => fail(vec![error], json),
             }
         }
+        Command::Audit {
+            actor,
+            action,
+            limit,
+            verify,
+            json,
+            db,
+        } => audit(
+            &mut db.connect_or_fail(json),
+            actor,
+            action,
+            limit,
+            verify,
+            json,
+        ),
         Command::Pause { pipeline, db } => set_enabled(&db, &pipeline, false),
         Command::Resume { pipeline, db } => set_enabled(&db, &pipeline, true),
         Command::Scheduler { interval, once, db } => {
@@ -416,51 +498,149 @@ fn init(solution: &str, name: &str, out: Option<std::path::PathBuf>) {
     }
 }
 
+fn audit(
+    control: &mut control::Control,
+    actor: Option<String>,
+    action: Option<String>,
+    limit: i64,
+    verify: bool,
+    json: bool,
+) {
+    if verify {
+        match control.verify_audit() {
+            Ok(checked) if json => {
+                print_json(&serde_json::json!({ "status": "verified", "entries": checked }))
+            }
+            Ok(checked) => println!("audit log verified entries={checked}"),
+            Err(error) => fail(vec![error], json),
+        }
+        return;
+    }
+    let query = control::audit::AuditQuery {
+        actor,
+        action,
+        limit,
+    };
+    match audited(
+        control,
+        "audit.read",
+        "audit_log",
+        |c| c.audit_log(&query),
+        |e| format!("{} entries", e.len()),
+    ) {
+        Ok(entries) if json => {
+            print_json(&entries.iter().map(pipeline_cli::views::audit).collect())
+        }
+        Ok(entries) => {
+            for e in entries {
+                println!(
+                    "{} {} {} {} {} {} {}",
+                    e.id,
+                    e.at.to_rfc3339(),
+                    e.actor,
+                    e.action,
+                    e.resource,
+                    e.outcome,
+                    e.detail.as_deref().unwrap_or("")
+                );
+            }
+        }
+        Err(error) => fail(vec![error], json),
+    }
+}
+
 fn set_enabled(db: &DbArgs, pipeline: &str, enable: bool) {
-    match db
-        .connect()
-        .set_enabled(pipeline, enable, chrono::Utc::now())
-    {
+    match audited(
+        &mut db.connect(),
+        if enable {
+            "schedule.resume"
+        } else {
+            "schedule.pause"
+        },
+        pipeline,
+        |c| c.set_enabled(pipeline, enable, chrono::Utc::now()),
+        |()| String::new(),
+    ) {
         Ok(()) => println!("pipeline={pipeline} enabled={enable}"),
         Err(error) => print_diagnostics(vec![error]),
+    }
+}
+
+/// `pipeline serve`: OIDC is `(issuer, audience, roles claim, role map)`.
+fn serve(
+    listen: std::net::SocketAddr,
+    token: Option<String>,
+    oidc: Option<(String, String, String, String)>,
+    db: &DbArgs,
+) {
+    let oidc = oidc.filter(|(issuer, ..)| !issuer.is_empty()).map(
+        |(issuer, audience, roles_claim, role_map)| {
+            let role_map = pipeline_cli::auth::parse_role_map(&role_map)
+                .unwrap_or_else(|e| print_diagnostics(vec![e]));
+            let config = pipeline_cli::auth::OidcConfig {
+                issuer,
+                audience,
+                roles_claim,
+                role_map,
+            };
+            std::sync::Arc::new(
+                pipeline_cli::auth::Oidc::discover(config)
+                    .unwrap_or_else(|e| print_diagnostics(vec![e])),
+            )
+        },
+    );
+    let options = pipeline_cli::api::ApiOptions {
+        db: db.db(),
+        token: token.filter(|t| !t.is_empty()),
+        oidc,
+    };
+    if let Err(error) = pipeline_cli::api::serve(listen, &options) {
+        print_diagnostics(vec![error]);
+    }
+}
+
+fn validate(file: &std::path::Path, json: bool) {
+    let input = read_input(file);
+    match pipeline_cli::validate_yaml_with_warnings(&input) {
+        Ok((pipeline, warnings)) if json => {
+            print_json(&pipeline_cli::views::validated(&pipeline, &warnings));
+        }
+        Ok((pipeline, warnings)) => {
+            for warning in warnings {
+                eprintln!("warning {warning}");
+            }
+            let spec = &pipeline.spec;
+            println!(
+                "valid pipeline={} profile={:?} lifecycle={:?} execution={}",
+                pipeline.metadata.name,
+                spec.profile,
+                spec.lifecycle,
+                spec.execution
+                    .map_or_else(|| "inferred".to_owned(), |e| format!("{e:?}"))
+            );
+        }
+        Err(diagnostics) => fail(diagnostics, json),
     }
 }
 
 fn main() {
     let cli = Cli::parse();
     match cli.command {
-        Command::Validate { file, json } => {
-            let input = read_input(&file);
-            match pipeline_cli::validate_yaml_with_warnings(&input) {
-                Ok((pipeline, warnings)) if json => {
-                    print_json(&pipeline_cli::views::validated(&pipeline, &warnings));
-                }
-                Ok((pipeline, warnings)) => {
-                    for warning in warnings {
-                        eprintln!("warning {warning}");
-                    }
-                    let spec = &pipeline.spec;
-                    println!(
-                        "valid pipeline={} profile={:?} lifecycle={:?} execution={}",
-                        pipeline.metadata.name,
-                        spec.profile,
-                        spec.lifecycle,
-                        spec.execution
-                            .map_or_else(|| "inferred".to_owned(), |e| format!("{e:?}"))
-                    );
-                }
-                Err(diagnostics) => fail(diagnostics, json),
-            }
-        }
-        Command::Serve { listen, token, db } => {
-            let options = pipeline_cli::api::ApiOptions {
-                db: db.db(),
-                token: token.filter(|t| !t.is_empty()),
-            };
-            if let Err(error) = pipeline_cli::api::serve(listen, &options) {
-                print_diagnostics(vec![error]);
-            }
-        }
+        Command::Validate { file, json } => validate(&file, json),
+        Command::Serve {
+            listen,
+            token,
+            oidc_issuer,
+            oidc_audience,
+            oidc_roles_claim,
+            oidc_role_map,
+            db,
+        } => serve(
+            listen,
+            token,
+            oidc_issuer.map(|issuer| (issuer, oidc_audience, oidc_roles_claim, oidc_role_map)),
+            &db,
+        ),
         Command::ConvertKettle {
             paths,
             out,
@@ -507,7 +687,8 @@ fn main() {
         | Command::Pause { .. }
         | Command::Resume { .. }
         | Command::Scheduler { .. }
-        | Command::Worker { .. }) => control_command(command),
+        | Command::Worker { .. }
+        | Command::Audit { .. }) => control_command(command),
         Command::Run { file, json } => {
             print_run(pipeline_cli::run_yaml(&read_input(&file)), json);
         }

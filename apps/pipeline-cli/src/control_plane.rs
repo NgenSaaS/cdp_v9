@@ -7,6 +7,7 @@
 use crate::{RunOptions, run_yaml_with};
 use chrono::Utc;
 use control::Control;
+use control::audit::{AuditEntry, AuditOutcome};
 use control::queue::{Artifact, Job, Outcome};
 use platform_core::Diagnostic;
 use std::sync::Arc;
@@ -28,6 +29,51 @@ impl ControlDb {
     pub fn connect(&self) -> Result<Control, Diagnostic> {
         Control::connect(&self.url, &self.schema)
     }
+}
+
+/// The user the CLI acts for in the audit log: `CDP_ACTOR`, else the
+/// operating-system user.
+#[must_use]
+pub fn cli_actor() -> String {
+    ["CDP_ACTOR", "USER", "USERNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// Runs a privileged control action between two audit entries (E8-5): one
+/// before (the action does not run if it cannot be written) and one with
+/// the outcome.
+///
+/// # Errors
+/// Returns the audit write's or the action's diagnostic.
+pub fn audited<T>(
+    control: &mut Control,
+    actor: &str,
+    action: &str,
+    resource: &str,
+    run: impl FnOnce(&mut Control) -> Result<T, Diagnostic>,
+    detail: impl FnOnce(&T) -> String,
+) -> Result<T, Diagnostic> {
+    let entry = |outcome, detail| AuditEntry {
+        actor: actor.to_owned(),
+        role: None,
+        action: action.to_owned(),
+        resource: resource.to_owned(),
+        outcome,
+        detail,
+        source: "cli".to_owned(),
+    };
+    control.audit(&entry(AuditOutcome::Allowed, None))?;
+    let result = run(control);
+    let outcome = match &result {
+        Ok(value) => entry(AuditOutcome::Succeeded, Some(detail(value))),
+        Err(error) => entry(AuditOutcome::Failed, Some(error.code.clone())),
+    };
+    if let Err(error) = control.audit(&outcome) {
+        eprintln!("warning: {action} on {resource} ran but its outcome was not audited: {error}");
+    }
+    result
 }
 
 /// Worker settings.
@@ -209,6 +255,18 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
         let tick = control.tick(Utc::now())?;
         for (pipeline, at) in &tick.queued {
             eprintln!("queued {pipeline} for {}", at.to_rfc3339());
+            let entry = AuditEntry {
+                actor: "scheduler".to_owned(),
+                role: None,
+                action: "run.schedule".to_owned(),
+                resource: pipeline.clone(),
+                outcome: AuditOutcome::Succeeded,
+                detail: Some(at.to_rfc3339()),
+                source: "scheduler".to_owned(),
+            };
+            if let Err(error) = control.audit(&entry) {
+                eprintln!("warning: queueing {pipeline} was not audited: {error}");
+            }
         }
         queued += tick.queued.len();
         if once {
