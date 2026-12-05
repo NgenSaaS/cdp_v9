@@ -1,0 +1,8 @@
+apiVersion: v2
+name: cdp
+description: The Configurable Data Platform control plane - API, scheduler and workers (E10-4).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/NgenSaaS/cdp_v9
+keywords: [data-engineering, etl, pipelines]

@@ -177,6 +177,11 @@ enum Command {
     },
     /// Lists catalogued datasets, or shows one with its runs and lineage.
     Catalog(CatalogArgs),
+    /// Exits 0 when an HTTP endpoint answers 2xx, for container health checks.
+    Probe {
+        /// The URL, such as `http://127.0.0.1:8080/readyz`.
+        url: String,
+    },
     /// Lists the audit log, newest first, or checks its hash chain.
     Audit {
         #[arg(long)]
@@ -442,6 +447,12 @@ fn control_command(command: Command) {
             options.concurrency = concurrency;
             options.lease_seconds = lease;
             options.once = once;
+            // The first SIGTERM or Ctrl-C stops claiming; runs in flight finish.
+            for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+                if let Err(error) = signal_hook::flag::register(signal, options.stop.clone()) {
+                    eprintln!("warning: cannot handle signal {signal}: {error}");
+                }
+            }
             match pipeline_cli::control_plane::run_worker(&db.db(), &options) {
                 Ok(report) => println!(
                     "worker succeeded={} failed={}",
@@ -526,6 +537,21 @@ fn init(solution: &str, name: &str, out: Option<std::path::PathBuf>) {
             )]),
         },
         None => print!("{text}"),
+    }
+}
+
+fn probe(url: &str) {
+    let agent = connectors::cloud_secrets::agent(std::time::Duration::from_secs(3));
+    match agent.get(url).call() {
+        Ok(response) if (200..300).contains(&response.status()) => {}
+        Ok(response) => {
+            eprintln!("{url} answered HTTP {}", response.status());
+            std::process::exit(1);
+        }
+        Err(error) => {
+            eprintln!("{url}: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -783,6 +809,7 @@ fn main() {
         | Command::Worker { .. }
         | Command::Audit { .. }) => control_command(command),
         Command::Catalog(args) => catalog_command(args),
+        Command::Probe { url } => probe(&url),
         Command::Run { file, json } => {
             print_run(pipeline_cli::run_yaml(&read_input(&file)), json);
         }

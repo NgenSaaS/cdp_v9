@@ -1,0 +1,11 @@
+The platform is starting: API, {{ .Values.scheduler.replicas }} scheduler(s) and {{ .Values.worker.replicas }} worker(s).
+
+Check it:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "cdp.fullname" . }}-api
+  helm -n {{ .Release.Namespace }} test {{ .Release.Name }}
+
+Reach the API:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "cdp.fullname" . }}-api 8080:{{ .Values.api.service.port }}
+  curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/v1/pipelines
+
+Runbooks: https://github.com/NgenSaaS/cdp_v9/tree/main/docs/runbooks

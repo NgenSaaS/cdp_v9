@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "cdp.fullname" . }}-test-ready
+  labels:
+    {{- include "cdp.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  restartPolicy: Never
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: ready
+      image: {{ include "cdp.image" . }}
+      args: ["probe", "http://{{ include "cdp.fullname" . }}-api:{{ .Values.api.service.port }}/readyz"]
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}

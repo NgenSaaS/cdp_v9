@@ -1,0 +1,11 @@
+# The smoke test's source file, mounted in the workers at /data.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: smoke-data
+data:
+  orders.csv: |
+    id,amount
+    1,10
+    2,20
+    3,0

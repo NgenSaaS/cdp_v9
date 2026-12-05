@@ -1,0 +1,131 @@
+# Values for the cdp chart. The control database (PostgreSQL) is not part of
+# the chart: point it at the pilot's managed or existing instance.
+
+image:
+  repository: ghcr.io/ngensaas/cdp
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+controlDatabase:
+  # Required: a Secret holding the PostgreSQL URL of the control database,
+  # for example postgres://cdp:...@db.internal:5432/cdp
+  existingSecret: ""
+  urlKey: url
+  schema: cdp_control
+  # The state store's URL key in the same Secret; empty uses the control
+  # database (schema cdp_state), which is what several workers need.
+  stateUrlKey: ""
+  # A Secret with the CA certificate that signed the database's certificate,
+  # when it is not in the image's trust store. TLS is always verified.
+  caSecret: ""
+  caKey: ca.crt
+
+auth:
+  # A Secret with the shared admin token (break-glass, automation) and the
+  # Prometheus scrape token. Either key may be absent.
+  existingSecret: ""
+  apiTokenKey: api-token
+  metricsTokenKey: metrics-token
+  oidc:
+    issuer: ""
+    audience: cdp
+    rolesClaim: roles
+    # admin=cdp-admins,engineer=cdp-engineers,operator=cdp-ops,viewer=cdp-users
+    roleMap: ""
+
+api:
+  replicas: 2
+  port: 8080
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 512Mi }
+  service:
+    type: ClusterIP
+    port: 8080
+  ingress:
+    enabled: false
+    className: ""
+    host: ""
+    annotations: {}
+    tls: []
+
+scheduler:
+  # Several are safe: one acts at a time.
+  replicas: 2
+  interval: 15
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+worker:
+  replicas: 2
+  concurrency: 2
+  lease: 60
+  # Runs need memory for their batches: size this to the profiles in use.
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 4Gi }
+  # Volumes for file sources and sinks, mounted in workers only.
+  extraVolumes: []
+  extraVolumeMounts: []
+  terminationGracePeriodSeconds: 300
+
+# Extra environment for every container: secret-manager settings
+# (CDP_SECRET_PROVIDERS, AWS_REGION, ...), memory limits, and so on.
+env: []
+envFrom: []
+
+log:
+  format: json
+  # CDP_LOG filter; empty keeps the default (info).
+  level: ""
+
+openlineage:
+  url: ""
+  namespace: ""
+
+otel:
+  # OTLP/HTTP endpoint, e.g. http://otel-collector.observability:4318
+  endpoint: ""
+  serviceName: cdp-pipeline
+
+serviceAccount:
+  create: true
+  name: ""
+  # Workload identity for cloud secret managers, e.g.
+  # eks.amazonaws.com/role-arn, azure.workload.identity/client-id,
+  # iam.gke.io/gcp-service-account.
+  annotations: {}
+
+podAnnotations: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: { type: RuntimeDefault }
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: [ALL] }
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+metrics:
+  serviceMonitor:
+    # Needs the Prometheus Operator and auth.metricsTokenKey in the Secret.
+    enabled: false
+    interval: 30s
+    labels: {}
+  prometheusRule:
+    enabled: false
+    labels: {}
+  grafanaDashboard:
+    # A ConfigMap the Grafana sidecar picks up.
+    enabled: false
+    labels:
+      grafana_dashboard: "1"

@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cdp.fullname" . }}-api
+  labels:
+    {{- include "cdp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      {{- include "cdp.selector" (dict "root" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cdp.selector" (dict "root" . "component" "api") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "cdp.podSpec" . | nindent 6 }}
+      containers:
+        - name: api
+          image: {{ include "cdp.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve", "--listen", "0.0.0.0:{{ .Values.api.port }}"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.port }}
+          env:
+            {{- include "cdp.env" . | nindent 12 }}
+            {{- with .Values.auth.existingSecret }}
+            - name: CDP_API_TOKEN
+              valueFrom:
+                secretKeyRef: { name: {{ . }}, key: {{ $.Values.auth.apiTokenKey }}, optional: true }
+            - name: CDP_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef: { name: {{ . }}, key: {{ $.Values.auth.metricsTokenKey }}, optional: true }
+            {{- end }}
+            {{- with .Values.auth.oidc.issuer }}
+            - name: CDP_OIDC_ISSUER
+              value: {{ . | quote }}
+            - name: CDP_OIDC_AUDIENCE
+              value: {{ $.Values.auth.oidc.audience | quote }}
+            - name: CDP_OIDC_ROLES_CLAIM
+              value: {{ $.Values.auth.oidc.rolesClaim | quote }}
+            - name: CDP_OIDC_ROLE_MAP
+              value: {{ $.Values.auth.oidc.roleMap | quote }}
+            {{- end }}
+          {{- with .Values.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- include "cdp.volumeMounts" . | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+      volumes:
+        {{- include "cdp.volumes" . | nindent 8 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cdp.fullname" . }}-api
+  labels:
+    {{- include "cdp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  type: {{ .Values.api.service.type }}
+  selector:
+    {{- include "cdp.selector" (dict "root" . "component" "api") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: http

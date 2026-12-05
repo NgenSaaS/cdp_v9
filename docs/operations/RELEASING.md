@@ -2,7 +2,10 @@
 
 A release is a semver tag on `main`. The `release` workflow does the rest.
 
-1. Set the version in the workspace `Cargo.toml` (`[workspace.package] version`), and merge that change.
+1. Set the version in the workspace `Cargo.toml` (`[workspace.package] version`), and merge that change. Use the same version in three more places, each checked by `tests/deploy.rs`:
+   - `deploy/helm/cdp/Chart.yaml` (`version` and `appVersion`);
+   - the image default in `deploy/compose/docker-compose.yml`;
+   - `info.version` in `apps/pipeline-cli/src/openapi.json`.
 2. Tag the merge commit and push the tag:
 
    ```sh

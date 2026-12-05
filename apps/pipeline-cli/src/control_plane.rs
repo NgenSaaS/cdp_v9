@@ -86,6 +86,9 @@ pub struct WorkerOptions {
     /// Stop when nothing is runnable instead of waiting for work.
     pub once: bool,
     pub run: RunOptions,
+    /// Set to stop claiming: runs in progress finish, then the worker
+    /// returns (`pipeline worker` sets it on SIGTERM and Ctrl-C).
+    pub stop: Arc<AtomicBool>,
 }
 
 impl WorkerOptions {
@@ -99,6 +102,7 @@ impl WorkerOptions {
             poll: Duration::from_secs(2),
             once: false,
             run: RunOptions::default(),
+            stop: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -139,12 +143,20 @@ fn run_slot(db: &ControlDb, options: &WorkerOptions) -> Result<WorkerReport, Dia
     let mut control = db.connect()?;
     let mut report = WorkerReport::default();
     loop {
+        if options.stop.load(Ordering::Relaxed) {
+            tracing::info!(worker = %options.id, "stopping: no new jobs are claimed");
+            return Ok(report);
+        }
         control.reap()?;
         let Some(job) = control.claim(&options.id, options.lease_seconds)? else {
             if options.once {
                 return Ok(report);
             }
-            std::thread::sleep(options.poll);
+            // Wait in short steps so a stop request is seen promptly.
+            let started = std::time::Instant::now();
+            while started.elapsed() < options.poll && !options.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
             continue;
         };
         let outcome = run_job(db, &mut control, &job, options);
