@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "pipeline")]
+#[command(name = "pipeline", version)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

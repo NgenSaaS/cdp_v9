@@ -4,6 +4,8 @@ WORKDIR /workspace
 COPY Cargo.toml Cargo.lock ./
 COPY apps ./apps
 COPY crates ./crates
+# Solution templates are compiled into the binary (pipeline init).
+COPY templates ./templates
 # ODBC (Oracle, Db2, SAP HANA) links unixODBC, and DataFusion runs joins,
 # lookups, aggregates and windows, and object-store reads and writes S3, Azure
 # and GCS; build with FEATURES="" for a Lean binary.
