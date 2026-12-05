@@ -579,7 +579,9 @@ fn run_inner(
             &mut progress,
             |batch| {
                 let batch = drift.apply(batch)?;
-                sink.write(&batch)
+                sink.write(&batch)?;
+                platform_core::crash_point("after_first_write");
+                Ok(())
             },
             &mut |step, rows| quarantine.write(step, rows),
         )
@@ -612,7 +614,9 @@ fn run_inner(
         affected: 0,
     };
     streamed.map_err(wrap)?;
+    platform_core::crash_point("before_sink_commit");
     let report = timed(evidence, "sink_commit", || sink.commit()).map_err(wrap)?;
+    platform_core::crash_point("after_sink_commit");
     evidence.counts.affected = report.rows_affected;
     evidence.sink_mode.clone_from(&report.mode);
     evidence.sink_tls.clone_from(&report.tls);
@@ -649,6 +653,7 @@ fn run_inner(
         schema: drift.written.clone().or(previous_schema),
     };
     timed(evidence, "checkpoint", || store.commit(&lease, &checkpoint)).map_err(wrap)?;
+    platform_core::crash_point("after_checkpoint");
     store.release(lease).map_err(wrap)?;
     evidence.committed_checkpoint.clone_from(&position);
     if let Some(directory) = planned

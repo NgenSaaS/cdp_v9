@@ -201,6 +201,16 @@ pub fn register_secret(value: &str) {
     }
 }
 
+/// Crash points for the recovery suite (E6-4): when `CDP_TEST_CRASH_AT`
+/// names this phase, the process aborts on the spot, as a kill would stop
+/// it, without unwinding, flushing or releasing anything itself.
+pub fn crash_point(phase: &str) {
+    if std::env::var("CDP_TEST_CRASH_AT").is_ok_and(|p| p == phase) {
+        eprintln!("crash point {phase}: aborting");
+        std::process::abort();
+    }
+}
+
 /// Replaces every registered secret in `text` with `[REDACTED]`.
 #[must_use]
 pub fn redact(text: &str) -> String {
