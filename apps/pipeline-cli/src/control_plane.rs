@@ -205,6 +205,7 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
                 .as_deref()
                 .map(evidence_artifacts)
                 .unwrap_or_default(),
+            lineage: report.lineage,
             run_id: report.run_id,
             rows_read: report.rows_read as u64,
             rows_written: report.rows_written as u64,

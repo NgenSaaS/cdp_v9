@@ -123,6 +123,9 @@ pub struct Evidence {
     pub reconciliation: Option<Reconciliation>,
     /// Source files moved to the archive after the commit.
     pub archived: Vec<String>,
+    /// The datasets read and written, with column lineage (E7-4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lineage: Option<control::catalog::RunLineage>,
     pub diagnostics: Vec<DiagnosticRecord>,
 }
 

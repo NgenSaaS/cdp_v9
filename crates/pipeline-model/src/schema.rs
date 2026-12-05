@@ -337,7 +337,8 @@ fn endpoint(connectors: &Map<String, Value>, role: &str) -> Value {
         "properties": {
             "connector": { "enum": names, "description": format!("{role} connector.") },
             "config": { "type": "object" },
-            "secret": { "description": "Legacy secret reference; prefer secret:// values in config." }
+            "secret": { "description": "Legacy secret reference; prefer secret:// values in config." },
+            "catalog": catalog()
         },
         "required": ["connector"],
         "additionalProperties": false,
@@ -349,8 +350,32 @@ fn reference() -> Value {
     json!({
         "type": "object",
         "description": "Another dataset, as { connector, config } like a source.",
-        "properties": { "connector": { "type": "string" }, "config": { "type": "object" } },
+        "properties": {
+            "connector": { "type": "string" },
+            "config": { "type": "object" },
+            "catalog": catalog()
+        },
         "required": ["connector"]
+    })
+}
+
+fn catalog() -> Value {
+    json!({
+        "type": "object",
+        "description": "How the dataset appears in the catalog and in lineage.",
+        "properties": {
+            "namespace": { "type": "string", "description": "Overrides the derived namespace, e.g. postgres://warehouse:5432." },
+            "name": { "type": "string", "description": "Overrides the derived name, e.g. sales.public.orders." },
+            "owner": { "type": "string" },
+            "description": { "type": "string" },
+            "tags": { "type": "array", "items": { "type": "string" } },
+            "classification": {
+                "type": "object",
+                "description": "Column to classifications, e.g. { email: [pii] }.",
+                "additionalProperties": { "type": "array", "items": { "type": "string" } }
+            }
+        },
+        "additionalProperties": false
     })
 }
 

@@ -47,6 +47,8 @@ pub struct RunReport {
     /// The run's evidence bundle directory.
     pub evidence: Option<std::path::PathBuf>,
     pub ir_nodes: usize,
+    /// The datasets read and written, for the catalog (E7-4, E7-5).
+    pub lineage: Option<control::catalog::RunLineage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +123,8 @@ pub mod evidence;
 pub mod exit;
 pub mod explain;
 pub mod kettle;
+pub mod lineage;
+pub mod openlineage;
 mod run;
 pub mod templates;
 pub mod views;

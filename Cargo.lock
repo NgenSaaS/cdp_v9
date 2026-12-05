@@ -954,6 +954,7 @@ dependencies = [
  "pipeline-model",
  "platform-core",
  "postgres",
+ "serde",
  "serde_json",
  "sha2 0.11.0",
 ]
@@ -3947,11 +3948,13 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2 0.11.0",
  "state",
  "tokio",
  "tower",
  "transformation",
  "ureq",
+ "url",
 ]
 
 [[package]]
@@ -4081,6 +4084,8 @@ dependencies = [
  "chrono",
  "fallible-iterator",
  "postgres-protocol",
+ "serde_core",
+ "serde_json",
 ]
 
 [[package]]

@@ -345,6 +345,22 @@ fn apply_memory_policy(config: &mut Value, policy: pipeline_model::MemoryPolicy)
     }
 }
 
+/// Sends an `OpenLineage` event when configured; a failure is a warning.
+fn emit_lineage(
+    evidence: &mut Evidence,
+    kind: crate::openlineage::EventType,
+    lineage: &control::catalog::RunLineage,
+    error: Option<&str>,
+) {
+    let Some(emitter) = crate::openlineage::Emitter::from_env() else {
+        return;
+    };
+    let event = emitter.event(kind, &evidence.run_id, &evidence.pipeline, lineage, error);
+    if let Err(warning) = emitter.send(&event) {
+        evidence.diagnostics.push(DiagnosticRecord::from(&warning));
+    }
+}
+
 pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec<Diagnostic>> {
     let run_id = run_id();
     let mut evidence = Evidence {
@@ -396,6 +412,19 @@ pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec
             Err(errors)
         }
     };
+    if let Some(lineage) = evidence.lineage.clone() {
+        let (kind, error) = match &result {
+            Ok(_) => (crate::openlineage::EventType::Complete, None),
+            Err(errors) => (
+                crate::openlineage::EventType::Fail,
+                errors
+                    .iter()
+                    .find(|d| d.is_error())
+                    .map(ToString::to_string),
+            ),
+        };
+        emit_lineage(&mut evidence, kind, &lineage, error.as_deref());
+    }
     match evidence.write(&options.evidence_dir) {
         Ok(directory) => {
             if let Ok(report) = &mut result {
@@ -444,6 +473,14 @@ fn run_inner(
     apply_memory_policy(&mut planned.pipeline.spec.source.config, policy);
     evidence.resources.memory_policy = Some(policy);
     evidence.explain = crate::explain::explain_text(&planned);
+    let lineage = crate::lineage::plan_lineage(&planned.pipeline, &planned.plan.operators);
+    emit_lineage(
+        evidence,
+        crate::openlineage::EventType::Start,
+        &lineage,
+        None,
+    );
+    evidence.lineage = Some(lineage);
     let name = planned.pipeline.metadata.name.as_str().to_owned();
     let reconcile = planned
         .pipeline
@@ -657,6 +694,15 @@ fn run_inner(
         written: progress.rows_out as u64,
         affected: 0,
     };
+    if let Some(lineage) = evidence.lineage.as_mut() {
+        crate::lineage::complete(
+            lineage,
+            &planned.plan.operators,
+            drift.written.as_deref(),
+            progress.stats.records_read,
+            progress.rows_out as u64,
+        );
+    }
     streamed.map_err(wrap)?;
     platform_core::crash_point("before_sink_commit");
     let report = timed(evidence, "sink_commit", || sink.commit()).map_err(wrap)?;
@@ -683,6 +729,7 @@ fn run_inner(
             run_id: run_id.to_owned(),
             quarantined: progress.quarantined,
             evidence: None,
+            lineage: evidence.lineage.clone(),
         });
     }
     let position = progress.cursor.clone().or(live);
@@ -793,6 +840,7 @@ fn run_inner(
         run_id: run_id.to_owned(),
         quarantined: progress.quarantined,
         evidence: None,
+        lineage: evidence.lineage.clone(),
     })
 }
 

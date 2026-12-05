@@ -172,6 +172,8 @@ enum Command {
         #[command(flatten)]
         db: DbArgs,
     },
+    /// Lists catalogued datasets, or shows one with its runs and lineage.
+    Catalog(CatalogArgs),
     /// Lists the audit log, newest first, or checks its hash chain.
     Audit {
         #[arg(long)]
@@ -188,6 +190,32 @@ enum Command {
         #[command(flatten)]
         db: DbArgs,
     },
+}
+
+#[derive(clap::Args)]
+struct CatalogArgs {
+    /// Part of the namespace, name or description.
+    #[arg(long)]
+    search: Option<String>,
+    #[arg(long)]
+    owner: Option<String>,
+    #[arg(long)]
+    tag: Option<String>,
+    /// Datasets with a column so classified, e.g. pii.
+    #[arg(long)]
+    classification: Option<String>,
+    #[arg(long, default_value_t = 100)]
+    limit: i64,
+    /// Show this dataset: its runs, neighbours and column lineage.
+    #[arg(long)]
+    dataset: Option<i64>,
+    /// With --dataset: the lineage graph this many hops up and downstream.
+    #[arg(long)]
+    depth: Option<i32>,
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    db: DbArgs,
 }
 
 #[derive(clap::Args)]
@@ -498,6 +526,62 @@ fn init(solution: &str, name: &str, out: Option<std::path::PathBuf>) {
     }
 }
 
+fn catalog_command(args: CatalogArgs) {
+    let query = control::catalog::DatasetQuery {
+        search: args.search,
+        owner: args.owner,
+        tag: args.tag,
+        classification: args.classification,
+        limit: args.limit,
+    };
+    catalog(
+        &mut args.db.connect_or_fail(args.json),
+        &query,
+        args.dataset,
+        args.depth,
+        args.json,
+    );
+}
+
+fn catalog(
+    control: &mut control::Control,
+    query: &control::catalog::DatasetQuery,
+    dataset: Option<i64>,
+    depth: Option<i32>,
+    json: bool,
+) {
+    let value = match (dataset, depth) {
+        (Some(id), Some(depth)) => control
+            .lineage(id, depth)
+            .map(|g| pipeline_cli::views::graph(&g)),
+        (Some(id), None) => pipeline_cli::views::dataset_detail(control, id),
+        (None, _) => control
+            .datasets(query)
+            .map(|list| list.iter().map(pipeline_cli::views::dataset).collect()),
+    };
+    match value {
+        Ok(value) if json || dataset.is_some() => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            );
+        }
+        Ok(value) => {
+            for d in value.as_array().into_iter().flatten() {
+                println!(
+                    "{} {} {} owner={} {}",
+                    d["id"],
+                    d["namespace"].as_str().unwrap_or_default(),
+                    d["name"].as_str().unwrap_or_default(),
+                    d["owner"].as_str().unwrap_or("-"),
+                    d["last_seen"].as_str().unwrap_or_default()
+                );
+            }
+        }
+        Err(error) => fail(vec![error], json),
+    }
+}
+
 fn audit(
     control: &mut control::Control,
     actor: Option<String>,
@@ -689,6 +773,7 @@ fn main() {
         | Command::Scheduler { .. }
         | Command::Worker { .. }
         | Command::Audit { .. }) => control_command(command),
+        Command::Catalog(args) => catalog_command(args),
         Command::Run { file, json } => {
             print_run(pipeline_cli::run_yaml(&read_input(&file)), json);
         }

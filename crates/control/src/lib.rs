@@ -16,12 +16,15 @@
 //!
 //! * **Runs:** each job records its run id, row counts and timings; a
 //!   succeeded job keeps its evidence bundle as artifacts.
+//! * **Catalog:** datasets, owners, classification, schemas, the runs that
+//!   touched them, and dataset and column lineage (E7-4, E7-5).
 //! * **Audit:** an append-only, hash-chained log of privileged actions
 //!   (E8-5).
 //!
 //! Every table lives in one schema (default `cdp_control`), created and
 //! migrated on connect.
 pub mod audit;
+pub mod catalog;
 pub mod queue;
 pub mod registry;
 pub mod runs;
@@ -136,6 +139,51 @@ END
 $$;
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON {s}.audit_log
     FOR EACH STATEMENT EXECUTE FUNCTION {s}.audit_log_append_only();
+",
+    r"
+CREATE TABLE {s}.datasets (
+    id bigserial PRIMARY KEY,
+    namespace text NOT NULL,
+    name text NOT NULL,
+    connector text,
+    owner text,
+    description text,
+    tags text[] NOT NULL DEFAULT '{}',
+    classification jsonb NOT NULL DEFAULT '{}',
+    schema jsonb,
+    first_seen timestamptz NOT NULL DEFAULT now(),
+    last_seen timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (namespace, name)
+);
+CREATE TABLE {s}.dataset_runs (
+    dataset_id bigint NOT NULL REFERENCES {s}.datasets (id) ON DELETE CASCADE,
+    job_id bigint NOT NULL REFERENCES {s}.jobs (id) ON DELETE CASCADE,
+    pipeline text NOT NULL,
+    role text NOT NULL CHECK (role IN ('input', 'output')),
+    rows bigint,
+    at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (dataset_id, job_id, role)
+);
+CREATE INDEX dataset_runs_recent ON {s}.dataset_runs (dataset_id, at DESC);
+CREATE TABLE {s}.dataset_lineage (
+    input_id bigint NOT NULL REFERENCES {s}.datasets (id) ON DELETE CASCADE,
+    output_id bigint NOT NULL REFERENCES {s}.datasets (id) ON DELETE CASCADE,
+    pipeline text NOT NULL,
+    last_job bigint,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (input_id, output_id, pipeline)
+);
+CREATE INDEX dataset_lineage_down ON {s}.dataset_lineage (output_id);
+CREATE TABLE {s}.column_lineage (
+    output_id bigint NOT NULL REFERENCES {s}.datasets (id) ON DELETE CASCADE,
+    output_column text NOT NULL,
+    input_id bigint NOT NULL REFERENCES {s}.datasets (id) ON DELETE CASCADE,
+    input_column text NOT NULL,
+    derivation text NOT NULL,
+    pipeline text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (output_id, output_column, input_id, input_column, pipeline)
+);
 ",
 ];
 

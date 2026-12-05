@@ -148,3 +148,65 @@ pub fn audit(r: &AuditRecord) -> Value {
         "hash": r.hash,
     })
 }
+
+/// A catalogued dataset.
+#[must_use]
+pub fn dataset(d: &control::catalog::Dataset) -> Value {
+    serde_json::to_value(d).unwrap_or_default()
+}
+
+/// A dataset with its recent runs, its direct upstream and downstream
+/// datasets, and where its columns came from.
+///
+/// # Errors
+/// Returns `PLAT-CTL-005` when there is no such dataset, or a database
+/// diagnostic.
+pub fn dataset_detail(c: &mut control::Control, id: i64) -> Result<Value, Diagnostic> {
+    let graph = c.lineage(id, 1)?;
+    let runs = c.dataset_runs(id, 20)?;
+    let columns = c.column_lineage(id)?;
+    let named = |other: i64| {
+        graph
+            .datasets
+            .iter()
+            .find(|d| d.id == other)
+            .map(|d| json!({ "id": d.id, "namespace": d.namespace, "name": d.name }))
+    };
+    let mut value = graph
+        .datasets
+        .iter()
+        .find(|d| d.id == id)
+        .map(dataset)
+        .unwrap_or_default();
+    value["upstream"] = graph
+        .edges
+        .iter()
+        .filter(|e| e.output == id)
+        .filter_map(|e| {
+            named(e.input).map(|mut d| {
+                d["pipeline"] = e.pipeline.clone().into();
+                d
+            })
+        })
+        .collect();
+    value["downstream"] = graph
+        .edges
+        .iter()
+        .filter(|e| e.input == id)
+        .filter_map(|e| {
+            named(e.output).map(|mut d| {
+                d["pipeline"] = e.pipeline.clone().into();
+                d
+            })
+        })
+        .collect();
+    value["runs"] = serde_json::to_value(&runs).unwrap_or_default();
+    value["columns"] = serde_json::to_value(&columns).unwrap_or_default();
+    Ok(value)
+}
+
+/// The lineage graph around a dataset.
+#[must_use]
+pub fn graph(g: &control::catalog::Graph) -> Value {
+    serde_json::to_value(g).unwrap_or_default()
+}
