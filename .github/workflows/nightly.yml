@@ -1,0 +1,41 @@
+name: nightly
+
+# The recovery suite (E6-4): every run is killed at every phase and rerun,
+# and the target must hold each row exactly once. It also runs in the CI
+# integration job; nightly it runs on a release build, repeatedly, against
+# the head of main.
+on:
+  schedule:
+    - cron: "37 20 * * *" # 02:07 IST
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  recovery:
+    name: Recovery suite (kill at every phase)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: ODBC driver manager
+        run: sudo apt-get update -q && sudo apt-get install -y -q unixodbc-dev
+      - name: Build the suite
+        run: cargo test --release -p pipeline-cli --features it --locked --test recovery --no-run
+      - run: docker compose --profile it up -d --wait postgres
+      - name: Recovery suite, five rounds
+        run: |
+          set -a; . infra/it.env; set +a
+          for round in 1 2 3 4 5; do
+            echo "round $round"
+            CDP_IT_REQUIRE_ALL=1 cargo test --release -p pipeline-cli --features it --locked --test recovery -- --test-threads=1
+          done
+      - if: failure()
+        run: docker compose --profile it logs --tail=100 postgres
+      - run: docker compose --profile it down -v
+        if: always()

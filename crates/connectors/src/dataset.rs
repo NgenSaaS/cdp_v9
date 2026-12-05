@@ -569,6 +569,7 @@ impl DatasetSink {
         for file in &self.closed {
             self.target
                 .publish(&file.staged, &self.run_id, &file.relative)?;
+            platform_core::crash_point("dataset_publish");
         }
         let schema = self.schema.as_ref().map(|(s, ..)| s.clone());
         let manifest = json!({

@@ -253,6 +253,10 @@ source:
   - `upsert` (with `keys`) updates only rows whose values changed, so rerunning a completed run reports 0 rows affected.
   - `replace` stages the rows, then truncates and refills the target in the same transaction. An empty input empties the target.
   - `append` adds rows and is the only mode where a rerun duplicates.
+- **Recovery suite:** `tests/recovery.rs` kills runs at every phase and checks that the rerun leaves each row exactly once. It runs in CI and nightly, five rounds on a release build.
+  - **Phases:** after the first write, before and after the sink commit, after the checkpoint, and halfway through a dataset publish.
+  - **Scenarios:** files into a keyed table, an incremental table, and a partitioned dataset.
+  - **How it crashes:** the `CDP_TEST_CRASH_AT=<phase>` crash points abort the process the way a kill would. They are for tests only.
 - **Schema drift:** every run checks its output columns against the last committed run's, before writing anything. Each checkpoint keeps the schema it wrote. The sink's `schema_drift` setting decides what happens:
 
   | `schema_drift` | New column | Removed column | Type change |
