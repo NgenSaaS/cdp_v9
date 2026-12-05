@@ -89,6 +89,35 @@ sink: { connector: parquet, config: { path: lake/orders-{run_id}.parquet, compre
 - **Archiving:** files move to the archive only after the sink and the checkpoint have committed, and the evidence bundle lists them.
 - **Parquet sink:** writes a temporary file and renames it into place on commit, so readers never see a half-written file.
 
+### Object storage: S3, MinIO, Azure and GCS
+
+Every file connector, and the Parquet sink, also takes an object URL as its `path`. A pipeline that runs on local disk runs unchanged on object storage.
+
+```yaml
+source:
+  connector: csv
+  config:
+    path: s3://landing/orders/orders-*.csv      # gs://bucket/.., az://container/.., abfss://container@account.dfs.core.windows.net/..
+    archive: { directory: s3://landing/archive }
+    storage:                                    # optional: otherwise the environment or instance identity
+      aws_region: ap-south-1
+      aws_endpoint: https://minio.internal:9000   # MinIO and other S3-compatible stores
+      aws_access_key_id: secret://landing-key
+      aws_secret_access_key: secret://landing-secret
+sink: { connector: parquet, config: { path: "s3://lake/orders/{run_id}.parquet" } }
+```
+
+- **Credentials:**
+  - They come from the standard environment variables (`AWS_*`, `AZURE_STORAGE_*`, `GOOGLE_*`) or from workload identity.
+  - Alternatively, give them in `storage` with the store's own setting names, as `secret://` references. Inline keys are refused.
+- **Reading:**
+  - Wildcards match within one level of the key, and objects load in key order.
+  - Each object is staged on local disk (`CDP_OBJECT_STAGING`, default the temporary directory), then removed after the run.
+  - Archiving moves objects within the same bucket after the commit.
+- **Writing:** the Parquet sink uploads the finished file at commit in one multipart upload. Readers never see a partial object.
+- **TLS:** an `http://` endpoint is refused unless it is local (`PLAT-TLS-001`).
+- **Build:** this needs `--features object-store`. The container image includes it.
+
 ### PostgreSQL
 
 ```yaml

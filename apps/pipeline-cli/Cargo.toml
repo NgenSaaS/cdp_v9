@@ -12,11 +12,13 @@ path = "src/main.rs"
 
 [features]
 # Integration tests against docker compose --profile it (see tests/integration.rs).
-it = ["odbc", "datafusion"]
+it = ["odbc", "datafusion", "object-store"]
 # ODBC source and sink for Oracle, Db2, SAP HANA and other legacy databases.
 odbc = ["connectors/odbc"]
 # The DataFusion executor: join, lookup, aggregate, window, normalize, denormalize.
 datafusion = ["dep:executor-datafusion", "planner/datafusion"]
+# File connectors on S3 and MinIO, Azure Blob/ADLS and Google Cloud Storage.
+object-store = ["connectors/object-store"]
 
 [dependencies]
 data-batch = { path = "../../crates/data-batch" }

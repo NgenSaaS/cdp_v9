@@ -9,6 +9,8 @@ pub mod formats;
 pub mod json;
 pub mod mysql;
 pub mod mysql_io;
+#[cfg(feature = "object-store")]
+pub mod object_io;
 pub mod odbc;
 #[cfg(feature = "odbc")]
 pub mod odbc_io;

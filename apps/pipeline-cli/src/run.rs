@@ -29,6 +29,7 @@ pub(crate) struct Progress {
     pub quarantined: u64,
     pub files: Vec<PathBuf>,
     pub sftp: Option<crate::SftpFiles>,
+    pub objects: Option<crate::ObjectFiles>,
 }
 
 /// Where the rows go.
@@ -36,6 +37,8 @@ enum Sink {
     Postgres(Box<connectors::pg::PostgresSink>),
     Parquet(Box<connectors::formats::ParquetSink>),
     Sftp(Box<connectors::sftp_io::SftpSink>),
+    #[cfg(feature = "object-store")]
+    Object(Box<connectors::object_io::ObjectSink>),
     MySql(Box<connectors::mysql_io::MySqlSink>),
     SqlServer(Box<connectors::sqlserver_io::SqlServerSink>),
     #[cfg(feature = "odbc")]
@@ -48,6 +51,8 @@ impl Sink {
             Self::Postgres(sink) => sink.write(batch),
             Self::Parquet(sink) => sink.write(batch),
             Self::Sftp(sink) => sink.write(batch),
+            #[cfg(feature = "object-store")]
+            Self::Object(sink) => sink.write(batch),
             Self::MySql(sink) => sink.write(batch),
             Self::SqlServer(sink) => sink.write(batch),
             #[cfg(feature = "odbc")]
@@ -69,6 +74,8 @@ impl Sink {
                 tls: None,
             }),
             Self::Sftp(sink) => sink.commit(),
+            #[cfg(feature = "object-store")]
+            Self::Object(sink) => sink.commit(),
         }
     }
 }
@@ -195,6 +202,7 @@ pub(crate) fn execute(
     progress.cursor = source.cursor();
     progress.files = source.files();
     progress.sftp = source.sftp_files();
+    progress.objects = source.object_files();
     progress.quality = steps.iter().flat_map(QualityStep::reports).collect();
     result
 }
@@ -475,6 +483,22 @@ fn run_inner(
             connectors::sqlserver_io::SqlServerSink::new(url.clone(), &sink_config)
                 .map_err(wrap)?,
         ))
+    } else if sink_config
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(connectors::formats::is_object_url)
+    {
+        #[cfg(feature = "object-store")]
+        {
+            let config = crate::with_storage_secrets(&planned.pipeline.spec.sink).map_err(wrap)?;
+            Sink::Object(Box::new(
+                connectors::object_io::ObjectSink::new(&config, run_id).map_err(wrap)?,
+            ))
+        }
+        #[cfg(not(feature = "object-store"))]
+        {
+            return Err(wrap(crate::object_store_missing("spec.sink.config.path")));
+        }
     } else if postgres_sink {
         Sink::Postgres(Box::new(
             connectors::pg::PostgresSink::new(url.clone(), &sink_config).map_err(wrap)?,
@@ -557,11 +581,14 @@ fn run_inner(
         .pointer("/archive/directory")
         .and_then(Value::as_str)
     {
-        evidence.archived = match &progress.sftp {
-            Some(remote) => {
+        evidence.archived = match (&progress.sftp, &progress.objects) {
+            (Some(remote), _) => {
                 timed(evidence, "archive", || remote.archive(directory, run_id)).map_err(wrap)?
             }
-            None => timed(evidence, "archive", || {
+            (None, Some(objects)) => {
+                timed(evidence, "archive", || objects.archive(directory, run_id)).map_err(wrap)?
+            }
+            (None, None) => timed(evidence, "archive", || {
                 connectors::formats::archive(
                     &progress.files,
                     std::path::Path::new(directory),

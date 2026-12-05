@@ -9,6 +9,8 @@ publish.workspace = true
 [features]
 # ODBC source and sink (needs unixODBC, or the Windows driver manager).
 odbc = ["dep:arrow-odbc"]
+# Object storage for the file connectors: S3 and MinIO, Azure, GCS.
+object-store = ["dep:object_store"]
 
 [dependencies]
 arrow-odbc = { version = "27.1", optional = true }
@@ -31,6 +33,7 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "n
 tokio = { workspace = true, features = ["net", "rt", "time"] }
 futures.workspace = true
 tokio-util = { version = "0.7", features = ["compat"] }
+object_store = { version = "0.14", optional = true, default-features = false, features = ["aws", "azure", "gcp"] }
 ureq = { version = "2", default-features = false, features = ["native-tls"] }
 serde.workspace = true
 serde_json.workspace = true

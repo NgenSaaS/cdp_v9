@@ -485,9 +485,85 @@ impl SftpFeed {
     }
 }
 
+/// An endpoint's config with the `secret://` references inside
+/// `config.storage` (object storage credentials) resolved.
+#[cfg(feature = "object-store")]
+pub(crate) fn with_storage_secrets(
+    endpoint: &pipeline_model::Endpoint,
+) -> Result<Value, Diagnostic> {
+    let mut config = endpoint.config.clone();
+    let Some(storage) = endpoint.config.get("storage").and_then(Value::as_object) else {
+        return Ok(config);
+    };
+    let mut inner = endpoint.clone();
+    inner.config = Value::Object(storage.clone());
+    let mut resolved = serde_json::Map::new();
+    for (key, value) in storage {
+        let value = match value.as_str() {
+            Some(text) if text.starts_with("secret://") => {
+                Value::String(config_string(&inner, key).map_err(|mut d| {
+                    d.path = Some(format!("config.storage.{key}"));
+                    d
+                })?)
+            }
+            _ => value.clone(),
+        };
+        resolved.insert(key.clone(), value);
+    }
+    if let Some(object) = config.as_object_mut() {
+        object.insert("storage".into(), Value::Object(resolved));
+    }
+    Ok(config)
+}
+
+/// The diagnostic for an object-storage path in a build without it.
+#[cfg(not(feature = "object-store"))]
+pub(crate) fn object_store_missing(path: &str) -> Diagnostic {
+    Diagnostic::invalid(
+        path,
+        "object storage needs a build with --features object-store (the container image has it)",
+    )
+    .with_code("PLAT-OBJ-005")
+}
+
+/// Objects read from object storage: a feed over their staged copies.
+#[cfg(feature = "object-store")]
+pub struct ObjectFeed {
+    feed: FileFeed,
+    fetched: connectors::object_io::Fetched,
+    config: Value,
+}
+
+/// What an object-storage run read, for archiving after the commit.
+#[derive(Clone)]
+pub struct ObjectFiles {
+    urls: Vec<String>,
+    config: Value,
+}
+
+impl ObjectFiles {
+    /// Moves the objects aside once the run has committed.
+    ///
+    /// # Errors
+    /// Returns a diagnostic naming the object that could not be moved.
+    pub fn archive(&self, directory: &str, run_id: &str) -> Result<Vec<String>, Diagnostic> {
+        #[cfg(feature = "object-store")]
+        {
+            connectors::object_io::archive(&self.urls, &self.config, directory, run_id)
+        }
+        #[cfg(not(feature = "object-store"))]
+        {
+            let _ = (directory, run_id, &self.config, &self.urls);
+            Err(object_store_missing("spec.source.config.archive"))
+        }
+    }
+}
+
 /// A source connector producing Arrow batches.
 pub enum SourceReader {
     Files(Box<FileFeed>),
+    #[cfg(feature = "object-store")]
+    Objects(Box<ObjectFeed>),
     Sftp(Box<SftpFeed>),
     MySql(Box<connectors::mysql_io::MySqlReader>),
     SqlServer(Box<connectors::sqlserver_io::SqlServerReader>),
@@ -532,6 +608,24 @@ impl SourceReader {
             #[cfg(not(feature = "odbc"))]
             "odbc" => Err(odbc_missing("spec.source.connector")),
             "sftp" => SftpFeed::open(source).map(|feed| Self::Sftp(Box::new(feed))),
+            connector if connectors::formats::is_object_url(&config_string(source, "path")?) => {
+                #[cfg(feature = "object-store")]
+                {
+                    let config = with_storage_secrets(source)?;
+                    let url = config_string(source, "path")?;
+                    let fetched = connectors::object_io::fetch(&url, &config)?;
+                    Ok(Self::Objects(Box::new(ObjectFeed {
+                        feed: FileFeed::from_files(connector, fetched.files.clone(), &config),
+                        fetched,
+                        config,
+                    })))
+                }
+                #[cfg(not(feature = "object-store"))]
+                {
+                    let _ = connector;
+                    Err(object_store_missing("spec.source.config.path"))
+                }
+            }
             connector => FileFeed::open(connector, &config_string(source, "path")?, config)
                 .map(|feed| Self::Files(Box::new(feed))),
         }
@@ -547,6 +641,21 @@ impl SourceReader {
             #[cfg(feature = "odbc")]
             Self::Odbc(reader) => reader.cursor(),
             Self::Files(_) | Self::Sftp(_) => None,
+            #[cfg(feature = "object-store")]
+            Self::Objects(_) => None,
+        }
+    }
+
+    /// The objects of an object-storage source, for archiving.
+    #[must_use]
+    pub fn object_files(&self) -> Option<ObjectFiles> {
+        match self {
+            #[cfg(feature = "object-store")]
+            Self::Objects(objects) => Some(ObjectFiles {
+                urls: objects.fetched.urls.clone(),
+                config: objects.config.clone(),
+            }),
+            _ => None,
         }
     }
 
@@ -564,6 +673,13 @@ impl SourceReader {
     pub fn files(&self) -> Vec<std::path::PathBuf> {
         match self {
             Self::Files(feed) => feed.files().to_vec(),
+            #[cfg(feature = "object-store")]
+            Self::Objects(objects) => objects
+                .fetched
+                .urls
+                .iter()
+                .map(std::path::PathBuf::from)
+                .collect(),
             Self::Sftp(sftp) => sftp
                 .fetched
                 .files
@@ -578,6 +694,8 @@ impl SourceReader {
     pub fn stats(&self) -> ReadStats {
         match self {
             Self::Files(feed) => feed.stats(),
+            #[cfg(feature = "object-store")]
+            Self::Objects(objects) => objects.feed.stats(),
             Self::Sftp(sftp) => sftp.feed.stats(),
             Self::Postgres(reader) => ReadStats {
                 records_read: reader.rows_read(),
@@ -605,6 +723,8 @@ impl Iterator for SourceReader {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Files(feed) => feed.next(),
+            #[cfg(feature = "object-store")]
+            Self::Objects(objects) => objects.feed.next(),
             Self::Sftp(sftp) => sftp.feed.next(),
             Self::Postgres(reader) => reader.next(),
             Self::MySql(reader) => reader.next(),
