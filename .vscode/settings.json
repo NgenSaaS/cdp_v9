@@ -1,0 +1,9 @@
+{
+  "yaml.schemas": {
+    "./schemas/platform-v2.schema.json": [
+      "configs/**/*.yaml",
+      "pipelines/**/*.yaml",
+      "**/*.pipeline.yaml"
+    ]
+  }
+}

@@ -116,6 +116,17 @@ fn the_sample_estate_converts_with_a_report() {
     assert!(legacy.contains("# TODO: Score in JS (ScriptValueMod)"));
     assert!(legacy.contains("# TODO: Scores in (TableInput): the query uses variable ${RUN_DATE}"));
 
+    // Every generated document satisfies the editor schema (E2-5).
+    let validator = jsonschema::draft7::new(&pipeline_model::schema::json_schema()).unwrap();
+    for pipeline in &c.pipelines {
+        let document: serde_json::Value = serde_yaml_ng::from_str(&pipeline.yaml).unwrap();
+        let problems: Vec<String> = validator
+            .iter_errors(&document)
+            .map(|e| e.to_string())
+            .collect();
+        assert_eq!(problems, Vec::<String>::new(), "{}", pipeline.name);
+    }
+
     let blockers = kettle::report::blockers(&c);
     assert!(
         blockers.contains(&("ScriptValueMod".into(), 1)),
