@@ -5,3 +5,5 @@ infra/tls/out/
 infra/sftp/out/
 .cdp-state/
 .cdp-evidence/
+__pycache__/
+*.pyc

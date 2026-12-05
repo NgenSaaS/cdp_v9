@@ -1,0 +1,17 @@
+[project]
+name = "cdp-orchestration"
+version = "0.1.0"
+description = "Run CDP pipelines from Airflow or Dagster through pipeline-cli"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+airflow = ["apache-airflow>=2.6"]
+dagster = ["dagster>=1.6"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["cdp_orchestration"]
