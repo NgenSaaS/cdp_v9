@@ -109,6 +109,9 @@ pub struct Evidence {
     pub quarantine: Vec<String>,
     pub previous_checkpoint: Option<String>,
     pub committed_checkpoint: Option<String>,
+    /// Columns that differ from the last committed run, and what was done.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub schema_changes: Vec<crate::drift::SchemaChange>,
     /// The range of a backfill run; its cursor is never committed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backfill: Option<crate::Backfill>,
@@ -272,6 +275,21 @@ impl Evidence {
             ),
         ] {
             let _ = write!(out, "<tr><td>{label}</td><td>{}</td></tr>", escape(&value));
+        }
+        for c in &self.schema_changes {
+            let detail = match (&c.from, &c.to) {
+                (Some(from), Some(to)) => format!("{from} → {to}"),
+                (Some(t), None) | (None, Some(t)) => t.clone(),
+                (None, None) => String::new(),
+            };
+            let _ = write!(
+                out,
+                "<tr><td>Schema: {} {}</td><td>{} ({})</td></tr>",
+                escape(&c.column),
+                escape(&c.change),
+                escape(&c.action),
+                escape(&detail)
+            );
         }
         if let Some(range) = &self.backfill {
             let _ = write!(

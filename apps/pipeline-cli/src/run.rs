@@ -562,15 +562,45 @@ fn run_inner(
         default_quarantine,
         postgres_sink.then(|| (url.clone(), sink_config.clone())),
     );
+    let previous_schema = previous.as_ref().and_then(|c| c.schema.clone());
+    let target = ["postgresql", "mysql", "sqlserver", "odbc"]
+        .contains(&sink_kind.as_str())
+        .then(|| crate::drift::Target {
+            connector: sink_kind.clone(),
+            url: url.clone(),
+            config: sink_config.clone(),
+        });
+    let mut drift =
+        crate::drift::Drift::new(&sink_config, previous_schema.clone(), target).map_err(wrap)?;
     let mut progress = Progress::default();
     let streamed = timed(evidence, "read_transform_write", || {
         execute(
             &planned,
             &mut progress,
-            |batch| sink.write(batch),
+            |batch| {
+                let batch = drift.apply(batch)?;
+                sink.write(&batch)
+            },
             &mut |step, rows| quarantine.write(step, rows),
         )
     });
+    evidence.schema_changes.clone_from(&drift.changes);
+    if !drift.changes.is_empty() && streamed.is_ok() {
+        let summary = drift
+            .changes
+            .iter()
+            .map(|c| format!("{} {} ({})", c.column, c.change, c.action))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let note = Diagnostic::invalid(
+            "spec.sink.config.schema_drift",
+            format!("the output schema changed since the last run: {summary}"),
+        )
+        .with_code("PLAT-DRIFT-002");
+        evidence
+            .diagnostics
+            .push(DiagnosticRecord::from(&note.warning()));
+    }
     evidence.quarantine.clone_from(&quarantine.targets);
     evidence.quality.clone_from(&progress.quality);
     evidence.counts = Counts {
@@ -616,6 +646,7 @@ fn run_inner(
         fencing_token: lease.fencing_token,
         rows: report.rows_copied,
         committed_at: now_rfc3339(),
+        schema: drift.written.clone().or(previous_schema),
     };
     timed(evidence, "checkpoint", || store.commit(&lease, &checkpoint)).map_err(wrap)?;
     store.release(lease).map_err(wrap)?;

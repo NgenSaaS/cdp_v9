@@ -205,6 +205,7 @@ fn two_runners_cannot_own_one_pipeline() {
         fencing_token: old_lease.fencing_token,
         rows: 0,
         committed_at: String::new(),
+        schema: None,
     };
     assert_eq!(
         zombie
