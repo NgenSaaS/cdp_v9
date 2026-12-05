@@ -1,5 +1,6 @@
 //! Capability-aware physical planner; it never changes canonical semantics.
 use connectors::api::{ConnectorDescriptor, capability, required_capability, validate_descriptor};
+pub mod lineage;
 pub mod pushdown;
 pub mod selection;
 pub mod workload;

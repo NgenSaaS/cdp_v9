@@ -77,6 +77,8 @@ pub enum Outcome {
         rows_written: u64,
         /// The run's evidence bundle, stored with the job.
         artifacts: Vec<Artifact>,
+        /// The datasets it read and wrote, for the catalog.
+        lineage: Option<crate::catalog::RunLineage>,
     },
     Failed {
         error: String,
@@ -221,6 +223,7 @@ impl Control {
                 rows_read,
                 rows_written,
                 artifacts,
+                lineage,
             } => {
                 let changed = tx
                     .execute(
@@ -257,6 +260,9 @@ impl Control {
                             ],
                         )
                         .map_err(|e| db_error("complete", &e))?;
+                    }
+                    if let Some(lineage) = lineage {
+                        crate::catalog::record(&mut tx, &s, job.id, &job.pipeline, lineage)?;
                     }
                 }
                 changed

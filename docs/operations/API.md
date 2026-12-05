@@ -72,6 +72,7 @@ pipeline-cli audit --verify                # PLAT-AUDIT-001 names the first entr
 | GET | `/v1/runs/{id}` | — (includes the artifacts kept) |
 | POST | `/v1/runs/{id}/cancel` | `pipeline-cli cancel --json` |
 | GET | `/v1/audit` | `pipeline-cli audit --json` |
+| GET | `/v1/datasets`, `/v1/datasets/{id}`, `/v1/datasets/{id}/lineage` | `pipeline-cli catalog --json` (see [CATALOG.md](CATALOG.md)) |
 | GET | `/v1/runs/{id}/artifacts/{name}` | the run's `evidence.json` or `evidence.html` |
 
 ## Errors

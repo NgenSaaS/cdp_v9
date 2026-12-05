@@ -158,7 +158,7 @@ fn expression_of(properties: &Value) -> Option<Expression> {
     transformation::parser::parse(text).ok()
 }
 
-fn references(expression: &Expression, out: &mut BTreeSet<String>) {
+pub(crate) fn references(expression: &Expression, out: &mut BTreeSet<String>) {
     match expression {
         Expression::Literal(_) => {}
         Expression::FieldRef(name) => {
@@ -198,7 +198,7 @@ fn references(expression: &Expression, out: &mut BTreeSet<String>) {
 }
 
 /// Columns an expression in text reads; `None` if it does not parse.
-fn reads(text: &Value) -> Option<BTreeSet<String>> {
+pub(crate) fn reads(text: &Value) -> Option<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     references(
         &transformation::parser::parse(text.as_str()?).ok()?,

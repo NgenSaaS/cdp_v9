@@ -219,6 +219,30 @@ pub struct Endpoint {
     pub config: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<SecretReference>,
+    /// How the dataset appears in the catalog and in lineage (E7-5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<CatalogInfo>,
+}
+
+/// Catalog metadata for the dataset an endpoint reads or writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogInfo {
+    /// Overrides the derived namespace, e.g. `postgres://warehouse:5432`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// Overrides the derived name, e.g. `sales.public.orders`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Column → classifications, e.g. `email: [pii]`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub classification: BTreeMap<String, Vec<String>>,
 }
 impl Endpoint {
     /// Resolves only at the connector boundary; the pipeline document retains
@@ -664,6 +688,7 @@ mod tests {
                 provider: "memory".into(),
                 key: "db".into(),
             }),
+            catalog: None,
         };
         let mut provider = platform_core::MemorySecretProvider::default();
         provider.insert("memory", "db", "not-for-logs");
@@ -683,6 +708,7 @@ mod tests {
             connector: "postgresql".into(),
             config: json!({"url": "secret://memory/pg", "table": "people"}),
             secret: None,
+            catalog: None,
         };
         let mut provider = platform_core::MemorySecretProvider::default();
         provider.insert("memory", "pg", "postgres://u:p@h/db");

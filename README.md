@@ -413,6 +413,10 @@ pipeline-cli pause orders-daily       # resume continues from the next fire time
 - **Versions:** every job records the pipeline version it ran.
 - **Runs:** each job keeps its run id, row counts, timings and, when it succeeds, its evidence bundle (`evidence.json`, `evidence.html`) in the control database.
 
+### Catalog and lineage
+
+Runs record the datasets they read and write, and which input columns each output column came from. Worker runs feed a catalog in the control database (`pipeline-cli catalog`, `GET /v1/datasets`). It covers owners, classification, schemas, run history and lineage. With `CDP_OPENLINEAGE_URL` set, runs also send OpenLineage events to Marquez or another backend. Owners and classification are declared under `catalog:` on an endpoint; see [docs/operations/CATALOG.md](docs/operations/CATALOG.md).
+
 ### REST API
 
 ```sh

@@ -561,6 +561,43 @@
           ],
           "description": "The sink: a connector and its settings.",
           "properties": {
+            "catalog": {
+              "additionalProperties": false,
+              "description": "How the dataset appears in the catalog and in lineage.",
+              "properties": {
+                "classification": {
+                  "additionalProperties": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "description": "Column to classifications, e.g. { email: [pii] }.",
+                  "type": "object"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Overrides the derived name, e.g. sales.public.orders.",
+                  "type": "string"
+                },
+                "namespace": {
+                  "description": "Overrides the derived namespace, e.g. postgres://warehouse:5432.",
+                  "type": "string"
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "tags": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
             "config": {
               "type": "object"
             },
@@ -1446,6 +1483,43 @@
           ],
           "description": "The source: a connector and its settings.",
           "properties": {
+            "catalog": {
+              "additionalProperties": false,
+              "description": "How the dataset appears in the catalog and in lineage.",
+              "properties": {
+                "classification": {
+                  "additionalProperties": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "description": "Column to classifications, e.g. { email: [pii] }.",
+                  "type": "object"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Overrides the derived name, e.g. sales.public.orders.",
+                  "type": "string"
+                },
+                "namespace": {
+                  "description": "Overrides the derived namespace, e.g. postgres://warehouse:5432.",
+                  "type": "string"
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "tags": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
             "config": {
               "type": "object"
             },
@@ -1781,6 +1855,43 @@
                     "with": {
                       "description": "Another dataset, as { connector, config } like a source.",
                       "properties": {
+                        "catalog": {
+                          "additionalProperties": false,
+                          "description": "How the dataset appears in the catalog and in lineage.",
+                          "properties": {
+                            "classification": {
+                              "additionalProperties": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "description": "Column to classifications, e.g. { email: [pii] }.",
+                              "type": "object"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "description": "Overrides the derived name, e.g. sales.public.orders.",
+                              "type": "string"
+                            },
+                            "namespace": {
+                              "description": "Overrides the derived namespace, e.g. postgres://warehouse:5432.",
+                              "type": "string"
+                            },
+                            "owner": {
+                              "type": "string"
+                            },
+                            "tags": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
                         "config": {
                           "type": "object"
                         },
@@ -1861,6 +1972,43 @@
                     "with": {
                       "description": "Another dataset, as { connector, config } like a source.",
                       "properties": {
+                        "catalog": {
+                          "additionalProperties": false,
+                          "description": "How the dataset appears in the catalog and in lineage.",
+                          "properties": {
+                            "classification": {
+                              "additionalProperties": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "description": "Column to classifications, e.g. { email: [pii] }.",
+                              "type": "object"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "description": "Overrides the derived name, e.g. sales.public.orders.",
+                              "type": "string"
+                            },
+                            "namespace": {
+                              "description": "Overrides the derived namespace, e.g. postgres://warehouse:5432.",
+                              "type": "string"
+                            },
+                            "owner": {
+                              "type": "string"
+                            },
+                            "tags": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
                         "config": {
                           "type": "object"
                         },

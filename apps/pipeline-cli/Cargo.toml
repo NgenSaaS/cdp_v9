@@ -38,9 +38,11 @@ clap.workspace = true
 # OIDC access tokens (E8-4): RS256, ES256 and EdDSA signatures.
 jsonwebtoken = { version = "9", default-features = false }
 serde.workspace = true
+sha2 = "0.11"
 tokio = { workspace = true, features = ["net", "signal", "sync"] }
 # Fetches the OIDC issuer's discovery document and keys, as the secret managers do.
 ureq = { version = "2", default-features = false, features = ["native-tls"] }
+url = "2"
 serde_json.workspace = true
 
 [dev-dependencies]

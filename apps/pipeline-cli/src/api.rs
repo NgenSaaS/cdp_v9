@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 18] = [
+pub const ROUTES: [Route; 21] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/v1/openapi.json", Permission::Read, None),
@@ -110,6 +110,9 @@ pub const ROUTES: [Route; 18] = [
         None,
     ),
     route("get", "/v1/audit", Permission::Audit, Some("audit.read")),
+    route("get", "/v1/datasets", Permission::Read, None),
+    route("get", "/v1/datasets/{id}", Permission::Read, None),
+    route("get", "/v1/datasets/{id}/lineage", Permission::Read, None),
 ];
 
 /// The `OpenAPI` 3.1 description of the API.
@@ -300,6 +303,9 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/runs/{id}/cancel", post(cancel))
         .route("/v1/runs/{id}/artifacts/{artifact}", get(artifact))
         .route("/v1/audit", get(audit_log))
+        .route("/v1/datasets", get(datasets))
+        .route("/v1/datasets/{id}", get(dataset))
+        .route("/v1/datasets/{id}/lineage", get(lineage))
         .route_layer(middleware::from_fn_with_state(state.clone(), guard))
         .fallback(|| async {
             ApiError::from(
@@ -485,6 +491,49 @@ async fn refuse(
         );
     }
     ApiError::from(refusal).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct DatasetParams {
+    search: Option<String>,
+    owner: Option<String>,
+    tag: Option<String>,
+    classification: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn datasets(State(state): State<Shared>, Query(params): Query<DatasetParams>) -> ApiResult {
+    let query = control::catalog::DatasetQuery {
+        search: params.search,
+        owner: params.owner,
+        tag: params.tag,
+        classification: params.classification,
+        limit: params.limit.unwrap_or(100).clamp(1, MAX_LIMIT),
+    };
+    let list = with_control(&state, move |c| c.datasets(&query)).await?;
+    Ok(ok(list.iter().map(views::dataset).collect()))
+}
+
+async fn dataset(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+    Ok(ok(with_control(&state, move |c| {
+        views::dataset_detail(c, id)
+    })
+    .await?))
+}
+
+#[derive(serde::Deserialize)]
+struct LineageParams {
+    depth: Option<i32>,
+}
+
+async fn lineage(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+    Query(params): Query<LineageParams>,
+) -> ApiResult {
+    let depth = params.depth.unwrap_or(3);
+    let graph = with_control(&state, move |c| c.lineage(id, depth)).await?;
+    Ok(ok(views::graph(&graph)))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {

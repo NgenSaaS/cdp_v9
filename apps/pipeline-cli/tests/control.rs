@@ -196,6 +196,7 @@ fn queue_leases_retries_and_cancellation() {
         rows_read: 0,
         rows_written: 0,
         artifacts: vec![],
+        lineage: None,
     };
     assert!(
         !control.complete(&job, "w1", &stale).unwrap(),
@@ -337,7 +338,9 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         .0;
     admin
         .batch_execute(&format!(
-            "DROP TABLE {schema}.audit_log;
+            "DROP TABLE {schema}.column_lineage, {schema}.dataset_lineage,
+                 {schema}.dataset_runs, {schema}.datasets;
+             DROP TABLE {schema}.audit_log;
              DROP FUNCTION {schema}.audit_log_append_only();
              DROP TABLE {schema}.artifacts;
              ALTER TABLE {schema}.jobs DROP COLUMN rows_read;
@@ -367,7 +370,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         .iter()
         .map(|r| r.get(0))
         .collect();
-    assert_eq!(versions, [1, 2, 3]);
+    assert_eq!(versions, [1, 2, 3, 4]);
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);
 }
