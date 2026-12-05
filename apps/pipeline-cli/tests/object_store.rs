@@ -211,3 +211,44 @@ fn the_same_pipeline_runs_on_disk_and_on_object_storage() {
     assert_eq!(staged, 0, "staged copies are removed");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn partitioned_datasets_commit_to_object_storage() {
+    let Some(endpoint) = endpoint() else {
+        return;
+    };
+    let id = std::process::id();
+    let bucket = format!("cdp-lake-{id}");
+    create_bucket(&endpoint, &bucket);
+    let dir: PathBuf = std::env::temp_dir().join(format!("cdp-lake-it-{id}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("orders.csv"), FIRST).unwrap();
+    let settings = format!(
+        "storage: {{ aws_endpoint: '{endpoint}', aws_region: us-east-1, \
+         aws_access_key_id: secret://env/CDP_IT_S3_KEY, \
+         aws_secret_access_key: secret://env/CDP_IT_S3_SECRET }}"
+    );
+    let yaml = format!(
+        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: lake-orders }}\nspec:\n  lifecycle: one_time\n  source: {{ connector: csv, config: {{ path: '{}' }} }}\n  sink: {{ connector: parquet, config: {{ path: 's3://{bucket}/lake/orders', partition_by: [status], {settings} }} }}\n",
+        dir.join("orders.csv").display()
+    );
+    let output = run(&dir, &yaml);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lake = object_io::Bucket::open(&format!("s3://{bucket}/lake/orders"), &storage(&endpoint))
+        .unwrap();
+    let keys = lake.list("").unwrap();
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    assert!(keys[0].starts_with("_manifests/"), "{keys:?}");
+    assert!(keys[1].starts_with("status=ACTIVE/part-"), "{keys:?}");
+    assert!(keys[2].starts_with("status=CLOSED/part-"), "{keys:?}");
+    assert!(
+        lake.list("_staging").unwrap().is_empty(),
+        "staging is emptied at commit"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

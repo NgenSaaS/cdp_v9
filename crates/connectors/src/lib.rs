@@ -2,6 +2,7 @@
 pub mod api;
 pub mod cloud_secrets;
 pub mod csv;
+pub mod dataset;
 pub mod extensions;
 pub mod file_connectors;
 pub mod files;

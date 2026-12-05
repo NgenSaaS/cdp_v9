@@ -39,6 +39,7 @@ enum Sink {
     Sftp(Box<connectors::sftp_io::SftpSink>),
     #[cfg(feature = "object-store")]
     Object(Box<connectors::object_io::ObjectSink>),
+    Dataset(Box<connectors::dataset::DatasetSink>),
     MySql(Box<connectors::mysql_io::MySqlSink>),
     SqlServer(Box<connectors::sqlserver_io::SqlServerSink>),
     #[cfg(feature = "odbc")]
@@ -53,6 +54,7 @@ impl Sink {
             Self::Sftp(sink) => sink.write(batch),
             #[cfg(feature = "object-store")]
             Self::Object(sink) => sink.write(batch),
+            Self::Dataset(sink) => sink.write(batch),
             Self::MySql(sink) => sink.write(batch),
             Self::SqlServer(sink) => sink.write(batch),
             #[cfg(feature = "odbc")]
@@ -76,6 +78,7 @@ impl Sink {
             Self::Sftp(sink) => sink.commit(),
             #[cfg(feature = "object-store")]
             Self::Object(sink) => sink.commit(),
+            Self::Dataset(sink) => sink.commit(),
         }
     }
 }
@@ -495,6 +498,26 @@ fn run_inner(
             connectors::sqlserver_io::SqlServerSink::new(url.clone(), &sink_config)
                 .map_err(wrap)?,
         ))
+    } else if sink_kind == "parquet" && connectors::dataset::is_dataset(&sink_config) {
+        #[cfg(feature = "object-store")]
+        let config = crate::with_storage_secrets(&planned.pipeline.spec.sink).map_err(wrap)?;
+        #[cfg(not(feature = "object-store"))]
+        let config = sink_config.clone();
+        let dataset = connectors::dataset::DatasetSink::new(&config, run_id).map_err(wrap)?;
+        if dataset.recovered > 0 {
+            let note = Diagnostic::invalid(
+                "spec.sink.config.path",
+                format!(
+                    "removed {} files of a run that stopped before its manifest",
+                    dataset.recovered
+                ),
+            )
+            .with_code("PLAT-SINK-002");
+            evidence
+                .diagnostics
+                .push(DiagnosticRecord::from(&note.warning()));
+        }
+        Sink::Dataset(Box::new(dataset))
     } else if sink_config
         .get("path")
         .and_then(Value::as_str)
