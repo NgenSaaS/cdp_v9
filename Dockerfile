@@ -5,8 +5,9 @@ COPY Cargo.toml Cargo.lock ./
 COPY apps ./apps
 COPY crates ./crates
 # ODBC (Oracle, Db2, SAP HANA) links unixODBC, and DataFusion runs joins,
-# lookups, aggregates and windows; build with FEATURES="" for a Lean binary.
-ARG FEATURES="odbc datafusion"
+# lookups, aggregates and windows, and object-store reads and writes S3, Azure
+# and GCS; build with FEATURES="" for a Lean binary.
+ARG FEATURES="odbc datafusion object-store"
 RUN apt-get update && apt-get install -y --no-install-recommends unixodbc-dev && rm -rf /var/lib/apt/lists/*
 RUN cargo build --release --locked -p pipeline-cli --features "${FEATURES}"
 

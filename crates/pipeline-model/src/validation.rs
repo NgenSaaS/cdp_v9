@@ -290,7 +290,7 @@ pub fn parse_duration_seconds(value: &str) -> Option<u64> {
     number.checked_mul(multiplier)
 }
 
-const SENSITIVE_KEYS: [&str; 9] = [
+const SENSITIVE_KEYS: [&str; 11] = [
     "passphrase",
     "password",
     "passwd",
@@ -300,6 +300,9 @@ const SENSITIVE_KEYS: [&str; 9] = [
     "apikey",
     "private_key",
     "access_key",
+    // Object storage (E5-6): Azure account keys and SAS, GCS service accounts.
+    "account_key",
+    "sas_",
 ];
 
 /// Rejects credentials written inline instead of `secret://` references.

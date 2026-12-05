@@ -31,6 +31,16 @@ fn io_error(path: &Path, error: impl std::fmt::Display) -> Diagnostic {
 ///
 /// # Errors
 /// `PLAT-SRC-005` when a pattern is invalid or matches nothing.
+/// URL schemes of object storage (E5-6, the `object-store` feature).
+pub const OBJECT_SCHEMES: [&str; 7] = ["s3", "s3a", "gs", "az", "azure", "abfs", "abfss"];
+
+/// Whether a path names object storage rather than local disk.
+#[must_use]
+pub fn is_object_url(path: &str) -> bool {
+    path.split_once("://")
+        .is_some_and(|(scheme, _)| OBJECT_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str()))
+}
+
 pub fn expand(path: &str) -> Result<Vec<PathBuf>, Diagnostic> {
     if !path.contains(['*', '?', '[']) {
         return Ok(vec![PathBuf::from(path)]);

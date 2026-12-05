@@ -30,6 +30,10 @@ allow = [
   "MPL-2.0",
   "BSL-1.0",
 ]
+# Mozilla's CA bundle as data, pulled in by object storage's HTTPS client (E5-6).
+exceptions = [
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+]
 
 [bans]
 multiple-versions = "warn"
