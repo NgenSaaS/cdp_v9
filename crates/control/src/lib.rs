@@ -1,0 +1,163 @@
+//! The control plane (E9-1, E9-3, E9-4) on `PostgreSQL`: a registry of
+//! pipeline versions, a scheduler that turns cron schedules into jobs, and a
+//! job queue that workers claim with leases.
+//!
+//! * **Registry:** each registration of a changed document is a new
+//!   version; jobs run the version they were queued with.
+//! * **Scheduler:** cron in the schedule's IANA time zone (daylight saving
+//!   handled), at most one active scheduler (advisory lock), and a misfire
+//!   policy for fire times it missed: `run_once`, `catch_up` or `skip`. A
+//!   fire time becomes one job, never two (unique per pipeline and time).
+//! * **Queue:** workers claim with `FOR UPDATE SKIP LOCKED` under a lease
+//!   that heartbeats extend. A worker that dies loses its lease and the job
+//!   is queued again. Failures retry with exponential backoff up to the
+//!   schedule's limit. One job per pipeline runs at a time, and a job waits
+//!   until every `depends_on` pipeline has succeeded for the same fire time.
+//!
+//! Every table lives in one schema (default `cdp_control`), created and
+//! migrated on connect.
+pub mod queue;
+pub mod registry;
+pub mod schedule;
+
+use platform_core::Diagnostic;
+use postgres::Client;
+
+pub(crate) fn db_error(what: &str, error: &postgres::Error) -> Diagnostic {
+    Diagnostic::invalid(
+        "control",
+        format!(
+            "{what}: {}",
+            platform_core::redact(
+                &error
+                    .as_db_error()
+                    .map_or_else(|| error.to_string(), |db| db.message().to_owned())
+            )
+        ),
+    )
+    .with_code("PLAT-CTL-001")
+}
+
+/// The control database.
+pub struct Control {
+    client: Client,
+    schema: String,
+}
+
+/// Every migration, in order. Never edit one that has shipped.
+const MIGRATIONS: &[&str] = &[r"
+CREATE TABLE {s}.pipelines (
+    name text PRIMARY KEY,
+    version integer NOT NULL,
+    hash text NOT NULL,
+    registered_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE {s}.pipeline_versions (
+    name text NOT NULL REFERENCES {s}.pipelines (name) ON DELETE CASCADE,
+    version integer NOT NULL,
+    yaml text NOT NULL,
+    hash text NOT NULL,
+    registered_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (name, version)
+);
+CREATE TABLE {s}.schedules (
+    pipeline text PRIMARY KEY REFERENCES {s}.pipelines (name) ON DELETE CASCADE,
+    cron text NOT NULL,
+    timezone text NOT NULL,
+    misfire text NOT NULL,
+    depends_on text[] NOT NULL DEFAULT '{}',
+    max_attempts integer NOT NULL,
+    enabled boolean NOT NULL DEFAULT true,
+    next_fire_at timestamptz NOT NULL
+);
+CREATE TABLE {s}.jobs (
+    id bigserial PRIMARY KEY,
+    pipeline text NOT NULL REFERENCES {s}.pipelines (name) ON DELETE CASCADE,
+    version integer NOT NULL,
+    scheduled_for timestamptz NOT NULL,
+    reason text NOT NULL,
+    depends_on text[] NOT NULL DEFAULT '{}',
+    state text NOT NULL DEFAULT 'queued'
+        CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
+    attempts integer NOT NULL DEFAULT 0,
+    max_attempts integer NOT NULL,
+    run_after timestamptz NOT NULL DEFAULT now(),
+    lease_owner text,
+    lease_until timestamptz,
+    heartbeat_at timestamptz,
+    run_id text,
+    rows_written bigint,
+    error text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    started_at timestamptz,
+    finished_at timestamptz,
+    UNIQUE (pipeline, scheduled_for)
+);
+CREATE INDEX jobs_queued ON {s}.jobs (run_after, id) WHERE state = 'queued';
+CREATE INDEX jobs_running ON {s}.jobs (lease_until) WHERE state = 'running';
+"];
+
+impl Control {
+    /// Connects (under the platform's TLS policy) and migrates `schema`.
+    ///
+    /// # Errors
+    /// Returns a connection or migration diagnostic.
+    pub fn connect(url: &str, schema: &str) -> Result<Self, Diagnostic> {
+        if platform_core::Identifier::parse(schema).is_err() || schema.contains(['.', '-']) {
+            return Err(Diagnostic::invalid(
+                "control.schema",
+                "use letters, digits and underscores",
+            ));
+        }
+        let (client, _) = connectors::pg::connect(url, &serde_json::Value::Null)?;
+        let mut control = Self {
+            client,
+            schema: schema.to_owned(),
+        };
+        control.migrate()?;
+        Ok(control)
+    }
+
+    fn migrate(&mut self) -> Result<(), Diagnostic> {
+        let s = self.schema.clone();
+        let mut tx = self
+            .client
+            .transaction()
+            .map_err(|e| db_error("migrate", &e))?;
+        tx.batch_execute(&format!(
+            "SELECT pg_advisory_xact_lock(hashtext('cdp-control-migrate'));
+             CREATE SCHEMA IF NOT EXISTS {s};
+             CREATE TABLE IF NOT EXISTS {s}.migrations (
+                 version integer PRIMARY KEY,
+                 applied_at timestamptz NOT NULL DEFAULT now()
+             );"
+        ))
+        .map_err(|e| db_error("migrate", &e))?;
+        let applied: i32 = tx
+            .query_one(
+                &format!("SELECT coalesce(max(version), 0) FROM {s}.migrations"),
+                &[],
+            )
+            .map_err(|e| db_error("migrate", &e))?
+            .get(0);
+        for (index, sql) in MIGRATIONS.iter().enumerate() {
+            let version = i32::try_from(index + 1).unwrap_or(i32::MAX);
+            if version <= applied {
+                continue;
+            }
+            tx.batch_execute(&sql.replace("{s}", &s))
+                .map_err(|e| db_error(&format!("migration {version}"), &e))?;
+            tx.execute(
+                &format!("INSERT INTO {s}.migrations (version) VALUES ($1)"),
+                &[&version],
+            )
+            .map_err(|e| db_error("migrate", &e))?;
+        }
+        tx.commit().map_err(|e| db_error("migrate", &e))
+    }
+
+    /// The schema's name, for SQL.
+    pub(crate) fn s(&self) -> &str {
+        &self.schema
+    }
+}

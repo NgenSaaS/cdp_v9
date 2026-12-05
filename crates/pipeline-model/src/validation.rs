@@ -86,6 +86,24 @@ fn rule(code: &str, path: &str, message: &str, remediation: &str) -> Diagnostic 
 }
 
 /// ADR-0010 validation matrix.
+/// Dependencies and retries of a schedule (E9-4).
+fn validate_orchestration(name: &str, schedule: &crate::Schedule, out: &mut Vec<Diagnostic>) {
+    for (index, upstream) in schedule.depends_on.iter().enumerate() {
+        if upstream == name || platform_core::Identifier::parse(upstream.as_str()).is_err() {
+            out.push(Diagnostic::invalid(
+                format!("spec.schedule.depends_on[{index}]"),
+                "name another pipeline",
+            ));
+        }
+    }
+    if schedule.retries.is_some_and(|r| r > 10) {
+        out.push(Diagnostic::invalid(
+            "spec.schedule.retries",
+            "at most 10 retries; fix the cause instead",
+        ));
+    }
+}
+
 fn validate_lifecycle(p: &Pipeline, out: &mut Vec<Diagnostic>) {
     let spec = &p.spec;
     let execution = spec.execution;
@@ -105,6 +123,7 @@ fn validate_lifecycle(p: &Pipeline, out: &mut Vec<Diagnostic>) {
                     "use five fields: minute hour day-of-month month day-of-week",
                 ));
             }
+            validate_orchestration(p.metadata.name.as_str(), schedule, out);
             if !valid_timezone(&schedule.timezone) {
                 out.push(rule(
                     codes::INVALID_TIMEZONE,

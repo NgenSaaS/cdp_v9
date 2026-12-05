@@ -4,3 +4,4 @@
 infra/tls/out/
 .cdp-state/
 .cdp-evidence/
+infra/sftp/out/

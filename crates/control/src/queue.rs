@@ -1,0 +1,302 @@
+//! The job queue: triggers, claims under leases, heartbeats, retries.
+use crate::registry::DEFAULT_ATTEMPTS;
+use crate::{Control, db_error};
+use chrono::{DateTime, Utc};
+use platform_core::Diagnostic;
+
+/// A claimed job.
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub id: i64,
+    pub pipeline: String,
+    pub version: i32,
+    pub scheduled_for: DateTime<Utc>,
+    /// This attempt's number, from 1.
+    pub attempt: i32,
+    pub max_attempts: i32,
+}
+
+/// A job as listed.
+#[derive(Clone, Debug)]
+pub struct JobRow {
+    pub id: i64,
+    pub pipeline: String,
+    pub version: i32,
+    pub scheduled_for: DateTime<Utc>,
+    pub reason: String,
+    pub state: String,
+    pub attempts: i32,
+    pub max_attempts: i32,
+    pub run_id: Option<String>,
+    pub error: Option<String>,
+}
+
+/// How a run ended.
+pub enum Outcome {
+    Succeeded { run_id: String, rows_written: u64 },
+    Failed { error: String },
+}
+
+/// The wait before retry `attempt` (1-based): 30 s doubling, at most an hour.
+#[must_use]
+pub fn backoff_seconds(attempt: i32) -> i64 {
+    let exponent = u32::try_from(attempt.saturating_sub(1)).unwrap_or(0).min(7);
+    (30_i64 << exponent).min(3600)
+}
+
+impl Control {
+    /// Queues a run now, outside the schedule. Its dependencies are the
+    /// schedule's, if it has one.
+    ///
+    /// # Errors
+    /// Returns a diagnostic when the pipeline is not registered.
+    pub fn trigger(&mut self, pipeline: &str, now: DateTime<Utc>) -> Result<i64, Diagnostic> {
+        let s = self.s().to_owned();
+        let row = self
+            .client
+            .query_opt(
+                &format!(
+                    "INSERT INTO {s}.jobs (pipeline, version, scheduled_for, reason, depends_on, max_attempts)
+                     SELECT p.name, p.version, $2, 'trigger',
+                            coalesce(sc.depends_on, '{{}}'), coalesce(sc.max_attempts, $3)
+                     FROM {s}.pipelines p LEFT JOIN {s}.schedules sc ON sc.pipeline = p.name
+                     WHERE p.name = $1
+                     RETURNING id"
+                ),
+                &[&pipeline, &now, &DEFAULT_ATTEMPTS],
+            )
+            .map_err(|e| db_error("trigger", &e))?
+            .ok_or_else(|| {
+                Diagnostic::invalid("pipeline", format!("{pipeline} is not registered"))
+                    .with_code("PLAT-CTL-003")
+            })?;
+        Ok(row.get(0))
+    }
+
+    /// Claims the next runnable job: queued, due, no run of the same
+    /// pipeline in progress, and every dependency succeeded for the same
+    /// fire time or a later one.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn claim(&mut self, worker: &str, lease_seconds: i32) -> Result<Option<Job>, Diagnostic> {
+        let s = self.s().to_owned();
+        let mut tx = self
+            .client
+            .transaction()
+            .map_err(|e| db_error("claim", &e))?;
+        // Claims are short; serialising them keeps "one run per pipeline" exact.
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtext($1))",
+            &[&format!("cdp-claim-{s}")],
+        )
+        .map_err(|e| db_error("claim", &e))?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "UPDATE {s}.jobs j SET state = 'running', lease_owner = $1,
+                         lease_until = now() + make_interval(secs => $2),
+                         heartbeat_at = now(), started_at = now(), attempts = attempts + 1,
+                         error = NULL
+                     WHERE j.id = (
+                         SELECT q.id FROM {s}.jobs q
+                         WHERE q.state = 'queued' AND q.run_after <= now()
+                           AND NOT EXISTS (SELECT 1 FROM {s}.jobs r
+                                           WHERE r.pipeline = q.pipeline AND r.state = 'running')
+                           AND NOT EXISTS (
+                               SELECT 1 FROM unnest(q.depends_on) AS d(name)
+                               WHERE NOT EXISTS (
+                                   SELECT 1 FROM {s}.jobs u
+                                   WHERE u.pipeline = d.name AND u.state = 'succeeded'
+                                     AND u.scheduled_for >= q.scheduled_for))
+                         ORDER BY q.scheduled_for, q.id
+                         FOR UPDATE SKIP LOCKED
+                         LIMIT 1)
+                     RETURNING j.id, j.pipeline, j.version, j.scheduled_for, j.attempts, j.max_attempts"
+                ),
+                &[&worker, &f64::from(lease_seconds)],
+            )
+            .map_err(|e| db_error("claim", &e))?;
+        tx.commit().map_err(|e| db_error("claim", &e))?;
+        Ok(row.map(|row| Job {
+            id: row.get(0),
+            pipeline: row.get(1),
+            version: row.get(2),
+            scheduled_for: row.get(3),
+            attempt: row.get(4),
+            max_attempts: row.get(5),
+        }))
+    }
+
+    /// Extends a lease; false when the worker no longer holds it.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn heartbeat(
+        &mut self,
+        job: i64,
+        worker: &str,
+        lease_seconds: i32,
+    ) -> Result<bool, Diagnostic> {
+        let s = self.s().to_owned();
+        self.client
+            .execute(
+                &format!(
+                    "UPDATE {s}.jobs SET lease_until = now() + make_interval(secs => $3),
+                         heartbeat_at = now()
+                     WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
+                ),
+                &[&job, &worker, &f64::from(lease_seconds)],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| db_error("heartbeat", &e))
+    }
+
+    /// Records how a run ended. A failure with attempts left is queued again
+    /// after [`backoff_seconds`]. Returns false when the worker had lost its
+    /// lease (the job was already reclaimed), in which case nothing changes.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn complete(
+        &mut self,
+        job: &Job,
+        worker: &str,
+        outcome: &Outcome,
+    ) -> Result<bool, Diagnostic> {
+        let s = self.s().to_owned();
+        let changed = match outcome {
+            Outcome::Succeeded {
+                run_id,
+                rows_written,
+            } => self.client.execute(
+                &format!(
+                    "UPDATE {s}.jobs SET state = 'succeeded', run_id = $3, rows_written = $4,
+                         finished_at = now(), lease_owner = NULL, lease_until = NULL
+                     WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
+                ),
+                &[
+                    &job.id,
+                    &worker,
+                    run_id,
+                    &i64::try_from(*rows_written).unwrap_or(i64::MAX),
+                ],
+            ),
+            Outcome::Failed { error } => self.client.execute(
+                &format!(
+                    "UPDATE {s}.jobs SET
+                         state = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
+                         run_after = now() + make_interval(secs => $4),
+                         finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+                         error = $3, lease_owner = NULL, lease_until = NULL
+                     WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
+                ),
+                &[
+                    &job.id,
+                    &worker,
+                    &platform_core::redact(error),
+                    #[allow(clippy::cast_precision_loss)]
+                    &(backoff_seconds(job.attempt) as f64),
+                ],
+            ),
+        }
+        .map_err(|e| db_error("complete", &e))?;
+        Ok(changed == 1)
+    }
+
+    /// Requeues jobs whose worker stopped heartbeating; a job out of attempts
+    /// fails instead. Returns how many were reclaimed.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn reap(&mut self) -> Result<u64, Diagnostic> {
+        let s = self.s().to_owned();
+        self.client
+            .execute(
+                &format!(
+                    "UPDATE {s}.jobs SET
+                         state = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
+                         finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+                         error = 'the worker stopped responding (lease ' || lease_owner || ' expired)',
+                         lease_owner = NULL, lease_until = NULL, run_after = now()
+                     WHERE state = 'running' AND lease_until < now()"
+                ),
+                &[],
+            )
+            .map_err(|e| db_error("reap", &e))
+    }
+
+    /// Cancels a queued job. A running job cannot be stopped from here yet.
+    ///
+    /// # Errors
+    /// Returns a diagnostic when the job is not queued.
+    pub fn cancel(&mut self, job: i64) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        let changed = self
+            .client
+            .execute(
+                &format!(
+                    "UPDATE {s}.jobs SET state = 'cancelled', finished_at = now()
+                     WHERE id = $1 AND state = 'queued'"
+                ),
+                &[&job],
+            )
+            .map_err(|e| db_error("cancel", &e))?;
+        if changed == 0 {
+            return Err(Diagnostic::invalid(
+                "job",
+                format!("job {job} is not queued; running jobs finish or time out"),
+            )
+            .with_code("PLAT-CTL-004"));
+        }
+        Ok(())
+    }
+
+    /// The most recent jobs, newest first, optionally for one pipeline.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn jobs(&mut self, pipeline: Option<&str>, limit: i64) -> Result<Vec<JobRow>, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT id, pipeline, version, scheduled_for, reason, state, attempts,
+                            max_attempts, run_id, error
+                     FROM {s}.jobs WHERE $1::text IS NULL OR pipeline = $1
+                     ORDER BY id DESC LIMIT $2"
+                ),
+                &[&pipeline, &limit],
+            )
+            .map_err(|e| db_error("jobs", &e))?;
+        Ok(rows
+            .iter()
+            .map(|row| JobRow {
+                id: row.get(0),
+                pipeline: row.get(1),
+                version: row.get(2),
+                scheduled_for: row.get(3),
+                reason: row.get(4),
+                state: row.get(5),
+                attempts: row.get(6),
+                max_attempts: row.get(7),
+                run_id: row.get(8),
+                error: row.get(9),
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_up_to_an_hour() {
+        assert_eq!(
+            (1..=9).map(backoff_seconds).collect::<Vec<_>>(),
+            [30, 60, 120, 240, 480, 960, 1920, 3600, 3600]
+        );
+    }
+}

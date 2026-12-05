@@ -11,6 +11,7 @@ ignore = [
     # chrono is marked unmaintained, but Apache Arrow depends on it for its
     # temporal kernels. Revisit when Arrow moves to another date library.
     { id = "RUSTSEC-2026-0543", reason = "required by Apache Arrow (arrow-arith, arrow-cast); no alternative until Arrow migrates" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is required by Apache Arrow and DataFusion; the control plane uses the same copy for schedule time zones; no maintained alternative they accept" },
 ]
 
 [licenses]
