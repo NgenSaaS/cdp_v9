@@ -150,6 +150,23 @@ Each connector names its conformance tests. Every database connector runs the sh
   - `apps/pipeline-cli/tests/postgres.rs::postgres_source_reads_partitioned_and_incremental`
   - `apps/pipeline-cli/tests/postgres.rs::tls_is_verified_for_remote_hosts`
 
+## `sftp`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | csv, json, excel, parquet and fixed_width files, one directory per glob |
+| write | yes | — | one Parquet file per run, renamed into place |
+
+- **Configuration schema:** `sftp/v1`; secret references: `url`, `private_key`, `passphrase`.
+- **State:** remote files are archived only after the run commits; uploads appear by rename.
+- **Retries:** transfers reconnect and resume up to three times; a later run resumes a staged download.
+- **Limitations:**
+  - the host key must be pinned (host_key or known_hosts)
+  - files are staged on local disk before they are read
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/sftp.rs::sftp_feed_resumes_archives_and_uploads`
+  - `crates/connectors/src/sftp_io.rs::host_keys_must_be_pinned`
+
 ## `sqlserver`
 
 | Capability | Supported | Parameters | Limitations |
