@@ -14,10 +14,14 @@
 //!   schedule's limit. One job per pipeline runs at a time, and a job waits
 //!   until every `depends_on` pipeline has succeeded for the same fire time.
 //!
+//! * **Runs:** each job records its run id, row counts and timings; a
+//!   succeeded job keeps its evidence bundle as artifacts.
+//!
 //! Every table lives in one schema (default `cdp_control`), created and
 //! migrated on connect.
 pub mod queue;
 pub mod registry;
+pub mod runs;
 pub mod schedule;
 
 use platform_core::Diagnostic;
@@ -45,7 +49,8 @@ pub struct Control {
 }
 
 /// Every migration, in order. Never edit one that has shipped.
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE {s}.pipelines (
     name text PRIMARY KEY,
     version integer NOT NULL,
@@ -95,7 +100,19 @@ CREATE TABLE {s}.jobs (
 );
 CREATE INDEX jobs_queued ON {s}.jobs (run_after, id) WHERE state = 'queued';
 CREATE INDEX jobs_running ON {s}.jobs (lease_until) WHERE state = 'running';
-"];
+",
+    r"
+ALTER TABLE {s}.jobs ADD COLUMN rows_read bigint;
+CREATE TABLE {s}.artifacts (
+    job_id bigint NOT NULL REFERENCES {s}.jobs (id) ON DELETE CASCADE,
+    name text NOT NULL,
+    media_type text NOT NULL,
+    content text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (job_id, name)
+);
+",
+];
 
 impl Control {
     /// Connects (under the platform's TLS policy) and migrates `schema`.

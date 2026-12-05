@@ -28,13 +28,59 @@ pub struct JobRow {
     pub attempts: i32,
     pub max_attempts: i32,
     pub run_id: Option<String>,
+    pub rows_read: Option<i64>,
+    pub rows_written: Option<i64>,
     pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+/// The columns [`job_row`] reads, in order.
+pub(crate) const JOB_COLUMNS: &str =
+    "id, pipeline, version, scheduled_for, reason, state, attempts,
+    max_attempts, run_id, rows_read, rows_written, error, created_at, started_at, finished_at";
+
+pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
+    JobRow {
+        id: row.get(0),
+        pipeline: row.get(1),
+        version: row.get(2),
+        scheduled_for: row.get(3),
+        reason: row.get(4),
+        state: row.get(5),
+        attempts: row.get(6),
+        max_attempts: row.get(7),
+        run_id: row.get(8),
+        rows_read: row.get(9),
+        rows_written: row.get(10),
+        error: row.get(11),
+        created_at: row.get(12),
+        started_at: row.get(13),
+        finished_at: row.get(14),
+    }
+}
+
+/// A file a run produced, kept with its job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artifact {
+    pub name: String,
+    pub media_type: String,
+    pub content: String,
 }
 
 /// How a run ended.
 pub enum Outcome {
-    Succeeded { run_id: String, rows_written: u64 },
-    Failed { error: String },
+    Succeeded {
+        run_id: String,
+        rows_read: u64,
+        rows_written: u64,
+        /// The run's evidence bundle, stored with the job.
+        artifacts: Vec<Artifact>,
+    },
+    Failed {
+        error: String,
+    },
 }
 
 /// The wait before retry `attempt` (1-based): 30 s doubling, at most an hour.
@@ -165,42 +211,77 @@ impl Control {
         outcome: &Outcome,
     ) -> Result<bool, Diagnostic> {
         let s = self.s().to_owned();
+        let mut tx = self
+            .client
+            .transaction()
+            .map_err(|e| db_error("complete", &e))?;
         let changed = match outcome {
             Outcome::Succeeded {
                 run_id,
+                rows_read,
                 rows_written,
-            } => self.client.execute(
-                &format!(
-                    "UPDATE {s}.jobs SET state = 'succeeded', run_id = $3, rows_written = $4,
-                         finished_at = now(), lease_owner = NULL, lease_until = NULL
-                     WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
-                ),
-                &[
-                    &job.id,
-                    &worker,
-                    run_id,
-                    &i64::try_from(*rows_written).unwrap_or(i64::MAX),
-                ],
-            ),
-            Outcome::Failed { error } => self.client.execute(
-                &format!(
-                    "UPDATE {s}.jobs SET
-                         state = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
-                         run_after = now() + make_interval(secs => $4),
-                         finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
-                         error = $3, lease_owner = NULL, lease_until = NULL
-                     WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
-                ),
-                &[
-                    &job.id,
-                    &worker,
-                    &platform_core::redact(error),
-                    #[allow(clippy::cast_precision_loss)]
-                    &(backoff_seconds(job.attempt) as f64),
-                ],
-            ),
-        }
-        .map_err(|e| db_error("complete", &e))?;
+                artifacts,
+            } => {
+                let changed = tx
+                    .execute(
+                        &format!(
+                            "UPDATE {s}.jobs SET state = 'succeeded', run_id = $3, rows_read = $4,
+                                 rows_written = $5, finished_at = now(), lease_owner = NULL,
+                                 lease_until = NULL
+                             WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
+                        ),
+                        &[
+                            &job.id,
+                            &worker,
+                            run_id,
+                            &i64::try_from(*rows_read).unwrap_or(i64::MAX),
+                            &i64::try_from(*rows_written).unwrap_or(i64::MAX),
+                        ],
+                    )
+                    .map_err(|e| db_error("complete", &e))?;
+                if changed == 1 {
+                    for artifact in artifacts {
+                        tx.execute(
+                            &format!(
+                                "INSERT INTO {s}.artifacts (job_id, name, media_type, content)
+                                 VALUES ($1, $2, $3, $4)
+                                 ON CONFLICT (job_id, name) DO UPDATE SET media_type = $3,
+                                     content = $4, created_at = now()"
+                            ),
+                            &[
+                                &job.id,
+                                &artifact.name,
+                                &artifact.media_type,
+                                // Defence in depth (E8-3): no registered secret is stored.
+                                &platform_core::redact(&artifact.content),
+                            ],
+                        )
+                        .map_err(|e| db_error("complete", &e))?;
+                    }
+                }
+                changed
+            }
+            Outcome::Failed { error } => tx
+                .execute(
+                    &format!(
+                        "UPDATE {s}.jobs SET
+                             state = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
+                             run_after = now() + make_interval(secs => $4),
+                             finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+                             error = $3, lease_owner = NULL, lease_until = NULL
+                         WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
+                    ),
+                    &[
+                        &job.id,
+                        &worker,
+                        &platform_core::redact(error),
+                        #[allow(clippy::cast_precision_loss)]
+                        &(backoff_seconds(job.attempt) as f64),
+                    ],
+                )
+                .map_err(|e| db_error("complete", &e))?,
+        };
+        tx.commit().map_err(|e| db_error("complete", &e))?;
         Ok(changed == 1)
     }
 
@@ -243,6 +324,7 @@ impl Control {
             )
             .map_err(|e| db_error("cancel", &e))?;
         if changed == 0 {
+            self.job(job)?;
             return Err(Diagnostic::invalid(
                 "job",
                 format!("job {job} is not queued; running jobs finish or time out"),
@@ -262,29 +344,14 @@ impl Control {
             .client
             .query(
                 &format!(
-                    "SELECT id, pipeline, version, scheduled_for, reason, state, attempts,
-                            max_attempts, run_id, error
+                    "SELECT {JOB_COLUMNS}
                      FROM {s}.jobs WHERE $1::text IS NULL OR pipeline = $1
                      ORDER BY id DESC LIMIT $2"
                 ),
                 &[&pipeline, &limit],
             )
             .map_err(|e| db_error("jobs", &e))?;
-        Ok(rows
-            .iter()
-            .map(|row| JobRow {
-                id: row.get(0),
-                pipeline: row.get(1),
-                version: row.get(2),
-                scheduled_for: row.get(3),
-                reason: row.get(4),
-                state: row.get(5),
-                attempts: row.get(6),
-                max_attempts: row.get(7),
-                run_id: row.get(8),
-                error: row.get(9),
-            })
-            .collect())
+        Ok(rows.iter().map(job_row).collect())
     }
 }
 

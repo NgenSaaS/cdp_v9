@@ -411,6 +411,15 @@ pipeline-cli pause orders-daily       # resume continues from the next fire time
 - **Leases:** a worker holds a job under a lease (`--lease`, default 60 s) and renews it while the run lasts. If the worker dies, the job is queued again once the lease expires.
 - **Retries:** a failed run is retried with backoff starting at 30 s and doubling, up to an hour. When it runs out of attempts, the job is `failed` with its diagnostic code.
 - **Versions:** every job records the pipeline version it ran.
+- **Runs:** each job keeps its run id, row counts, timings and, when it succeeds, its evidence bundle (`evidence.json`, `evidence.html`) in the control database.
+
+### REST API
+
+```sh
+CDP_API_TOKEN=… pipeline-cli serve --listen 0.0.0.0:8080
+```
+
+The API validates and plans documents, registers pipelines, queues and cancels runs, lists runs and serves their evidence. Its OpenAPI 3.1 description is at `/v1/openapi.json`. Its answers are the JSON documents the CLI prints with `--json` (`validate`, `explain`, `register`, `trigger`, `jobs`, `cancel`), so the CLI and the API agree. Failures carry the CLI's exit code; see [docs/operations/API.md](docs/operations/API.md).
 
 ### Migrating from Kettle
 

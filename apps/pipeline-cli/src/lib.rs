@@ -113,6 +113,7 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
     Ok(Planned { pipeline, ir, plan })
 }
 
+pub mod api;
 pub mod control_plane;
 pub mod drift;
 pub mod evidence;
@@ -121,6 +122,7 @@ pub mod explain;
 pub mod kettle;
 mod run;
 pub mod templates;
+pub mod views;
 
 /// Sources that evaluate pushed filters and read pushed columns (E3-4).
 const PUSHDOWN_SOURCES: [&str; 1] = ["postgresql"];

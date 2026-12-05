@@ -1,0 +1,132 @@
+//! The JSON documents the CLI's `--json` output and the REST API share, so
+//! both give the same answer to the same question (E9-2).
+use control::queue::JobRow;
+use control::registry::Registered;
+use control::runs::{ArtifactRow, PipelineRow, VersionRow};
+use pipeline_model::Pipeline;
+use platform_core::Diagnostic;
+use serde_json::{Value, json};
+
+fn diagnostic(d: &Diagnostic) -> Value {
+    let d = d.redacted();
+    json!({
+        "code": d.code,
+        "severity": if d.is_error() { "error" } else { "warning" },
+        "message": d.message,
+        "path": d.path,
+        "remediation": d.remediation,
+    })
+}
+
+/// A failed command: its exit code and diagnostics (redacted).
+#[must_use]
+pub fn failed(diagnostics: &[Diagnostic]) -> Value {
+    let code = crate::exit::code(diagnostics);
+    json!({
+        "status": "failed",
+        "exit_code": code,
+        "diagnostics": diagnostics.iter().map(diagnostic).collect::<Vec<_>>(),
+    })
+}
+
+/// A valid pipeline and any warnings.
+#[must_use]
+pub fn validated(pipeline: &Pipeline, warnings: &[Diagnostic]) -> Value {
+    let spec = &pipeline.spec;
+    json!({
+        "status": "valid",
+        "pipeline": pipeline.metadata.name.as_str(),
+        "profile": format!("{:?}", spec.profile),
+        "lifecycle": format!("{:?}", spec.lifecycle),
+        "execution": spec.execution.map_or_else(|| "inferred".to_owned(), |e| format!("{e:?}")),
+        "warnings": warnings.iter().map(diagnostic).collect::<Vec<_>>(),
+    })
+}
+
+/// A finished in-process run.
+#[must_use]
+pub fn run_report(report: &crate::RunReport) -> Value {
+    json!({
+        "status": "succeeded",
+        "exit_code": 0,
+        "run_id": report.run_id,
+        "rows_read": report.rows_read,
+        "rows_written": report.rows_written,
+        "rows_affected": report.rows_affected,
+        "quarantined": report.quarantined,
+        "checkpoint": report.checkpoint,
+        "evidence": report.evidence,
+    })
+}
+
+/// The outcome of a registration.
+#[must_use]
+pub fn registered(r: &Registered) -> Value {
+    json!({
+        "name": r.name,
+        "version": r.version,
+        "changed": r.changed,
+        "next_fire_at": r.next_fire_at.map(|t| t.to_rfc3339()),
+    })
+}
+
+/// A registered pipeline; with `versions`, its version history too.
+#[must_use]
+pub fn pipeline(p: &PipelineRow, versions: Option<&[VersionRow]>) -> Value {
+    let mut value = json!({
+        "name": p.name,
+        "version": p.version,
+        "hash": p.hash,
+        "registered_at": p.registered_at.to_rfc3339(),
+        "schedule": p.schedule.as_ref().map(|s| json!({
+            "cron": s.cron,
+            "timezone": s.timezone,
+            "misfire": s.misfire,
+            "depends_on": s.depends_on,
+            "enabled": s.enabled,
+            "next_fire_at": s.next_fire_at.to_rfc3339(),
+        })),
+    });
+    if let Some(versions) = versions {
+        value["versions"] = versions
+            .iter()
+            .map(|v| {
+                json!({
+                    "version": v.version,
+                    "hash": v.hash,
+                    "registered_at": v.registered_at.to_rfc3339(),
+                })
+            })
+            .collect();
+    }
+    value
+}
+
+/// A job (a queued, running or finished run); with `artifacts`, what it kept.
+#[must_use]
+pub fn job(j: &JobRow, artifacts: Option<&[ArtifactRow]>) -> Value {
+    let mut value = json!({
+        "id": j.id,
+        "pipeline": j.pipeline,
+        "version": j.version,
+        "scheduled_for": j.scheduled_for.to_rfc3339(),
+        "reason": j.reason,
+        "state": j.state,
+        "attempts": j.attempts,
+        "max_attempts": j.max_attempts,
+        "run_id": j.run_id,
+        "rows_read": j.rows_read,
+        "rows_written": j.rows_written,
+        "error": j.error,
+        "created_at": j.created_at.to_rfc3339(),
+        "started_at": j.started_at.map(|t| t.to_rfc3339()),
+        "finished_at": j.finished_at.map(|t| t.to_rfc3339()),
+    });
+    if let Some(artifacts) = artifacts {
+        value["artifacts"] = artifacts
+            .iter()
+            .map(|a| json!({ "name": a.name, "media_type": a.media_type, "bytes": a.bytes }))
+            .collect();
+    }
+    value
+}
