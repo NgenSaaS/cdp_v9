@@ -96,6 +96,15 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
         policy: policy_for(pipeline.spec.profile),
     })
     .map_err(|error| vec![error])?;
+    let mut plan = plan;
+    plan.workload = planner::workload::classify(&planner::workload::WorkloadInput {
+        lifecycle: pipeline.spec.lifecycle,
+        execution: plan.execution,
+        source: &source,
+        source_config: &pipeline.spec.source.config,
+        sink_config: &pipeline.spec.sink.config,
+        operators: &plan.operators,
+    });
     Ok(Planned { pipeline, ir, plan })
 }
 

@@ -1,6 +1,7 @@
 //! Capability-aware physical planner; it never changes canonical semantics.
 use connectors::api::{ConnectorDescriptor, capability, required_capability, validate_descriptor};
 pub mod selection;
+pub mod workload;
 
 use pipeline_model::{ExecutionMode, Profile};
 use platform_core::Diagnostic;
@@ -55,6 +56,9 @@ pub struct PhysicalPlan {
     pub checkpoint_boundaries: Vec<String>,
     pub partitions: u32,
     pub resource_estimate: ResourceEstimate,
+    /// The workload class (E3-2), set once the pipeline is known.
+    #[serde(default)]
+    pub workload: workload::Workload,
 }
 
 fn default_execution() -> ExecutionMode {
@@ -415,6 +419,7 @@ fn build(
         },
         partitions,
         resource_estimate: estimate_resources(&PlanStatistics::default(), partitions),
+        workload: workload::Workload::default(),
     })
 }
 
@@ -945,6 +950,7 @@ mod tests {
             checkpoint_boundaries: vec![],
             partitions: 0,
             resource_estimate: ResourceEstimate::default(),
+            workload: workload::Workload::default(),
         };
         assert!(invalid.validate().is_err());
     }

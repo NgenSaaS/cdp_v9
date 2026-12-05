@@ -14,7 +14,8 @@ This package expands those principles into substantive multi-section documents, 
 cargo test --workspace
 cargo run -p pipeline-cli -- validate configs/lean-csv-to-postgres.yaml
 
-# The plan, the executor choice (with rejected executors) and the policy checks
+# The plan, the workload class, the executor choice (with rejected executors)
+# and the policy checks
 cargo run -p pipeline-cli -- explain configs/lean-csv-to-postgres.yaml          # text
 cargo run -p pipeline-cli -- explain --json configs/lean-csv-to-postgres.yaml   # JSON with the plan hash
 
@@ -25,6 +26,12 @@ cargo run -p pipeline-cli -- run configs/lean-csv-to-postgres.yaml
 
 # Upgrade an older document to platform/v2
 cargo run -p pipeline-cli -- migrate old-pipeline.yaml > pipeline.yaml
+```
+
+Explain output and every run's evidence record the pipeline's **workload class** (E3-2), with the rule that decided it and the traits observed. The classes are `streaming`, `analytical`, `replication`, `incremental_sync`, `file_feed` and `bulk_load`; they come from the lifecycle, the execution mode, the source's capabilities and configuration, and the operators:
+
+```text
+Workload: incremental_sync (incremental cursor on a scheduled pipeline; postgresql supports incremental reads); traits: stateful_cursor, keyed_writes
 ```
 
 Pipelines use the `platform/v2` contract (ADR-0010): `profile` (capability set), `lifecycle` (`one_time`, `scheduled`, `continuous`) and optional `execution` (`batch`, `incremental`, `streaming`, `hybrid`), or a `solution` template that fills them in. Credentials are never written inline. A config value can reference a secret instead:

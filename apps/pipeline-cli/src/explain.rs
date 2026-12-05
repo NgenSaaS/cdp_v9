@@ -11,6 +11,23 @@ fn lower<T: std::fmt::Debug>(value: &T) -> String {
     format!("{value:?}").to_lowercase()
 }
 
+/// The workload class, its reason and traits, on one line.
+fn workload_line(workload: &planner::workload::Workload) -> String {
+    let class = serde_json::to_value(workload.class)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let traits = if workload.traits.is_empty() {
+        String::new()
+    } else {
+        format!("; traits: {}", workload.traits.join(", "))
+    };
+    format!(
+        "Workload: {class} ({}){traits}",
+        workload.reasons.join("; ")
+    )
+}
+
 /// The explain document: pipeline identity, plan hash, IR and plan.
 #[must_use]
 pub fn explain_json(planned: &Planned) -> Value {
@@ -24,6 +41,7 @@ pub fn explain_json(planned: &Planned) -> Value {
             "execution": lower(&planned.plan.execution),
             "source": spec.source.connector,
             "sink": spec.sink.connector,
+            "workload": planned.plan.workload,
         },
         "plan_hash": planned.plan.hash(),
         "ir": planned.ir,
@@ -115,6 +133,7 @@ pub fn explain_text(planned: &Planned) -> String {
         lower(&plan.execution)
     );
     let _ = writeln!(out, "Plan sha256:{}", plan.hash());
+    let _ = writeln!(out, "{}", workload_line(&plan.workload));
     let _ = writeln!(
         out,
         "\nExecutor: {:?} ({})",
