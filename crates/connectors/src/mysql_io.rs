@@ -568,7 +568,7 @@ impl MySqlReader {
         let mut sql = format!("SELECT {select} FROM ({base}) AS cdp_source");
         let mut params: Vec<My> = Vec::new();
         let cursor_column = incremental_clause(config, &mut sql, &mut params)?;
-        let (sender, receiver) = sync_channel(2);
+        let (sender, receiver) = sync_channel(crate::files::in_flight(config));
         let shared = Arc::new(Mutex::new(Shared::default()));
         let worker = {
             let shared = shared.clone();

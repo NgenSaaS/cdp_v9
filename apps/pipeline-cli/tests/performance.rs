@@ -176,9 +176,25 @@ fn bounded_memory_and_bulk_load_speed() {
         large_peak <= small_peak + small_peak / 2 + (32 << 20),
         "peak memory grew with the input: {report}"
     );
-    assert!(
-        large_peak < 512 << 20,
-        "peak memory above 512 MiB: {report}"
+    // E1-6: the run stays inside its profile's memory policy, which its
+    // evidence records, and so raises no PLAT-MEM-001 warning.
+    let policy = &large_run["resources"]["memory_policy"];
+    let limit = policy["memory_limit_mb"]
+        .as_u64()
+        .expect("memory policy in evidence");
+    assert_eq!(
+        limit,
+        pipeline_model::Profile::Lean
+            .memory_policy()
+            .memory_limit_mb
     );
+    assert!(
+        large_peak < limit << 20,
+        "peak memory above the Lean profile's {limit} MiB: {report}"
+    );
+    let warned = large_run["diagnostics"]
+        .as_array()
+        .is_some_and(|d| d.iter().any(|d| d["code"] == "PLAT-MEM-001"));
+    assert!(!warned, "the run was flagged as over its memory budget");
     assert!(speedup >= 5.0, "COPY is less than 5x row inserts: {report}");
 }

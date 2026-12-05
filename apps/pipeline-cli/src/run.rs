@@ -101,7 +101,16 @@ impl Engine {
                 &planned.plan,
                 std::sync::Arc::new(load_reference),
             )
-            .map(|t| Self::DataFusion(Box::new(t))),
+            .map(|t| {
+                let pool = planned
+                    .pipeline
+                    .spec
+                    .profile
+                    .memory_policy()
+                    .datafusion_pool_mb;
+                let bytes = usize::try_from(pool << 20).unwrap_or(usize::MAX);
+                Self::DataFusion(Box::new(t.with_memory_limit(bytes)))
+            }),
             other => Err(Diagnostic::invalid(
                 "plan",
                 format!("this build cannot run the {other:?} executor"),
@@ -323,6 +332,19 @@ fn pipeline_name(input: &str) -> String {
 }
 
 /// Runs a pipeline and writes its evidence bundle, whatever the outcome.
+/// Fills the source's `batch_size` and `in_flight` from the profile's
+/// memory policy where the pipeline does not set them (E1-6).
+fn apply_memory_policy(config: &mut Value, policy: pipeline_model::MemoryPolicy) {
+    if let Some(object) = config.as_object_mut() {
+        object
+            .entry("batch_size")
+            .or_insert_with(|| Value::from(policy.batch_size));
+        object
+            .entry("in_flight")
+            .or_insert_with(|| Value::from(policy.in_flight_batches));
+    }
+}
+
 pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec<Diagnostic>> {
     let run_id = run_id();
     let mut evidence = Evidence {
@@ -337,6 +359,24 @@ pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec
         .map_err(|errors| errors.iter().map(Diagnostic::redacted).collect::<Vec<_>>());
     evidence.finished_at = now_rfc3339();
     evidence.resources.peak_rss_bytes = crate::evidence::Resources::peak_rss_bytes();
+    if let (Some(peak), Some(policy)) = (
+        evidence.resources.peak_rss_bytes,
+        evidence.resources.memory_policy,
+    ) && peak > policy.memory_limit_mb << 20
+    {
+        let note = Diagnostic::invalid(
+            "spec.profile",
+            format!(
+                "peak memory {} MiB exceeded the profile's {} MiB; lower batch_size or in_flight, or raise CDP_MEMORY_LIMIT_MB",
+                peak >> 20,
+                policy.memory_limit_mb
+            ),
+        )
+        .with_code("PLAT-MEM-001");
+        evidence
+            .diagnostics
+            .push(DiagnosticRecord::from(&note.warning()));
+    }
     if let Some(ms) = evidence
         .timings_ms
         .get("read_transform_write")
@@ -399,6 +439,9 @@ fn run_inner(
     let mut planned = timed(evidence, "plan", || plan_yaml(input))?;
     evidence.executor = format!("{:?}", planned.plan.executor);
     evidence.plan_hash = planned.plan.hash();
+    let policy = planned.pipeline.spec.profile.memory_policy();
+    apply_memory_policy(&mut planned.pipeline.spec.source.config, policy);
+    evidence.resources.memory_policy = Some(policy);
     evidence.explain = crate::explain::explain_text(&planned);
     let name = planned.pipeline.metadata.name.as_str().to_owned();
     let reconcile = planned
@@ -750,4 +793,24 @@ fn run_inner(
         quarantined: progress.quarantined,
         evidence: None,
     })
+}
+
+#[cfg(test)]
+mod memory_policy_tests {
+    use super::apply_memory_policy;
+    use serde_json::json;
+
+    #[test]
+    fn the_policy_fills_only_what_the_source_leaves_out() {
+        let policy = pipeline_model::Profile::Standard.memory_policy();
+        let mut empty = json!({ "path": "x.csv" });
+        apply_memory_policy(&mut empty, policy);
+        assert_eq!(
+            empty,
+            json!({ "path": "x.csv", "batch_size": 8192, "in_flight": 4 })
+        );
+        let mut set = json!({ "batch_size": 100, "in_flight": 1 });
+        apply_memory_policy(&mut set, policy);
+        assert_eq!(set, json!({ "batch_size": 100, "in_flight": 1 }));
+    }
 }

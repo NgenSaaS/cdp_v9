@@ -974,7 +974,7 @@ impl SqlServerReader {
             cursor_index,
             batch_size,
         };
-        let (sender, receiver) = sync_channel(2);
+        let (sender, receiver) = sync_channel(crate::files::in_flight(config));
         let shared = Arc::new(Mutex::new(Shared::default()));
         let worker = {
             let shared = shared.clone();
