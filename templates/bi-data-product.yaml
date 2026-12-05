@@ -1,0 +1,36 @@
+# BI data product: a daily revenue table by region, as a partitioned dataset.
+apiVersion: platform/v2
+kind: Pipeline
+metadata:
+  name: __NAME__
+spec:
+  solution: bi-data-product
+  profile: standard
+  schedule:
+    cron: "30 3 * * *"
+    timezone: Asia/Kolkata
+  source:
+    connector: postgresql
+    config:
+      url: secret://warehouse
+      table: analytics.orders
+      incremental: { column: updated_at }
+  transformations:
+    - type: filter
+      expression: "status = 'COMPLETED'"
+    - type: derive
+      fields:
+        order_date: cast(updated_at as date)
+    - type: quality
+      rules:
+        - { name: amount_positive, check: amount > 0, on_fail: fail }
+    - type: aggregate
+      group_by: [region, order_date]
+      measures:
+        - { name: orders, function: count }
+        - { name: revenue, function: sum, field: amount }
+  sink:
+    connector: parquet
+    config:
+      path: lake/daily_revenue
+      partition_by: [order_date]

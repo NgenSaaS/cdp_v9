@@ -1,0 +1,22 @@
+# Near-real-time replication: poll for changes every minute and upsert them.
+# Log-based CDC (E11-2) will replace polling; the pipeline shape stays.
+apiVersion: platform/v2
+kind: Pipeline
+metadata:
+  name: __NAME__
+spec:
+  solution: cdc-realtime
+  execution: batch
+  poll_interval: 1m
+  source:
+    connector: postgresql
+    config:
+      url: secret://source-db
+      table: sales.orders
+      incremental: { column: updated_at, lookback: "1 minute" }
+  sink:
+    connector: postgresql
+    config:
+      url: secret://warehouse
+      table: replica.orders
+      keys: [order_id]

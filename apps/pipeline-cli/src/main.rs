@@ -36,6 +36,19 @@ enum Command {
         #[arg(long)]
         to: Option<String>,
     },
+    /// Writes a starting pipeline for a solution template.
+    Init {
+        /// one-time-ingestion, scheduled-elt, bi-data-product, cdc-realtime,
+        /// aiml-data-product or data-marketplace.
+        #[arg(long)]
+        solution: String,
+        /// The pipeline's name.
+        #[arg(long)]
+        name: String,
+        /// File to write (default: standard output). An existing file is kept.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// Prints the JSON Schema of platform/v2 documents, for editors.
     Schema,
     /// Rewrites a platform/v0 or platform/v1 document as platform/v2 YAML on stdout.
@@ -341,6 +354,29 @@ fn main() {
             out,
             timezone,
         } => convert_kettle(&paths, &out, timezone),
+        Command::Init {
+            solution,
+            name,
+            out,
+        } => match pipeline_cli::templates::render(&solution, &name) {
+            Ok(text) => match out {
+                Some(path) if path.exists() => {
+                    print_diagnostics(vec![platform_core::Diagnostic::invalid(
+                        "--out",
+                        format!("{} exists; choose another file", path.display()),
+                    )])
+                }
+                Some(path) => match std::fs::write(&path, text) {
+                    Ok(()) => println!("wrote {} ({solution})", path.display()),
+                    Err(e) => print_diagnostics(vec![platform_core::Diagnostic::invalid(
+                        "--out",
+                        e.to_string(),
+                    )]),
+                },
+                None => print!("{text}"),
+            },
+            Err(error) => print_diagnostics(vec![error]),
+        },
         Command::Schema => println!(
             "{}",
             serde_json::to_string_pretty(&pipeline_model::schema::json_schema())

@@ -105,6 +105,7 @@ pub mod evidence;
 pub mod explain;
 pub mod kettle;
 mod run;
+pub mod templates;
 
 /// Partitions the source asks for (`partition.partitions`), if any.
 fn requested_partitions(pipeline: &Pipeline) -> Option<u32> {

@@ -91,7 +91,10 @@ services:
   s3:
     profiles: [it]
     image: chrislusf/seaweedfs:latest
-    command: server -s3 -dir=/data -ip.bind=0.0.0.0
+    # Small volumes and a fixed volume count: by default SeaweedFS sizes
+    # volumes at 30 GB and derives how many it may create from free disk,
+    # so a CI runner with little space left cannot create any for a bucket.
+    command: server -s3 -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=64 -volume.max=64
     ports: ["59000:8333"]
     healthcheck:
       # Any HTTP answer (even 403 without credentials) means the S3 listener is up.

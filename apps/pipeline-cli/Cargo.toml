@@ -41,6 +41,8 @@ serde_json.workspace = true
 # Parquet lets tests read sink output the way a query engine would.
 datafusion = { version = "56", default-features = false, features = ["parquet"] }
 tokio.workspace = true
+jsonschema = { version = "0.64", default-features = false }
+serde_yaml_ng.workspace = true
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }
 postgres = "0.19"
 

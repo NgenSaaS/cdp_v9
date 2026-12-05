@@ -1,0 +1,30 @@
+# Data marketplace: pick up partner files every 15 minutes, check them and
+# publish a clean dataset; processed files are archived.
+apiVersion: platform/v2
+kind: Pipeline
+metadata:
+  name: __NAME__
+spec:
+  solution: data-marketplace
+  source:
+    connector: sftp
+    config:
+      url: secret://partner-sftp
+      known_hosts: config/known_hosts
+      path: /outbound/orders-*.csv
+      format: csv
+      archive: { directory: /outbound/processed }
+  transformations:
+    - type: derive
+      fields:
+        amount: cast(amount as decimal(12,2))
+    - type: quality
+      rules:
+        - { name: has_order_id, check: order_id is not null, on_fail: quarantine }
+        - { name: unique_order, unique: [order_id], on_fail: quarantine }
+      quarantine: { path: quarantine/partner-orders.jsonl }
+  sink:
+    connector: parquet
+    config:
+      path: marketplace/orders
+      partition_by: [region]

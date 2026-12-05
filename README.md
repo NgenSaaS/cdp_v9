@@ -49,6 +49,23 @@ Transformations can filter, derive and project with SQL-like expressions; see `d
 
 Joins, lookups, aggregates, windows, normalize (columns to rows) and denormalize (rows to columns) run on the DataFusion executor. It needs a build with `--features datafusion` (the container image is one) and the `standard`, `analytical` or `enterprise` profile. The planner picks the executor and records why in `explain`; the `lean` profile refuses these operators before reading. See [`docs/reference/transformations.md`](docs/reference/transformations.md) and ADR-0012. A conformance suite checks that the native and DataFusion executors give the same rows, in the same order, on every operator both run.
 
+### Starting from a solution template
+
+```sh
+pipeline-cli init --solution scheduled-elt --name orders-nightly --out pipelines/orders-nightly.yaml
+```
+
+| Solution | What the template does |
+| --- | --- |
+| `one-time-ingestion` | CSV files into a table once, with quarantine for bad records |
+| `scheduled-elt` | Nightly incremental copy by an `updated_at` cursor, upserted, with schema evolution |
+| `bi-data-product` | Completed orders aggregated by region and day, quality-gated, into a partitioned dataset |
+| `cdc-realtime` | Changes polled every minute and upserted (log-based CDC follows in E11) |
+| `aiml-data-product` | Per-customer features from windows and aggregates, written as Parquet |
+| `data-marketplace` | Partner files collected over SFTP every 15 minutes, checked and published |
+
+The templates are in `templates/`. Each one validates and plans as shipped, and a test dry-runs each one on sample orders. Replace the `secret://` names and paths with your own.
+
 ### Editor support
 
 `schemas/platform-v2.schema.json` is the JSON Schema of pipeline documents. `pipeline-cli schema` prints the same schema.

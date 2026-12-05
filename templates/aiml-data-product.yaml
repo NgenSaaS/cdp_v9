@@ -1,0 +1,33 @@
+# AI/ML data product: per-customer features for model training.
+apiVersion: platform/v2
+kind: Pipeline
+metadata:
+  name: __NAME__
+spec:
+  solution: aiml-data-product
+  execution: batch
+  schedule:
+    cron: "0 4 * * 0"
+    timezone: Asia/Kolkata
+  source:
+    connector: parquet
+    config:
+      path: lake/orders/*.parquet
+  transformations:
+    - type: window
+      partition_by: [customer_id]
+      order_by: [{ field: updated_at, order: asc }]
+      columns:
+        order_number: { function: row_number }
+        previous_amount: { function: lag, field: amount, offset: 1 }
+    - type: aggregate
+      group_by: [customer_id]
+      measures:
+        - { name: orders, function: count }
+        - { name: lifetime_value, function: sum, field: amount }
+        - { name: average_order, function: avg, field: amount }
+        - { name: first_order_at, function: min, field: updated_at }
+  sink:
+    connector: parquet
+    config:
+      path: features/customer_value-{run_id}.parquet

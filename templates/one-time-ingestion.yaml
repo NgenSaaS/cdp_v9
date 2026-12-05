@@ -1,0 +1,29 @@
+# One-time ingestion: load a file extract into a database table once.
+apiVersion: platform/v2
+kind: Pipeline
+metadata:
+  name: __NAME__
+spec:
+  solution: one-time-ingestion
+  source:
+    connector: csv
+    config:
+      path: data/orders-*.csv
+      on_malformed: quarantine
+      quarantine_path: quarantine/orders.jsonl
+  transformations:
+    - type: derive
+      fields:
+        order_id: cast(order_id as integer)
+        amount: cast(amount as decimal(12,2))
+        updated_at: cast(updated_at as timestamp)
+    - type: quality
+      rules:
+        - { name: amount_present, check: amount is not null, on_fail: quarantine }
+      quarantine: { path: quarantine/orders-rules.jsonl }
+  sink:
+    connector: postgresql
+    config:
+      url: secret://warehouse
+      table: staging.orders
+      mode: replace
