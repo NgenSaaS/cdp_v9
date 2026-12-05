@@ -99,6 +99,7 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
     Ok(Planned { pipeline, ir, plan })
 }
 
+pub mod control_plane;
 pub mod evidence;
 pub mod explain;
 mod run;

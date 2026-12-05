@@ -30,6 +30,94 @@ enum Command {
     Migrate {
         file: std::path::PathBuf,
     },
+    /// Registers a pipeline version (and its schedule) in the control database.
+    Register {
+        file: std::path::PathBuf,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Queues a run of a registered pipeline now.
+    Trigger {
+        pipeline: String,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Lists recent jobs.
+    Jobs {
+        #[arg(long)]
+        pipeline: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Cancels a queued job.
+    Cancel {
+        job: i64,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Pauses a pipeline's schedule.
+    Pause {
+        pipeline: String,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Resumes a paused schedule from the next fire time after now.
+    Resume {
+        pipeline: String,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Queues due fire times; one scheduler acts at a time.
+    Scheduler {
+        /// Seconds between ticks.
+        #[arg(long, default_value_t = 15)]
+        interval: u64,
+        /// Tick once and exit.
+        #[arg(long)]
+        once: bool,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Claims and runs queued jobs.
+    Worker {
+        #[arg(long, default_value_t = 1)]
+        concurrency: usize,
+        /// Lease in seconds; heartbeats renew it every third of that.
+        #[arg(long, default_value_t = 60)]
+        lease: i32,
+        /// Exit when no job is runnable.
+        #[arg(long)]
+        once: bool,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+}
+
+#[derive(clap::Args)]
+struct DbArgs {
+    /// Control database URL (default: `CDP_CONTROL_URL`).
+    #[arg(long, env = "CDP_CONTROL_URL")]
+    database: String,
+    /// Schema for the control tables.
+    #[arg(long, env = "CDP_CONTROL_SCHEMA", default_value = "cdp_control")]
+    schema: String,
+}
+
+impl DbArgs {
+    fn db(&self) -> pipeline_cli::control_plane::ControlDb {
+        pipeline_cli::control_plane::ControlDb {
+            url: self.database.clone(),
+            schema: self.schema.clone(),
+        }
+    }
+
+    fn connect(&self) -> control::Control {
+        self.db()
+            .connect()
+            .unwrap_or_else(|error| print_diagnostics(vec![error]))
+    }
 }
 
 fn read_input(file: &std::path::Path) -> String {
@@ -49,6 +137,106 @@ fn print_diagnostics(diagnostics: Vec<platform_core::Diagnostic>) -> ! {
         eprintln!("{level} {diagnostic}");
     }
     std::process::exit(1);
+}
+
+/// The control-plane subcommands (E9-1, E9-3, E9-4).
+fn control_command(command: Command) {
+    match command {
+        Command::Register { file, db } => {
+            let input = read_input(&file);
+            let pipeline = pipeline_cli::validate_yaml(&input)
+                .unwrap_or_else(|diagnostics| print_diagnostics(diagnostics));
+            match db.connect().register(&pipeline, &input, chrono::Utc::now()) {
+                Ok(r) => println!(
+                    "registered pipeline={} version={} changed={} next_fire_at={}",
+                    r.name,
+                    r.version,
+                    r.changed,
+                    r.next_fire_at
+                        .map_or_else(|| "-".into(), |t| t.to_rfc3339())
+                ),
+                Err(error) => print_diagnostics(vec![error]),
+            }
+        }
+        Command::Trigger { pipeline, db } => {
+            match db.connect().trigger(&pipeline, chrono::Utc::now()) {
+                Ok(id) => println!("queued job={id} pipeline={pipeline}"),
+                Err(error) => print_diagnostics(vec![error]),
+            }
+        }
+        Command::Jobs {
+            pipeline,
+            limit,
+            db,
+        } => match db.connect().jobs(pipeline.as_deref(), limit) {
+            Ok(jobs) => {
+                for j in jobs {
+                    println!(
+                        "{} {} v{} {} {} {}/{} {} {}",
+                        j.id,
+                        j.pipeline,
+                        j.version,
+                        j.scheduled_for.to_rfc3339(),
+                        j.state,
+                        j.attempts,
+                        j.max_attempts,
+                        j.run_id.as_deref().unwrap_or("-"),
+                        j.error.as_deref().unwrap_or("")
+                    );
+                }
+            }
+            Err(error) => print_diagnostics(vec![error]),
+        },
+        Command::Cancel { job, db } => match db.connect().cancel(job) {
+            Ok(()) => println!("cancelled job={job}"),
+            Err(error) => print_diagnostics(vec![error]),
+        },
+        Command::Pause { pipeline, db } => set_enabled(&db, &pipeline, false),
+        Command::Resume { pipeline, db } => set_enabled(&db, &pipeline, true),
+        Command::Scheduler { interval, once, db } => {
+            match pipeline_cli::control_plane::run_scheduler(
+                &db.db(),
+                std::time::Duration::from_secs(interval),
+                once,
+            ) {
+                Ok(queued) => println!("scheduler queued={queued}"),
+                Err(error) => print_diagnostics(vec![error]),
+            }
+        }
+        Command::Worker {
+            concurrency,
+            lease,
+            once,
+            db,
+        } => {
+            let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "worker".into());
+            let mut options = pipeline_cli::control_plane::WorkerOptions::new(format!(
+                "{host}-{}",
+                std::process::id()
+            ));
+            options.concurrency = concurrency;
+            options.lease_seconds = lease;
+            options.once = once;
+            match pipeline_cli::control_plane::run_worker(&db.db(), &options) {
+                Ok(report) => println!(
+                    "worker succeeded={} failed={}",
+                    report.succeeded, report.failed
+                ),
+                Err(error) => print_diagnostics(vec![error]),
+            }
+        }
+        _ => unreachable!("not a control-plane command"),
+    }
+}
+
+fn set_enabled(db: &DbArgs, pipeline: &str, enable: bool) {
+    match db
+        .connect()
+        .set_enabled(pipeline, enable, chrono::Utc::now())
+    {
+        Ok(()) => println!("pipeline={pipeline} enabled={enable}"),
+        Err(error) => print_diagnostics(vec![error]),
+    }
 }
 
 fn main() {
@@ -98,6 +286,14 @@ fn main() {
             ),
             Err(diagnostics) => print_diagnostics(diagnostics),
         },
+        command @ (Command::Register { .. }
+        | Command::Trigger { .. }
+        | Command::Jobs { .. }
+        | Command::Cancel { .. }
+        | Command::Pause { .. }
+        | Command::Resume { .. }
+        | Command::Scheduler { .. }
+        | Command::Worker { .. }) => control_command(command),
         Command::Run { file } => {
             let input = read_input(&file);
             match pipeline_cli::run_yaml(&input) {

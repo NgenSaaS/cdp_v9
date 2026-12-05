@@ -238,6 +238,43 @@ sink:
   - The result is the sign-off table in `evidence.html`.
   - With `on_mismatch: fail`, the run is marked failed (`PLAT-RECON-001`). The data stays committed and the bundle shows which ranges differ.
 
+### Scheduling and workers
+
+```yaml
+spec:
+  lifecycle: scheduled
+  schedule:
+    cron: "0 2 * * *"
+    timezone: Asia/Kolkata
+    misfire: run_once        # run_once (default) | catch_up | skip
+    depends_on: [extract-orders]
+    retries: 2               # default 2, at most 10
+```
+
+The control plane keeps its state in PostgreSQL (`CDP_CONTROL_URL`, schema `CDP_CONTROL_SCHEMA`, default `cdp_control`); the tables are created on first use.
+
+```sh
+pipeline-cli register pipeline.yaml   # new version when the document changes
+pipeline-cli scheduler                # queue due runs; run several, one acts at a time
+pipeline-cli worker --concurrency 4   # claim and run queued jobs
+pipeline-cli trigger orders-daily     # run now
+pipeline-cli jobs --pipeline orders-daily
+pipeline-cli cancel 42                # queued jobs only
+pipeline-cli pause orders-daily       # resume continues from the next fire time after now
+```
+
+- **Time zones:** cron runs in the schedule's IANA time zone, daylight saving included.
+- **Missed fire times**, for example while the scheduler was down. A fire time counts as missed when it is more than five minutes late.
+  - `run_once` queues the latest missed time only.
+  - `catch_up` queues every missed time, up to 100.
+  - `skip` queues none and waits for the next on-time fire.
+- **One run per fire time:** each fire time is queued at most once, however many schedulers run.
+- **One run per pipeline:** a pipeline never runs twice at the same time.
+- **Dependencies:** a job waits until each upstream pipeline has succeeded for the same or a later fire time.
+- **Leases:** a worker holds a job under a lease (`--lease`, default 60 s) and renews it while the run lasts. If the worker dies, the job is queued again once the lease expires.
+- **Retries:** a failed run is retried with backoff starting at 30 s and doubling, up to an hour. When it runs out of attempts, the job is `failed` with its diagnostic code.
+- **Versions:** every job records the pipeline version it ran.
+
 ## Workspace layout
 
 | Crate | Responsibility |

@@ -1,0 +1,189 @@
+//! Scheduler and worker processes over the control database (E9-3, E9-4).
+//!
+//! `pipeline scheduler` queues due fire times; `pipeline worker` claims jobs
+//! and runs them in-process under a heartbeated lease. Both are safe to run
+//! as several replicas: one scheduler acts at a time, and a claimed job
+//! belongs to one worker until its lease lapses.
+use crate::{RunOptions, run_yaml_with};
+use chrono::Utc;
+use control::Control;
+use control::queue::{Job, Outcome};
+use platform_core::Diagnostic;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// Where the control tables live.
+#[derive(Clone, Debug)]
+pub struct ControlDb {
+    pub url: String,
+    pub schema: String,
+}
+
+impl ControlDb {
+    /// Connects and migrates.
+    ///
+    /// # Errors
+    /// Returns a connection or migration diagnostic.
+    pub fn connect(&self) -> Result<Control, Diagnostic> {
+        Control::connect(&self.url, &self.schema)
+    }
+}
+
+/// Worker settings.
+#[derive(Clone, Debug)]
+pub struct WorkerOptions {
+    pub id: String,
+    pub concurrency: usize,
+    pub lease_seconds: i32,
+    pub poll: Duration,
+    /// Stop when nothing is runnable instead of waiting for work.
+    pub once: bool,
+    pub run: RunOptions,
+}
+
+impl WorkerOptions {
+    /// Defaults: one slot, a 60-second lease heartbeated every 20 seconds.
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            concurrency: 1,
+            lease_seconds: 60,
+            poll: Duration::from_secs(2),
+            once: false,
+            run: RunOptions::default(),
+        }
+    }
+}
+
+/// What a worker did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerReport {
+    pub succeeded: usize,
+    pub failed: usize,
+}
+
+/// Runs `concurrency` worker slots until stopped (or, with `once`, until no
+/// job is runnable).
+///
+/// # Errors
+/// Returns the first control-database error a slot cannot continue past.
+pub fn run_worker(db: &ControlDb, options: &WorkerOptions) -> Result<WorkerReport, Diagnostic> {
+    let slots: Vec<_> = (0..options.concurrency.max(1))
+        .map(|slot| {
+            let db = db.clone();
+            let mut options = options.clone();
+            options.id = format!("{}/{slot}", options.id);
+            std::thread::spawn(move || run_slot(&db, &options))
+        })
+        .collect();
+    let mut total = WorkerReport::default();
+    for slot in slots {
+        let report = slot
+            .join()
+            .map_err(|_| Diagnostic::invalid("worker", "a worker slot stopped unexpectedly"))??;
+        total.succeeded += report.succeeded;
+        total.failed += report.failed;
+    }
+    Ok(total)
+}
+
+fn run_slot(db: &ControlDb, options: &WorkerOptions) -> Result<WorkerReport, Diagnostic> {
+    let mut control = db.connect()?;
+    let mut report = WorkerReport::default();
+    loop {
+        control.reap()?;
+        let Some(job) = control.claim(&options.id, options.lease_seconds)? else {
+            if options.once {
+                return Ok(report);
+            }
+            std::thread::sleep(options.poll);
+            continue;
+        };
+        let outcome = run_job(db, &mut control, &job, options);
+        match &outcome {
+            Outcome::Succeeded { .. } => report.succeeded += 1,
+            Outcome::Failed { .. } => report.failed += 1,
+        }
+        control.complete(&job, &options.id, &outcome)?;
+    }
+}
+
+/// Runs one job with a heartbeat thread keeping its lease.
+fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOptions) -> Outcome {
+    let version = match control.version(&job.pipeline, job.version) {
+        Ok(version) => version,
+        Err(error) => {
+            return Outcome::Failed {
+                error: error.to_string(),
+            };
+        }
+    };
+    let done = Arc::new(AtomicBool::new(false));
+    let heartbeat = {
+        let (db, done, id, job_id, lease) = (
+            db.clone(),
+            done.clone(),
+            options.id.clone(),
+            job.id,
+            options.lease_seconds,
+        );
+        std::thread::spawn(move || {
+            let Ok(mut control) = db.connect() else {
+                return;
+            };
+            let every = Duration::from_secs(u64::try_from(lease / 3).unwrap_or(1).max(1));
+            while !done.load(Ordering::Relaxed) {
+                // Sleep in short steps so the thread stops promptly.
+                let started = std::time::Instant::now();
+                while started.elapsed() < every && !done.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                if !matches!(control.heartbeat(job_id, &id, lease), Ok(true)) {
+                    break;
+                }
+            }
+        })
+    };
+    let result = run_yaml_with(&version.yaml, &options.run);
+    done.store(true, Ordering::Relaxed);
+    let _ = heartbeat.join();
+    match result {
+        Ok(report) => Outcome::Succeeded {
+            run_id: report.run_id,
+            rows_written: report.rows_written as u64,
+        },
+        Err(errors) => Outcome::Failed {
+            error: errors
+                .iter()
+                .map(|d| d.redacted().to_string())
+                .collect::<Vec<_>>()
+                .join("; "),
+        },
+    }
+}
+
+/// Ticks the scheduler every `interval` (once with `once`); returns the
+/// number of jobs queued.
+///
+/// # Errors
+/// Returns a control-database or schedule diagnostic.
+pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<usize, Diagnostic> {
+    let mut control = db.connect()?;
+    let mut queued = 0;
+    loop {
+        let tick = control.tick(Utc::now())?;
+        for (pipeline, at) in &tick.queued {
+            eprintln!("queued {pipeline} for {}", at.to_rfc3339());
+        }
+        queued += tick.queued.len();
+        if once {
+            return Ok(queued);
+        }
+        std::thread::sleep(interval);
+    }
+}

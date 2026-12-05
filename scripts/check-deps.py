@@ -21,6 +21,8 @@ ALLOWED = {
     "executor-api": {"platform-core", "planner", "data-batch"},
     "executor-native": {"platform-core", "pipeline-model", "transformation", "data-batch",
                         "planner", "executor-api"},
+    # Control plane (E9): registry, scheduler and queue on PostgreSQL.
+    "control": {"platform-core", "pipeline-model", "connectors"},
     # Optional analytical engine (ADR-0006): reuses the native row operators.
     "executor-datafusion": {"platform-core", "pipeline-model", "transformation", "data-batch",
                             "planner", "executor-native"},

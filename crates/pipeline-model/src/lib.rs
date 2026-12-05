@@ -105,9 +105,36 @@ pub struct Schedule {
     pub cron: String,
     #[serde(default = "default_timezone")]
     pub timezone: String,
+    /// What the scheduler does with fire times it missed (scheduler down,
+    /// or a run still going): `run_once` (default), `catch_up` or `skip`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub misfire: Misfire,
+    /// Pipelines whose run for the same fire time must succeed first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// Attempts after the first one, with exponential backoff (default 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
 }
 fn default_timezone() -> String {
     "UTC".into()
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// The scheduler's policy for missed fire times.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Misfire {
+    /// One run for the most recent missed fire time.
+    #[default]
+    RunOnce,
+    /// One run for every missed fire time, oldest first (at most 100).
+    CatchUp,
+    /// No runs for missed fire times; wait for the next one.
+    Skip,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
