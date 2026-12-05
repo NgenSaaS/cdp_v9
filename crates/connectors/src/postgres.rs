@@ -70,8 +70,20 @@ impl Connector for PostgresConnector {
                     name: "predicate_pushdown".into(),
                     supported: true,
                     parameters: vec![],
-                    limitations: vec![],
-                    evidence: vec!["planner contract".into()],
+                    limitations: vec![
+                        "leading simple comparisons on number, bool, text, date and timestamp columns; the pipeline filter still runs".into(),
+                        "pushdown: false turns it off".into(),
+                    ],
+                    evidence: vec!["equivalence test (tests/pushdown.rs)".into()],
+                },
+                Capability {
+                    name: "projection_pushdown".into(),
+                    supported: true,
+                    parameters: vec![],
+                    limitations: vec![
+                        "not with query, columns or a quality step".into(),
+                    ],
+                    evidence: vec!["equivalence test (tests/pushdown.rs)".into()],
                 },
             ],
         }

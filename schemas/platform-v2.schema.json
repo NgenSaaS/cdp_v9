@@ -988,6 +988,10 @@
                         ],
                         "type": "object"
                       },
+                      "pushdown": {
+                        "description": "Set false to stop leading filters and column choices being pushed into the source query (PostgreSQL).",
+                        "type": "boolean"
+                      },
                       "query": {
                         "description": "SELECT statement to read instead of a table.",
                         "type": "string"
@@ -1078,6 +1082,10 @@
                         "description": "Largest text value (default 65536).",
                         "minimum": 1,
                         "type": "integer"
+                      },
+                      "pushdown": {
+                        "description": "Set false to stop leading filters and column choices being pushed into the source query (PostgreSQL).",
+                        "type": "boolean"
                       },
                       "query": {
                         "description": "SELECT statement to read instead of a table.",
@@ -1244,6 +1252,10 @@
                         },
                         "type": "object"
                       },
+                      "pushdown": {
+                        "description": "Set false to stop leading filters and column choices being pushed into the source query (PostgreSQL).",
+                        "type": "boolean"
+                      },
                       "query": {
                         "description": "SELECT statement to read instead of a table.",
                         "type": "string"
@@ -1401,6 +1413,10 @@
                           "column"
                         ],
                         "type": "object"
+                      },
+                      "pushdown": {
+                        "description": "Set false to stop leading filters and column choices being pushed into the source query (PostgreSQL).",
+                        "type": "boolean"
                       },
                       "query": {
                         "description": "SELECT statement to read instead of a table.",

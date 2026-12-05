@@ -250,6 +250,91 @@ fn bounded(
     }
 }
 
+/// The filter clauses a plan offers (E3-4) that this source can evaluate
+/// exactly, appended to `filters`; any other clause is skipped. The
+/// pipeline's own filter still runs, so a skipped clause only means more
+/// rows are read.
+fn pushdown(config: &Value, layout: &Layout, filters: &mut Vec<String>, params: &mut Vec<String>) {
+    let Some(clauses) = config
+        .get("pushdown")
+        .and_then(|p| p.get("filters"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    'clause: for clause in clauses {
+        let Some(atoms) = clause.as_array().filter(|a| !a.is_empty()) else {
+            continue;
+        };
+        let mut parts = Vec::new();
+        let mut values = Vec::new();
+        for atom in atoms {
+            match pushed_atom(atom, layout, params.len() + values.len()) {
+                Some((sql, more)) => {
+                    parts.push(sql);
+                    values.extend(more);
+                }
+                None => continue 'clause,
+            }
+        }
+        params.extend(values);
+        filters.push(format!("({})", parts.join(" OR ")));
+    }
+}
+
+/// One atom as SQL with its text parameters, if it means exactly what the
+/// pipeline's filter means for this column's type: numbers, booleans,
+/// dates and timestamps without zone compare by value, and text only for
+/// equality and IN (ordering depends on the collation).
+fn pushed_atom(atom: &Value, layout: &Layout, offset: usize) -> Option<(String, Vec<String>)> {
+    let column = atom.get("column")?.as_str()?;
+    let op = atom.get("op")?.as_str()?;
+    let type_name = layout.type_of(column, "pushdown").ok()?;
+    let target = quote(column);
+    if op == "is_null" || op == "not_null" {
+        let not = if op == "not_null" { " NOT" } else { "" };
+        return Some((format!("{target} IS{not} NULL"), Vec::new()));
+    }
+    let (cast, ops): (&str, &[&str]) = match type_name {
+        "int2" | "int4" | "int8" | "numeric" | "float4" | "float8" => {
+            ("numeric", &["eq", "ne", "lt", "le", "gt", "ge", "in"])
+        }
+        "bool" => ("boolean", &["eq", "ne"]),
+        "text" | "varchar" => ("text", &["eq", "ne", "in"]),
+        "date" => ("date", &["eq", "ne", "lt", "le", "gt", "ge", "in"]),
+        "timestamp" => ("timestamp", &["eq", "ne", "lt", "le", "gt", "ge", "in"]),
+        _ => return None,
+    };
+    if !ops.contains(&op) {
+        return None;
+    }
+    let values = atom.get("values")?.as_array()?;
+    let mut texts = Vec::with_capacity(values.len());
+    for value in values {
+        texts.push(match (cast, value) {
+            ("numeric", Value::Number(n)) => n.to_string(),
+            ("boolean", Value::Bool(b)) => b.to_string(),
+            ("text" | "date" | "timestamp", Value::String(s)) => s.clone(),
+            _ => return None,
+        });
+    }
+    let placeholder = |i: usize| format!("(${}::text)::{cast}", offset + i + 1);
+    let sql = match (op, texts.len()) {
+        ("in", n) if n > 0 => format!(
+            "{target} IN ({})",
+            (0..n).map(placeholder).collect::<Vec<_>>().join(", ")
+        ),
+        ("eq", 1) => format!("{target} = {}", placeholder(0)),
+        ("ne", 1) => format!("{target} <> {}", placeholder(0)),
+        ("lt", 1) => format!("{target} < {}", placeholder(0)),
+        ("le", 1) => format!("{target} <= {}", placeholder(0)),
+        ("gt", 1) => format!("{target} > {}", placeholder(0)),
+        ("ge", 1) => format!("{target} >= {}", placeholder(0)),
+        _ => return None,
+    };
+    Some((sql, texts))
+}
+
 /// Filters, their text parameters, the ORDER BY clause and the cursor column index.
 type IncrementalPlan = (Vec<String>, Vec<String>, String, Option<usize>);
 
@@ -378,7 +463,8 @@ impl PostgresReader {
             .prepare(&format!("SELECT * FROM ({base}) AS cdp_source LIMIT 0"))
             .map_err(|e| db_error("PLAT-PG-005", &e, "check the source query and permissions"))?;
         let layout = Layout::new(&statement, config)?;
-        let (filters, params, order, cursor_index) = incremental(config, &layout)?;
+        let (mut filters, mut params, order, cursor_index) = incremental(config, &layout)?;
+        pushdown(config, &layout, &mut filters, &mut params);
         let partition_column = partition_column(config, &layout, partitions)?;
         let where_clause = |extra: &[String]| {
             let all: Vec<&str> = filters.iter().chain(extra).map(String::as_str).collect();

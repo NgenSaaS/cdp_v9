@@ -130,6 +130,10 @@ fn database_source(extra: &[(&str, Value)]) -> Value {
             number("Batches queued ahead of the pipeline, 1 to 64 (default from the profile)."),
         ),
         (
+            "pushdown",
+            json!({ "type": "boolean", "description": "Set false to stop leading filters and column choices being pushed into the source query (PostgreSQL)." }),
+        ),
+        (
             "tls_ca_file",
             text("PEM file of a private certificate authority."),
         ),

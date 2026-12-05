@@ -81,7 +81,7 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
     };
     let source = descriptor(&pipeline.spec.source, "spec.source.connector")?;
     let sink = descriptor(&pipeline.spec.sink, "spec.sink.connector")?;
-    let plan = planner::plan_pipeline(&planner::PlanRequest {
+    let mut plan = planner::plan_pipeline(&planner::PlanRequest {
         ir: &ir,
         source: &source,
         sink: &sink,
@@ -96,7 +96,6 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
         policy: policy_for(pipeline.spec.profile),
     })
     .map_err(|error| vec![error])?;
-    let mut plan = plan;
     plan.workload = planner::workload::classify(&planner::workload::WorkloadInput {
         lifecycle: pipeline.spec.lifecycle,
         execution: plan.execution,
@@ -105,6 +104,12 @@ pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
         sink_config: &pipeline.spec.sink.config,
         operators: &plan.operators,
     });
+    let opted_out = pipeline.spec.source.config.get("pushdown") == Some(&Value::Bool(false));
+    if PUSHDOWN_SOURCES.contains(&pipeline.spec.source.connector.as_str()) && !opted_out {
+        plan.pushdown = planner::pushdown::analyze(&plan.operators);
+    }
+    // True only when this plan offers the source something to push down.
+    plan.pushed_down = !plan.pushdown.is_empty();
     Ok(Planned { pipeline, ir, plan })
 }
 
@@ -116,6 +121,47 @@ pub mod explain;
 pub mod kettle;
 mod run;
 pub mod templates;
+
+/// Sources that evaluate pushed filters and read pushed columns (E3-4).
+const PUSHDOWN_SOURCES: [&str; 1] = ["postgresql"];
+
+/// Hands the plan's pushdown to the source config: the filters it may
+/// apply, and the columns to read when the pipeline does not list them. The
+/// cursor and partition columns are always read.
+pub(crate) fn apply_pushdown(planned: &mut Planned) {
+    let pushdown = planned.plan.pushdown.clone();
+    if pushdown.is_empty() {
+        return;
+    }
+    let config = &mut planned.pipeline.spec.source.config;
+    let Some(object) = config.as_object_mut() else {
+        return;
+    };
+    if let Some(columns) = &pushdown.columns
+        && !object.contains_key("columns")
+        && !object.contains_key("query")
+    {
+        let mut wanted: std::collections::BTreeSet<String> = columns.iter().cloned().collect();
+        for path in [["incremental", "column"], ["partition", "column"]] {
+            if let Some(name) = object
+                .get(path[0])
+                .and_then(|v| v.get(path[1]))
+                .and_then(Value::as_str)
+            {
+                wanted.insert(name.to_owned());
+            }
+        }
+        if !wanted.is_empty() {
+            object.insert("columns".into(), serde_json::json!(wanted));
+        }
+    }
+    if !pushdown.filters.is_empty() {
+        object.insert(
+            "pushdown".into(),
+            serde_json::json!({ "filters": pushdown.filters }),
+        );
+    }
+}
 
 /// Partitions the source asks for (`partition.partitions`), if any.
 fn requested_partitions(pipeline: &Pipeline) -> Option<u32> {
@@ -179,6 +225,7 @@ pub fn dry_run_yaml_with(
     options: &RunOptions,
 ) -> Result<DryRunReport, Vec<Diagnostic>> {
     let mut planned = plan_yaml(input)?;
+    apply_pushdown(&mut planned);
     let mut store = options.state.open().map_err(|error| vec![error])?;
     let previous = store
         .load(planned.pipeline.metadata.name.as_str())

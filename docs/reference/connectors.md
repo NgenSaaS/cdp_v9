@@ -136,7 +136,8 @@ Each connector names its conformance tests. Every database connector runs the sh
 | x-tls | yes | — | plaintext only to localhost |
 | upsert | yes | key_columns=configured | requires unique key |
 | transactions | yes | — | — |
-| predicate_pushdown | yes | — | — |
+| predicate_pushdown | yes | — | leading simple comparisons on number, bool, text, date and timestamp columns; the pipeline filter still runs; pushdown: false turns it off |
+| projection_pushdown | yes | — | not with query, columns or a quality step |
 
 - **Configuration schema:** `postgresql/v1`; secret references: `url`.
 - **State:** sink effect is durable only after transaction commit.
