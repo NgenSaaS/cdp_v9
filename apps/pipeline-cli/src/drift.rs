@@ -347,7 +347,7 @@ mod tests {
         assert_eq!(warn.changes[0].change, "type_changed");
         let mut removed = drift("ignore_new");
         removed.apply(&batch(false, DataType::Int64)).unwrap();
-        assert!(removed.changes.is_empty());
+        assert_eq!(removed.changes, Vec::<SchemaChange>::new());
         let mut first = Drift::new(&json!({ "schema_drift": "fail" }), None, None).unwrap();
         first.apply(&batch(true, DataType::Int64)).unwrap();
         assert!(
