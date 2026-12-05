@@ -319,6 +319,55 @@ pub fn connect(url: &str) -> Result<(Connection<'static>, &'static str), Diagnos
     Ok((connection, tls))
 }
 
+/// The incremental filter and order, appended to `sql`: its parameters and
+/// the cursor column's index.
+#[allow(clippy::type_complexity)]
+fn incremental_clause(
+    config: &Value,
+    chosen: &[(String, Odbc)],
+    quote: char,
+    sql: &mut String,
+) -> Result<
+    (
+        Vec<WithDataType<odbc_api::parameter::VarCharBox>>,
+        Option<usize>,
+    ),
+    Diagnostic,
+> {
+    let mut bound = Vec::new();
+    let Some(incremental) = config.get("incremental") else {
+        return Ok((bound, None));
+    };
+    let column = incremental
+        .get("column")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("incremental.column", "required"))?;
+    let index = chosen
+        .iter()
+        .position(|(n, _)| n == column)
+        .ok_or_else(|| invalid("incremental.column", "is not a selected column"))?;
+    if let Some(after) = incremental.get("after").filter(|v| !v.is_null()) {
+        let after = after
+            .as_str()
+            .map_or_else(|| after.to_string(), str::to_owned);
+        let value = look_back(&after, incremental.get("lookback"))?;
+        // The driver converts the text with the column's SQL type, in the
+        // ODBC canonical format, whatever the session locale.
+        bound.push(WithDataType::new(value.into_parameter(), chosen[index].1));
+        let _ = write!(sql, " WHERE {} > ?", quote_with(quote, column));
+    }
+    let (from, to) = crate::files::range(incremental)?;
+    for (value, operator) in [(from, ">="), (to, "<")] {
+        if let Some(value) = value {
+            let joiner = if bound.is_empty() { " WHERE" } else { " AND" };
+            bound.push(WithDataType::new(value.into_parameter(), chosen[index].1));
+            let _ = write!(sql, "{joiner} {} {operator} ?", quote_with(quote, column));
+        }
+    }
+    let _ = write!(sql, " ORDER BY {}", quote_with(quote, column));
+    Ok((bound, Some(index)))
+}
+
 fn quote_with(quote: char, identifier: &str) -> String {
     let doubled = identifier.replace(quote, &format!("{quote}{quote}"));
     format!("{quote}{doubled}{quote}")
@@ -562,33 +611,11 @@ impl OdbcSource {
             .collect::<Vec<_>>()
             .join(", ");
         let mut sql = format!("SELECT {select} {from}");
-        let mut param = None;
-        let mut cursor_index = None;
-        if let Some(incremental) = config.get("incremental") {
-            let column = incremental
-                .get("column")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid("incremental.column", "required"))?;
-            let index = chosen
-                .iter()
-                .position(|(n, _)| n == column)
-                .ok_or_else(|| invalid("incremental.column", "is not a selected column"))?;
-            cursor_index = Some(index);
-            if let Some(after) = incremental.get("after").filter(|v| !v.is_null()) {
-                let after = after
-                    .as_str()
-                    .map_or_else(|| after.to_string(), str::to_owned);
-                let value = look_back(&after, incremental.get("lookback"))?;
-                // The driver converts the text with the column's SQL type,
-                // in the ODBC canonical format, whatever the session locale.
-                param = Some(WithDataType::new(value.into_parameter(), chosen[index].1));
-                let _ = write!(sql, " WHERE {} > ?", quote_with(quote, column));
-            }
-            let _ = write!(sql, " ORDER BY {}", quote_with(quote, column));
-        }
-        let opened = match &param {
-            Some(p) => connection.into_cursor(&sql, p, None),
-            None => connection.into_cursor(&sql, (), None),
+        let (bound, cursor_index) = incremental_clause(config, &chosen, quote, &mut sql)?;
+        let opened = if bound.is_empty() {
+            connection.into_cursor(&sql, (), None)
+        } else {
+            connection.into_cursor(&sql, bound.as_slice(), None)
         };
         let cursor = opened
             .map_err(|e| odbc_error("PLAT-ODBC-005", &odbc_api::Error::from(e)))?

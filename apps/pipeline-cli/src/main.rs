@@ -26,6 +26,16 @@ enum Command {
     Run {
         file: std::path::PathBuf,
     },
+    /// Reloads a range of an incremental source; the live cursor does not move.
+    Backfill {
+        file: std::path::PathBuf,
+        /// First cursor value to load (inclusive).
+        #[arg(long)]
+        from: String,
+        /// Cursor value to stop before (exclusive); default: the latest row.
+        #[arg(long)]
+        to: Option<String>,
+    },
     /// Rewrites a platform/v0 or platform/v1 document as platform/v2 YAML on stdout.
     Migrate {
         file: std::path::PathBuf,
@@ -271,6 +281,26 @@ fn convert_kettle(paths: &[std::path::PathBuf], out: &std::path::Path, timezone:
     }
 }
 
+fn print_run(result: Result<pipeline_cli::RunReport, Vec<platform_core::Diagnostic>>) {
+    match result {
+        Ok(report) => println!(
+            "completed run={} rows_read={} rows_written={} rows_affected={} quarantined={} checkpoint={} ir_nodes={} evidence={}",
+            report.run_id,
+            report.rows_read,
+            report.rows_written,
+            report.rows_affected,
+            report.quarantined,
+            report.checkpoint.as_deref().unwrap_or("-"),
+            report.ir_nodes,
+            report
+                .evidence
+                .as_ref()
+                .map_or_else(|| "-".into(), |p| p.display().to_string())
+        ),
+        Err(diagnostics) => print_diagnostics(diagnostics),
+    }
+}
+
 fn set_enabled(db: &DbArgs, pipeline: &str, enable: bool) {
     match db
         .connect()
@@ -342,24 +372,14 @@ fn main() {
         | Command::Scheduler { .. }
         | Command::Worker { .. }) => control_command(command),
         Command::Run { file } => {
-            let input = read_input(&file);
-            match pipeline_cli::run_yaml(&input) {
-                Ok(report) => println!(
-                    "completed run={} rows_read={} rows_written={} rows_affected={} quarantined={} checkpoint={} ir_nodes={} evidence={}",
-                    report.run_id,
-                    report.rows_read,
-                    report.rows_written,
-                    report.rows_affected,
-                    report.quarantined,
-                    report.checkpoint.as_deref().unwrap_or("-"),
-                    report.ir_nodes,
-                    report
-                        .evidence
-                        .as_ref()
-                        .map_or_else(|| "-".into(), |p| p.display().to_string())
-                ),
-                Err(diagnostics) => print_diagnostics(diagnostics),
-            }
+            print_run(pipeline_cli::run_yaml(&read_input(&file)));
+        }
+        Command::Backfill { file, from, to } => {
+            let options = pipeline_cli::RunOptions {
+                backfill: Some(pipeline_cli::Backfill { from, to }),
+                ..pipeline_cli::RunOptions::default()
+            };
+            print_run(pipeline_cli::run_yaml_with(&read_input(&file), &options));
         }
     }
 }

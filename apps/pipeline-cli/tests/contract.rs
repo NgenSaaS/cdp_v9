@@ -9,6 +9,8 @@
 //! 2. **Atomic failure.** A second copy hits the primary key and fails, and
 //!    the target is unchanged.
 //! 3. **Incremental resume.** A cursor read returns every row, then none.
+//!    A backfill over a range of the cursor reads only that range, and the
+//!    live cursor does not move (E6-5).
 //! 4. **Replace with no rows** empties the target.
 //! 5. **TLS.** Plaintext to a remote host is refused before connecting
 //!    (`PLAT-TLS-001`).
@@ -19,7 +21,7 @@
 
 use connectors::formats::ParquetReader;
 use data_batch::arrow::array::RecordBatch;
-use pipeline_cli::{RunOptions, StateLocation, run_yaml_with};
+use pipeline_cli::{Backfill, RunOptions, StateLocation, run_yaml_with};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -146,6 +148,51 @@ fn export(case: &Case, table: &str, dir: &Path, options: &RunOptions) -> (usize,
     (report.rows_read, batches)
 }
 
+/// 3b. A backfill reads `[from, to)` of the cursor and leaves the live
+/// cursor where it was (E6-5).
+fn check_backfill(
+    case: &Case,
+    dir: &Path,
+    incremental: &str,
+    checkpoint: Option<&String>,
+    options: &RunOptions,
+) {
+    let backfill = RunOptions {
+        state: StateLocation::Directory(dir.join("state")),
+        evidence_dir: dir.join("evidence"),
+        backfill: Some(Backfill {
+            from: "2024-03-01 00:00:00".into(),
+            to: Some("2024-03-01 11:00:00".into()),
+        }),
+        ..RunOptions::default()
+    };
+    let range = run_yaml_with(incremental, &backfill)
+        .unwrap_or_else(|e| panic!("{}: backfill: {e:?}", case.connector));
+    assert_eq!(
+        (range.rows_read, range.checkpoint.as_ref()),
+        (1, checkpoint),
+        "{}: the backfill reads [from, to) and leaves the live cursor",
+        case.connector
+    );
+    let bundle = range
+        .evidence
+        .as_ref()
+        .expect("evidence")
+        .join("evidence.json");
+    let bundle = std::fs::read_to_string(bundle).expect("evidence.json");
+    assert!(
+        bundle.contains("\"backfill\"") && bundle.contains("2024-03-01 11:00:00"),
+        "{}: the evidence records the range",
+        case.connector
+    );
+    let third = run_yaml_with(incremental, options).expect("incremental after backfill");
+    assert_eq!(
+        third.rows_read, 0,
+        "{}: the live cursor resumes as before",
+        case.connector
+    );
+}
+
 fn run_contract(case: &Case, admin: &mut dyn Admin) {
     let dir: PathBuf = std::env::temp_dir().join(unique("contract"));
     std::fs::create_dir_all(&dir).expect("dir");
@@ -215,6 +262,14 @@ fn run_contract(case: &Case, admin: &mut dyn Admin) {
         (3, 0),
         "{}: the cursor resumes",
         case.connector
+    );
+
+    check_backfill(
+        case,
+        &dir,
+        &incremental,
+        first.checkpoint.as_ref(),
+        &options,
     );
 
     // 4. Replace with no rows empties the target.

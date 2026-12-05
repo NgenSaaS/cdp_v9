@@ -309,6 +309,18 @@ fn incremental(config: &Value, layout: &Layout) -> Result<IncrementalPlan, Diagn
             format!("{} > {lower}", quote(column))
         });
     }
+    let (from, to) = crate::files::range(incremental)?;
+    for (bound, operator) in [(from, ">="), (to, "<")] {
+        if let Some(value) = bound {
+            params.push(value);
+            filters.push(format!(
+                "{} {operator} (${}::text)::{}",
+                quote(column),
+                params.len(),
+                quote(type_name)
+            ));
+        }
+    }
     Ok((
         filters,
         params,

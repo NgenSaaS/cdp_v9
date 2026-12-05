@@ -435,12 +435,24 @@ fn run_inner(
         .map_err(wrap)?;
     let mut store = options.state.open().map_err(wrap)?;
     let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "local".into());
+    // A backfill holds its own lease, so the live schedule keeps running,
+    // and reads the live checkpoint only to report it.
+    let lease_name = match &options.backfill {
+        Some(range) => {
+            range.apply(&mut planned.pipeline).map_err(wrap)?;
+            evidence.backfill = Some(range.clone());
+            format!("{name}.backfill")
+        }
+        None => name.clone(),
+    };
     let lease = store
-        .acquire(&name, &format!("{host}:{}", std::process::id()))
+        .acquire(&lease_name, &format!("{host}:{}", std::process::id()))
         .map_err(wrap)?;
     let previous = store.load(&name).map_err(wrap)?;
     evidence.previous_checkpoint = previous.as_ref().and_then(|c| c.position.clone());
-    resume(&mut planned.pipeline, previous.as_ref());
+    if options.backfill.is_none() {
+        resume(&mut planned.pipeline, previous.as_ref());
+    }
     let sink_config = planned.pipeline.spec.sink.config.clone();
     let sink_kind = planned.pipeline.spec.sink.connector.clone();
     let postgres_sink = sink_kind == "postgresql";
@@ -557,10 +569,22 @@ fn run_inner(
                 .with_code("PLAT-TEST-001"),
         ]);
     }
-    let position = progress
-        .cursor
-        .clone()
-        .or_else(|| previous.and_then(|c| c.position));
+    let live = previous.and_then(|c| c.position);
+    if options.backfill.is_some() {
+        store.release(lease).map_err(wrap)?;
+        evidence.committed_checkpoint.clone_from(&live);
+        return Ok(RunReport {
+            rows_read: count(progress.stats.records_read),
+            rows_written: progress.rows_out,
+            rows_affected: usize::try_from(report.rows_affected).unwrap_or(usize::MAX),
+            ir_nodes: planned.ir.nodes.len(),
+            checkpoint: live,
+            run_id: run_id.to_owned(),
+            quarantined: progress.quarantined,
+            evidence: None,
+        });
+    }
+    let position = progress.cursor.clone().or(live);
     let checkpoint = state::store::StoredCheckpoint {
         version: state::store::CHECKPOINT_VERSION.into(),
         pipeline: name.clone(),
