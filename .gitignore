@@ -2,6 +2,7 @@
 /tmp/
 *.bundle
 infra/tls/out/
+infra/sftp/out/
 .cdp-state/
 .cdp-evidence/
 infra/sftp/out/
