@@ -1,0 +1,24 @@
+# Scheduled ELT: copy new and changed rows every night, by an updated_at cursor.
+apiVersion: platform/v2
+kind: Pipeline
+metadata:
+  name: __NAME__
+spec:
+  solution: scheduled-elt
+  schedule:
+    cron: "0 2 * * *"
+    timezone: Asia/Kolkata
+    misfire: run_once
+  source:
+    connector: postgresql
+    config:
+      url: secret://source-db
+      table: sales.orders
+      incremental: { column: updated_at, lookback: "10 minutes" }
+  sink:
+    connector: postgresql
+    config:
+      url: secret://warehouse
+      table: analytics.orders
+      keys: [order_id]
+      schema_drift: evolve
