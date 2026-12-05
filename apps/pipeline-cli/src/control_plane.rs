@@ -195,7 +195,12 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
             }
         })
     };
-    let result = run_yaml_with(&version.yaml, &options.run);
+    let run = RunOptions {
+        job_id: Some(job.id),
+        ..options.run.clone()
+    };
+    tracing::info!(job_id = job.id, pipeline = %job.pipeline, attempt = job.attempt, worker = %options.id, "job claimed");
+    let result = run_yaml_with(&version.yaml, &run);
     done.store(true, Ordering::Relaxed);
     let _ = heartbeat.join();
     match result {
@@ -209,6 +214,7 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
             run_id: report.run_id,
             rows_read: report.rows_read as u64,
             rows_written: report.rows_written as u64,
+            bytes_written: report.bytes_written,
         },
         Err(errors) => Outcome::Failed {
             error: errors

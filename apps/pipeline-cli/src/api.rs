@@ -56,9 +56,10 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 21] = [
+pub const ROUTES: [Route; 22] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
+    route("get", "/metrics", Permission::Metrics, None),
     route("get", "/v1/openapi.json", Permission::Read, None),
     route("get", "/v1/me", Permission::Read, None),
     route("post", "/v1/validate", Permission::Read, None),
@@ -129,6 +130,8 @@ pub struct ApiOptions {
     pub db: ControlDb,
     /// A shared bearer token that acts as admin, if any.
     pub token: Option<String>,
+    /// A bearer token for Prometheus that may read `/metrics` only.
+    pub metrics_token: Option<String>,
     /// OIDC access-token verification, if configured.
     pub oidc: Option<Arc<Oidc>>,
 }
@@ -176,6 +179,7 @@ impl Drop for Pool {
 struct ApiState {
     pool: Pool,
     token: Option<String>,
+    metrics_token: Option<String>,
     oidc: Option<Arc<Oidc>>,
 }
 
@@ -280,6 +284,7 @@ pub fn router(options: &ApiOptions) -> Router {
             idle: Mutex::new(Vec::new()),
         },
         token: options.token.clone(),
+        metrics_token: options.metrics_token.clone(),
         oidc: options.oidc.clone(),
     });
     Router::new()
@@ -288,6 +293,7 @@ pub fn router(options: &ApiOptions) -> Router {
             get(|| async { axum::Json(json!({ "status": "ok" })) }),
         )
         .route("/readyz", get(ready))
+        .route("/metrics", get(metrics))
         .route("/v1/openapi.json", get(openapi))
         .route("/v1/me", get(me))
         .route("/v1/validate", post(validate))
@@ -323,7 +329,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 /// Who is calling: the shared token, or a verified OIDC access token.
 async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Diagnostic> {
-    if state.token.is_none() && state.oidc.is_none() {
+    if state.token.is_none() && state.oidc.is_none() && state.metrics_token.is_none() {
         // No authentication configured: `serve` allows this on loopback only.
         return Ok(Principal {
             subject: "local".into(),
@@ -347,6 +353,14 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
         return Ok(Principal {
             subject: "token".into(),
             role: Role::Admin,
+        });
+    }
+    if let Some(token) = &state.metrics_token
+        && same(presented.as_bytes(), token.as_bytes())
+    {
+        return Ok(Principal {
+            subject: "metrics".into(),
+            role: Role::Scraper,
         });
     }
     let Some(oidc) = state.oidc.clone() else {
@@ -562,6 +576,28 @@ async fn ready(State(state): State<Shared>) -> ApiResult {
     Ok(ok(json!({ "status": "ready" })))
 }
 
+/// Prometheus metrics from the control database (E10-2).
+async fn metrics(State(state): State<Shared>) -> Response {
+    let text = blocking(move || {
+        let snapshot = state.pool.with(Control::metrics).ok();
+        let checkpoints = crate::metrics::checkpoint_ages();
+        Ok(crate::metrics::render(
+            snapshot.as_ref(),
+            checkpoints.as_ref(),
+        ))
+    })
+    .await
+    .unwrap_or_else(|_| crate::metrics::render(None, None));
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        text,
+    )
+        .into_response()
+}
+
 async fn openapi() -> Response {
     ([(header::CONTENT_TYPE, "application/json")], OPENAPI).into_response()
 }
@@ -716,6 +752,7 @@ async fn artifact(State(state): State<Shared>, Path((id, name)): Path<(i64, Stri
 /// control-database or listener diagnostic.
 pub fn serve(listen: SocketAddr, options: &ApiOptions) -> Result<(), Diagnostic> {
     if !listen.ip().is_loopback() && options.token.is_none() && options.oidc.is_none() {
+        // A metrics token alone would leave every other route open.
         return Err(Diagnostic::invalid(
             "listen",
             format!(

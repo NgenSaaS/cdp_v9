@@ -24,6 +24,7 @@ use std::time::Instant;
 pub(crate) struct Progress {
     pub stats: ReadStats,
     pub rows_out: usize,
+    pub bytes_out: u64,
     pub cursor: Option<String>,
     pub quality: Vec<RuleReport>,
     pub quarantined: u64,
@@ -197,6 +198,7 @@ pub(crate) fn execute(
                 }
                 if let Some(batch) = batch.filter(|b| b.num_rows() > 0) {
                     progress.rows_out += batch.num_rows();
+                    progress.bytes_out += batch.get_array_memory_size() as u64;
                     sink(&batch)?;
                 }
                 Ok(())
@@ -361,16 +363,60 @@ fn emit_lineage(
     }
 }
 
+/// Tells the outside world how the run ended: the lineage event, the trace
+/// and the log line.
+fn announce(
+    evidence: &mut Evidence,
+    result: &Result<RunReport, Vec<Diagnostic>>,
+    job_id: Option<i64>,
+    start_ns: u64,
+) {
+    if let Some(lineage) = evidence.lineage.clone() {
+        let (kind, error) = match result {
+            Ok(_) => (crate::openlineage::EventType::Complete, None),
+            Err(errors) => (
+                crate::openlineage::EventType::Fail,
+                errors
+                    .iter()
+                    .find(|d| d.is_error())
+                    .map(ToString::to_string),
+            ),
+        };
+        emit_lineage(evidence, kind, &lineage, error.as_deref());
+    }
+    export_trace(evidence, start_ns);
+    match result {
+        Ok(report) => tracing::info!(
+            run_id = %evidence.run_id,
+            pipeline = %evidence.pipeline,
+            job_id = job_id,
+            rows_read = report.rows_read,
+            rows_written = report.rows_written,
+            "run succeeded"
+        ),
+        Err(errors) => tracing::warn!(
+            run_id = %evidence.run_id,
+            pipeline = %evidence.pipeline,
+            job_id = job_id,
+            code = errors.first().map_or("", |d| d.code.as_str()),
+            "run failed"
+        ),
+    }
+}
+
 pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec<Diagnostic>> {
     let run_id = run_id();
+    let start_ns = crate::telemetry::now_ns();
     let mut evidence = Evidence {
         version: EVIDENCE_VERSION.into(),
         run_id: run_id.clone(),
         pipeline: pipeline_name(input),
+        job_id: options.job_id,
         status: "failed".into(),
         started_at: now_rfc3339(),
         ..Evidence::default()
     };
+    tracing::info!(run_id = %run_id, pipeline = %evidence.pipeline, job_id = options.job_id, "run started");
     let result = run_inner(input, options, &run_id, &mut evidence)
         .map_err(|errors| errors.iter().map(Diagnostic::redacted).collect::<Vec<_>>());
     evidence.finished_at = now_rfc3339();
@@ -412,19 +458,7 @@ pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec
             Err(errors)
         }
     };
-    if let Some(lineage) = evidence.lineage.clone() {
-        let (kind, error) = match &result {
-            Ok(_) => (crate::openlineage::EventType::Complete, None),
-            Err(errors) => (
-                crate::openlineage::EventType::Fail,
-                errors
-                    .iter()
-                    .find(|d| d.is_error())
-                    .map(ToString::to_string),
-            ),
-        };
-        emit_lineage(&mut evidence, kind, &lineage, error.as_deref());
-    }
+    announce(&mut evidence, &result, options.job_id, start_ns);
     match evidence.write(&options.evidence_dir) {
         Ok(directory) => {
             if let Ok(report) = &mut result {
@@ -449,12 +483,34 @@ pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec
 
 fn timed<T>(evidence: &mut Evidence, phase: &str, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
+    let start_ns = crate::telemetry::now_ns();
     let out = f();
-    evidence.timings_ms.insert(
-        phase.into(),
-        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-    );
+    let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    evidence.timings_ms.insert(phase.into(), ms);
+    evidence.spans.push(crate::telemetry::StageSpan {
+        stage: phase.into(),
+        start_ns,
+        end_ns: crate::telemetry::now_ns(),
+    });
+    tracing::debug!(run_id = %evidence.run_id, pipeline = %evidence.pipeline, stage = phase, ms, "stage finished");
     out
+}
+
+/// Sends the run's trace when an OTLP endpoint is configured; a failure is
+/// a warning.
+fn export_trace(evidence: &mut Evidence, start_ns: u64) {
+    let exporter = match crate::telemetry::Exporter::from_env() {
+        None => return,
+        Some(Ok(exporter)) => exporter,
+        Some(Err(warning)) => {
+            evidence.diagnostics.push(DiagnosticRecord::from(&warning));
+            return;
+        }
+    };
+    let trace = exporter.trace(evidence, start_ns, crate::telemetry::now_ns());
+    if let Err(warning) = exporter.send(&trace) {
+        evidence.diagnostics.push(DiagnosticRecord::from(&warning));
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -473,6 +529,19 @@ fn run_inner(
     apply_memory_policy(&mut planned.pipeline.spec.source.config, policy);
     evidence.resources.memory_policy = Some(policy);
     evidence.explain = crate::explain::explain_text(&planned);
+    evidence.operators = planned
+        .plan
+        .operators
+        .iter()
+        .map(|op| {
+            format!(
+                "{} {:?} ({})",
+                op.node_id,
+                op.operator,
+                op.provenance.join(", ")
+            )
+        })
+        .collect();
     let lineage = crate::lineage::plan_lineage(&planned.pipeline, &planned.plan.operators);
     emit_lineage(
         evidence,
@@ -723,6 +792,7 @@ fn run_inner(
         return Ok(RunReport {
             rows_read: count(progress.stats.records_read),
             rows_written: progress.rows_out,
+            bytes_written: progress.bytes_out,
             rows_affected: usize::try_from(report.rows_affected).unwrap_or(usize::MAX),
             ir_nodes: planned.ir.nodes.len(),
             checkpoint: live,
@@ -834,6 +904,7 @@ fn run_inner(
     Ok(RunReport {
         rows_read: count(progress.stats.records_read),
         rows_written: progress.rows_out,
+        bytes_written: progress.bytes_out,
         rows_affected: usize::try_from(report.rows_affected).unwrap_or(usize::MAX),
         ir_nodes: planned.ir.nodes.len(),
         checkpoint: position,

@@ -2,6 +2,7 @@
 //!
 //! | Role | May |
 //! | --- | --- |
+//! | scraper | read `/metrics` only (Prometheus) |
 //! | viewer | read pipelines, runs and evidence; validate and plan documents |
 //! | operator | as viewer, and queue, cancel, pause and resume runs |
 //! | engineer | as operator, and register pipeline versions |
@@ -22,6 +23,8 @@ use std::time::{Duration, Instant};
 /// A role, in increasing order of power.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
+    /// Metrics only, for Prometheus (`CDP_METRICS_TOKEN`).
+    Scraper,
     Viewer,
     Operator,
     Engineer,
@@ -29,7 +32,13 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Self; 4] = [Self::Viewer, Self::Operator, Self::Engineer, Self::Admin];
+    pub const ALL: [Self; 5] = [
+        Self::Scraper,
+        Self::Viewer,
+        Self::Operator,
+        Self::Engineer,
+        Self::Admin,
+    ];
 
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -39,6 +48,7 @@ impl Role {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Scraper => "scraper",
             Self::Viewer => "viewer",
             Self::Operator => "operator",
             Self::Engineer => "engineer",
@@ -58,6 +68,8 @@ impl Role {
 pub enum Permission {
     /// No authentication (health checks).
     Public,
+    /// Read metrics.
+    Metrics,
     /// Read, validate and plan.
     Read,
     /// Queue, cancel, pause and resume runs.
@@ -74,6 +86,7 @@ impl Permission {
     pub fn least_role(self) -> Option<Role> {
         match self {
             Self::Public => None,
+            Self::Metrics => Some(Role::Scraper),
             Self::Read => Some(Role::Viewer),
             Self::Operate => Some(Role::Operator),
             Self::Register => Some(Role::Engineer),
@@ -341,6 +354,9 @@ mod tests {
         assert!(!Role::Viewer.allows(Permission::Operate));
         assert!(Role::Viewer.allows(Permission::Read));
         assert!(Role::Viewer.allows(Permission::Public));
+        assert!(Role::Scraper.allows(Permission::Metrics));
+        assert!(!Role::Scraper.allows(Permission::Read));
+        assert!(Role::Viewer.allows(Permission::Metrics));
     }
 
     #[test]

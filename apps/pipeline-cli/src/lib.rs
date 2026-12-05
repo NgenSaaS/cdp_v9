@@ -36,6 +36,8 @@ pub fn migrate_yaml(input: &str) -> Result<(String, Vec<Diagnostic>), Vec<Diagno
 pub struct RunReport {
     pub rows_read: usize,
     pub rows_written: usize,
+    /// In-memory size of the batches written.
+    pub bytes_written: u64,
     /// Rows inserted or updated in the target (repeated keys count once;
     /// unchanged rows are not counted).
     pub rows_affected: usize,
@@ -124,8 +126,10 @@ pub mod exit;
 pub mod explain;
 pub mod kettle;
 pub mod lineage;
+pub mod metrics;
 pub mod openlineage;
 mod run;
+pub mod telemetry;
 pub mod templates;
 pub mod views;
 
@@ -297,6 +301,8 @@ pub struct RunOptions {
     /// Reload a range of an incremental source without touching its live
     /// cursor (E6-5).
     pub backfill: Option<Backfill>,
+    /// The control-plane job this run belongs to, for correlation.
+    pub job_id: Option<i64>,
 }
 
 /// A backfill range over the incremental cursor: `from` inclusive, `to`
@@ -364,6 +370,7 @@ impl Default for RunOptions {
                 .map_or_else(|_| ".cdp-evidence".into(), Into::into),
             fail_after_sink: false,
             backfill: None,
+            job_id: None,
         }
     }
 }

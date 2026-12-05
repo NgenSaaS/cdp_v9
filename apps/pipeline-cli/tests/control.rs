@@ -195,6 +195,7 @@ fn queue_leases_retries_and_cancellation() {
         run_id: "late".into(),
         rows_read: 0,
         rows_written: 0,
+        bytes_written: 0,
         artifacts: vec![],
         lineage: None,
     };
@@ -343,7 +344,8 @@ fn a_database_from_the_previous_release_migrates_in_place() {
              DROP TABLE {schema}.audit_log;
              DROP FUNCTION {schema}.audit_log_append_only();
              DROP TABLE {schema}.artifacts;
-             ALTER TABLE {schema}.jobs DROP COLUMN rows_read;
+             DROP INDEX {schema}.jobs_finished;
+             ALTER TABLE {schema}.jobs DROP COLUMN rows_read, DROP COLUMN bytes_written;
              DELETE FROM {schema}.migrations WHERE version > 1;"
         ))
         .unwrap();
@@ -370,7 +372,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         .iter()
         .map(|r| r.get(0))
         .collect();
-    assert_eq!(versions, [1, 2, 3, 4]);
+    assert_eq!(versions, [1, 2, 3, 4, 5]);
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);
 }

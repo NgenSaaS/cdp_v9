@@ -19,6 +19,7 @@ fn app(url: &str, schema: &str, token: Option<&str>) -> Router {
             schema: schema.to_owned(),
         },
         token: token.map(str::to_owned),
+        metrics_token: None,
         oidc: None,
     })
 }

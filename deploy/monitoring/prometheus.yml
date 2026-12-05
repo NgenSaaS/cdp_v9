@@ -1,0 +1,14 @@
+# Example scrape configuration for the platform API's /metrics (E10-2).
+# The token is CDP_METRICS_TOKEN: it may read /metrics and nothing else.
+global:
+  scrape_interval: 30s
+rule_files:
+  - alerts.yaml
+scrape_configs:
+  - job_name: cdp-api
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/cdp-metrics-token
+    static_configs:
+      - targets: ["cdp-api:8080"]
