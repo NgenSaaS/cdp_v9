@@ -1,0 +1,182 @@
+name: release
+
+# E0-6: a semver tag (vMAJOR.MINOR.PATCH) publishes a signed multi-arch
+# image, an SBOM attestation and a GitHub release with generated notes.
+#
+#   git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0
+#
+# Pull requests that change this workflow or the Dockerfile run the same
+# builds as a dry run: nothing is pushed, signed or released.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "Dockerfile", ".github/release.yml"]
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/cdp
+  PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Tag matches the workspace version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "version=$crate" >> "$GITHUB_OUTPUT"
+          if [ "$PUBLISH" = "true" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            # A pre-release tag (v1.2.0-rc.1) releases the version it precedes.
+            if [ "${tag%%-*}" != "$crate" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $crate (Cargo.toml)"
+              exit 1
+            fi
+          fi
+
+  image:
+    name: Image (${{ matrix.arch }})
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build (and push by digest on a tag)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=docker,dest=/tmp/image.tar' }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+      - name: The image runs
+        run: |
+          if [ "$PUBLISH" = "true" ]; then
+            ref="${IMAGE}@${{ steps.build.outputs.digest }}"
+            docker pull "$ref"
+          else
+            ref=$(docker load -i /tmp/image.tar | sed -n 's/^Loaded image ID: //p')
+          fi
+          docker run --rm "$ref" --version
+          docker run --rm "$ref" init --solution scheduled-elt --name smoke > /tmp/smoke.yaml
+          docker run --rm -v /tmp:/work "$ref" validate /work/smoke.yaml
+          id=$(docker create "$ref")
+          docker cp "$id:/usr/local/bin/pipeline" "/tmp/pipeline"
+          docker rm "$id"
+          tar -C /tmp -czf "/tmp/pipeline-linux-${{ matrix.arch }}.tar.gz" pipeline
+          echo "${{ steps.build.outputs.digest }}" > "/tmp/digest-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: |
+            /tmp/digest-${{ matrix.arch }}
+            /tmp/pipeline-linux-${{ matrix.arch }}.tar.gz
+
+  publish:
+    name: Sign, attest and release
+    needs: [version, image]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write # keyless signing with the workflow's OIDC identity
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: dist
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Multi-arch manifest
+        id: manifest
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          tags="-t ${IMAGE}:${version}"
+          case "$version" in
+            *-*) ;; # pre-releases get only their own tag
+            *) tags="$tags -t ${IMAGE}:${version%.*} -t ${IMAGE}:latest" ;;
+          esac
+          docker buildx imagetools create $tags \
+            "${IMAGE}@$(cat dist/digest-amd64)" "${IMAGE}@$(cat dist/digest-arm64)"
+          digest=$(docker buildx imagetools inspect "${IMAGE}:${version}" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign the image
+        run: cosign sign --yes "${IMAGE}@${{ steps.manifest.outputs.digest }}"
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+      - name: SBOM, attested to the image
+        run: |
+          cargo cyclonedx --format json --all
+          cp apps/pipeline-cli/*.cdx.json dist/sbom.cdx.json
+          cosign attest --yes --type cyclonedx --predicate dist/sbom.cdx.json \
+            "${IMAGE}@${{ steps.manifest.outputs.digest }}"
+      - name: Verify the signature
+        run: |
+          cosign verify "${IMAGE}@${{ steps.manifest.outputs.digest }}" \
+            --certificate-identity-regexp "^${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+      - name: Checksums
+        run: cd dist && sha256sum pipeline-linux-*.tar.gz sbom.cdx.json > SHA256SUMS
+      - name: GitHub release with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          prerelease=""
+          case "$version" in *-*) prerelease="--prerelease" ;; esac
+          {
+            echo "## Image"
+            echo
+            echo '```sh'
+            echo "docker pull ${IMAGE}:${version}"
+            echo "cosign verify ${IMAGE}@${{ steps.manifest.outputs.digest }} \\"
+            echo "  --certificate-identity-regexp '^${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@' \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+            echo
+            echo "Digest: \`${{ steps.manifest.outputs.digest }}\` (linux/amd64, linux/arm64). Signed keylessly by this workflow; the CycloneDX SBOM is attested to the image and attached below."
+          } > dist/notes.md
+          gh release create "$GITHUB_REF_NAME" $prerelease --verify-tag \
+            --title "CDP ${version}" --notes-file dist/notes.md --generate-notes \
+            dist/pipeline-linux-amd64.tar.gz dist/pipeline-linux-arm64.tar.gz \
+            dist/sbom.cdx.json dist/SHA256SUMS

@@ -425,6 +425,10 @@ This converts Kettle transformations and jobs into pipelines.
 
 The step-by-step mapping is in [docs/migration/KETTLE.md](docs/migration/KETTLE.md).
 
+## Releases
+
+Releases are signed multi-arch images on `ghcr.io/ngensaas/cdp`, cut by pushing a `vX.Y.Z` tag. Each comes with an SBOM attestation, binaries and generated notes; see [docs/operations/RELEASING.md](docs/operations/RELEASING.md).
+
 ## Workspace layout
 
 | Crate | Responsibility |
