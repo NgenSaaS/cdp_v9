@@ -1,0 +1,6 @@
+order_id,region_code,status,qty,unit_price,ordered_on
+1,N,ACTIVE,2,10.50,05/12/2026
+2,S,ACTIVE,1,99.99,05/12/2026
+3,N,CLOSED,4,1.00,04/12/2026
+4,X,ACTIVE,3,2.00,04/12/2026
+5,S,ACTIVE,0,5.00,04/12/2026

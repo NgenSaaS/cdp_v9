@@ -1,0 +1,109 @@
+//! `pipeline-cli convert-kettle`: Kettle files to pipelines and a report (E14-1).
+
+use platform_core::Diagnostic;
+use std::path::{Path, PathBuf};
+
+pub use kettle::{Conversion, Options};
+
+fn collect(path: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if path.is_dir() {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(path)?
+            .map(|e| e.map(|e| e.path()))
+            .collect::<Result<_, _>>()?;
+        entries.sort();
+        for entry in entries {
+            collect(&entry, out)?;
+        }
+    } else if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ktr") || e.eq_ignore_ascii_case("kjb"))
+    {
+        out.push(path.to_owned());
+    }
+    Ok(())
+}
+
+fn io_error(path: &Path, error: &std::io::Error) -> Diagnostic {
+    Diagnostic::invalid(path.display().to_string(), error.to_string()).with_code("PLAT-KTL-001")
+}
+
+/// Converts the .ktr and .kjb files under `paths`; each generated pipeline is
+/// checked by planning it.
+///
+/// # Errors
+/// Returns a diagnostic when a file cannot be read.
+pub fn convert(paths: &[PathBuf], options: &Options) -> Result<Conversion, Diagnostic> {
+    let mut files = Vec::new();
+    for path in paths {
+        collect(path, &mut files).map_err(|e| io_error(path, &e))?;
+    }
+    if files.is_empty() {
+        return Err(
+            Diagnostic::invalid("files", "no .ktr or .kjb files were found")
+                .with_code("PLAT-KTL-001"),
+        );
+    }
+    let inputs = files
+        .into_iter()
+        .map(|path| {
+            std::fs::read_to_string(&path)
+                .map(|text| kettle::Input {
+                    path: path.clone(),
+                    text,
+                })
+                .map_err(|e| io_error(&path, &e))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let check = |yaml: &str| {
+        // Planning needs the DataFusion executor for relational steps; a
+        // build without it can only validate.
+        crate::validate_yaml(yaml)
+            .and_then(|_| {
+                if cfg!(feature = "datafusion") {
+                    crate::explain_yaml(yaml).map(|_| ())
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(|diagnostics| {
+                diagnostics
+                    .into_iter()
+                    .filter(Diagnostic::is_error)
+                    .map(|d| format!("{}: {}", d.code, d.message))
+                    .collect()
+            })
+    };
+    Ok(kettle::convert(&inputs, options, &check))
+}
+
+/// Writes each pipeline as `<name>.yaml` and the report as
+/// `conversion-report.md` and `.json` into `out`.
+///
+/// # Errors
+/// Returns a diagnostic when a file cannot be written.
+pub fn write(conversion: &Conversion, out: &Path) -> Result<(), Diagnostic> {
+    std::fs::create_dir_all(out).map_err(|e| io_error(out, &e))?;
+    let write = |name: &str, text: &str| {
+        let path = out.join(name);
+        std::fs::write(&path, text).map_err(|e| io_error(&path, &e))
+    };
+    for pipeline in &conversion.pipelines {
+        write(&format!("{}.yaml", pipeline.name), &pipeline.yaml)?;
+    }
+    write(
+        "conversion-report.md",
+        &kettle::report::markdown(conversion),
+    )?;
+    let json = serde_json::json!({
+        "transformations": kettle::report::tally(conversion, "transformation"),
+        "jobs": kettle::report::tally(conversion, "job"),
+        "blockers": kettle::report::blockers(conversion),
+        "outcomes": conversion.outcomes,
+        "findings": conversion.findings,
+    });
+    write(
+        "conversion-report.json",
+        &serde_json::to_string_pretty(&json).unwrap_or_default(),
+    )
+}

@@ -30,6 +30,19 @@ enum Command {
     Migrate {
         file: std::path::PathBuf,
     },
+    /// Converts Kettle transformations (.ktr) and jobs (.kjb) into pipelines
+    /// and a conversion report.
+    ConvertKettle {
+        /// Files or directories (searched recursively).
+        #[arg(required = true)]
+        paths: Vec<std::path::PathBuf>,
+        /// Directory for the pipelines and the report.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Time zone the Kettle server ran schedules in.
+        #[arg(long, default_value = "UTC")]
+        timezone: String,
+    },
     /// Registers a pipeline version (and its schedule) in the control database.
     Register {
         file: std::path::PathBuf,
@@ -229,6 +242,35 @@ fn control_command(command: Command) {
     }
 }
 
+fn convert_kettle(paths: &[std::path::PathBuf], out: &std::path::Path, timezone: String) {
+    let options = pipeline_cli::kettle::Options { timezone };
+    let converted = pipeline_cli::kettle::convert(paths, &options)
+        .and_then(|c| pipeline_cli::kettle::write(&c, out).map(|()| c));
+    match converted {
+        Ok(c) => {
+            for (kind, label) in [("transformation", "transformations"), ("job", "jobs")] {
+                let t = kettle::report::tally(&c, kind);
+                if t.total > 0 {
+                    println!(
+                        "{label}: {}/{} converted without edits ({}%), {} need edits, {} not converted",
+                        t.converted,
+                        t.total,
+                        t.percent(),
+                        t.needs_edits,
+                        t.not_converted
+                    );
+                }
+            }
+            println!(
+                "wrote {} pipelines and conversion-report.md to {}",
+                c.pipelines.len(),
+                out.display()
+            );
+        }
+        Err(error) => print_diagnostics(vec![error]),
+    }
+}
+
 fn set_enabled(db: &DbArgs, pipeline: &str, enable: bool) {
     match db
         .connect()
@@ -262,6 +304,11 @@ fn main() {
                 Err(diagnostics) => print_diagnostics(diagnostics),
             }
         }
+        Command::ConvertKettle {
+            paths,
+            out,
+            timezone,
+        } => convert_kettle(&paths, &out, timezone),
         Command::Migrate { file } => match pipeline_cli::migrate_yaml(&read_input(&file)) {
             Ok((yaml, notes)) => {
                 for note in notes {
