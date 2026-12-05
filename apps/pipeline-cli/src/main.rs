@@ -11,6 +11,9 @@ struct Cli {
 enum Command {
     Validate {
         file: std::path::PathBuf,
+        /// Print the result as JSON, as the API's POST /v1/validate does.
+        #[arg(long)]
+        json: bool,
     },
     /// Shows the physical plan, the executor choice and the policy evidence.
     Explain {
@@ -20,9 +23,7 @@ enum Command {
         json: bool,
     },
     #[command(name = "dry-run")]
-    DryRun {
-        file: std::path::PathBuf,
-    },
+    DryRun { file: std::path::PathBuf },
     Run {
         file: std::path::PathBuf,
         /// Print the outcome as one JSON object on stdout, for orchestrators.
@@ -58,9 +59,7 @@ enum Command {
     /// Prints the JSON Schema of platform/v2 documents, for editors.
     Schema,
     /// Rewrites a platform/v0 or platform/v1 document as platform/v2 YAML on stdout.
-    Migrate {
-        file: std::path::PathBuf,
-    },
+    Migrate { file: std::path::PathBuf },
     /// Converts Kettle transformations (.ktr) and jobs (.kjb) into pipelines
     /// and a conversion report.
     ConvertKettle {
@@ -77,12 +76,18 @@ enum Command {
     /// Registers a pipeline version (and its schedule) in the control database.
     Register {
         file: std::path::PathBuf,
+        /// Print JSON, as the REST API answers.
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         db: DbArgs,
     },
     /// Queues a run of a registered pipeline now.
     Trigger {
         pipeline: String,
+        /// Print JSON, as the REST API answers.
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         db: DbArgs,
     },
@@ -92,12 +97,18 @@ enum Command {
         pipeline: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: i64,
+        /// Print JSON, as the REST API answers.
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         db: DbArgs,
     },
     /// Cancels a queued job.
     Cancel {
         job: i64,
+        /// Print JSON, as the REST API answers.
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         db: DbArgs,
     },
@@ -137,6 +148,17 @@ enum Command {
         #[command(flatten)]
         db: DbArgs,
     },
+    /// Serves the REST API (its description is at /v1/openapi.json).
+    Serve {
+        /// Address to listen on. A non-loopback address needs a token.
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        listen: std::net::SocketAddr,
+        /// Bearer token every /v1 call must present (default: `CDP_API_TOKEN`).
+        #[arg(long, env = "CDP_API_TOKEN", hide_env_values = true)]
+        token: Option<String>,
+        #[command(flatten)]
+        db: DbArgs,
+    },
 }
 
 #[derive(clap::Args)]
@@ -158,9 +180,13 @@ impl DbArgs {
     }
 
     fn connect(&self) -> control::Control {
+        self.connect_or_fail(false)
+    }
+
+    fn connect_or_fail(&self, json: bool) -> control::Control {
         self.db()
             .connect()
-            .unwrap_or_else(|error| print_diagnostics(vec![error]))
+            .unwrap_or_else(|error| fail(vec![error], json))
     }
 }
 
@@ -183,14 +209,61 @@ fn print_diagnostics(diagnostics: Vec<platform_core::Diagnostic>) -> ! {
     std::process::exit(pipeline_cli::exit::code(&diagnostics));
 }
 
+/// Prints a failure as JSON on stdout (with `json`) or as text on stderr,
+/// and exits with the failure's code.
+fn fail(diagnostics: Vec<platform_core::Diagnostic>, json: bool) -> ! {
+    if json {
+        println!("{}", pipeline_cli::views::failed(&diagnostics));
+        std::process::exit(pipeline_cli::exit::code(&diagnostics));
+    }
+    print_diagnostics(diagnostics)
+}
+
+/// Prints a JSON document on stdout.
+fn print_json(value: &serde_json::Value) {
+    println!("{value}");
+}
+
+fn print_jobs(jobs: Result<Vec<control::queue::JobRow>, platform_core::Diagnostic>, json: bool) {
+    match jobs {
+        Ok(jobs) if json => print_json(
+            &jobs
+                .iter()
+                .map(|j| pipeline_cli::views::job(j, None))
+                .collect(),
+        ),
+        Ok(jobs) => {
+            for j in jobs {
+                println!(
+                    "{} {} v{} {} {} {}/{} {} {}",
+                    j.id,
+                    j.pipeline,
+                    j.version,
+                    j.scheduled_for.to_rfc3339(),
+                    j.state,
+                    j.attempts,
+                    j.max_attempts,
+                    j.run_id.as_deref().unwrap_or("-"),
+                    j.error.as_deref().unwrap_or("")
+                );
+            }
+        }
+        Err(error) => fail(vec![error], json),
+    }
+}
+
 /// The control-plane subcommands (E9-1, E9-3, E9-4).
 fn control_command(command: Command) {
     match command {
-        Command::Register { file, db } => {
+        Command::Register { file, db, json } => {
             let input = read_input(&file);
             let pipeline = pipeline_cli::validate_yaml(&input)
-                .unwrap_or_else(|diagnostics| print_diagnostics(diagnostics));
-            match db.connect().register(&pipeline, &input, chrono::Utc::now()) {
+                .unwrap_or_else(|diagnostics| fail(diagnostics, json));
+            match db
+                .connect_or_fail(json)
+                .register(&pipeline, &input, chrono::Utc::now())
+            {
+                Ok(r) if json => print_json(&pipeline_cli::views::registered(&r)),
                 Ok(r) => println!(
                     "registered pipeline={} version={} changed={} next_fire_at={}",
                     r.name,
@@ -199,42 +272,37 @@ fn control_command(command: Command) {
                     r.next_fire_at
                         .map_or_else(|| "-".into(), |t| t.to_rfc3339())
                 ),
-                Err(error) => print_diagnostics(vec![error]),
+                Err(error) => fail(vec![error], json),
             }
         }
-        Command::Trigger { pipeline, db } => {
-            match db.connect().trigger(&pipeline, chrono::Utc::now()) {
+        Command::Trigger { pipeline, db, json } => {
+            let mut control = db.connect_or_fail(json);
+            match control.trigger(&pipeline, chrono::Utc::now()) {
+                Ok(id) if json => match control.job(id) {
+                    Ok(job) => print_json(&pipeline_cli::views::job(&job, None)),
+                    Err(error) => fail(vec![error], true),
+                },
                 Ok(id) => println!("queued job={id} pipeline={pipeline}"),
-                Err(error) => print_diagnostics(vec![error]),
+                Err(error) => fail(vec![error], json),
             }
         }
         Command::Jobs {
             pipeline,
             limit,
             db,
-        } => match db.connect().jobs(pipeline.as_deref(), limit) {
-            Ok(jobs) => {
-                for j in jobs {
-                    println!(
-                        "{} {} v{} {} {} {}/{} {} {}",
-                        j.id,
-                        j.pipeline,
-                        j.version,
-                        j.scheduled_for.to_rfc3339(),
-                        j.state,
-                        j.attempts,
-                        j.max_attempts,
-                        j.run_id.as_deref().unwrap_or("-"),
-                        j.error.as_deref().unwrap_or("")
-                    );
-                }
+            json,
+        } => print_jobs(
+            db.connect_or_fail(json).jobs(pipeline.as_deref(), limit),
+            json,
+        ),
+        Command::Cancel { job, db, json } => {
+            let mut control = db.connect_or_fail(json);
+            match control.cancel(job).and_then(|()| control.job(job)) {
+                Ok(row) if json => print_json(&pipeline_cli::views::job(&row, None)),
+                Ok(_) => println!("cancelled job={job}"),
+                Err(error) => fail(vec![error], json),
             }
-            Err(error) => print_diagnostics(vec![error]),
-        },
-        Command::Cancel { job, db } => match db.connect().cancel(job) {
-            Ok(()) => println!("cancelled job={job}"),
-            Err(error) => print_diagnostics(vec![error]),
-        },
+        }
         Command::Pause { pipeline, db } => set_enabled(&db, &pipeline, false),
         Command::Resume { pipeline, db } => set_enabled(&db, &pipeline, true),
         Command::Scheduler { interval, once, db } => {
@@ -304,44 +372,11 @@ fn convert_kettle(paths: &[std::path::PathBuf], out: &std::path::Path, timezone:
 
 fn print_run(result: Result<pipeline_cli::RunReport, Vec<platform_core::Diagnostic>>, json: bool) {
     if json {
-        let (code, value) = match &result {
-            Ok(report) => (
-                pipeline_cli::exit::SUCCESS,
-                serde_json::json!({
-                    "status": "succeeded",
-                    "exit_code": 0,
-                    "run_id": report.run_id,
-                    "rows_read": report.rows_read,
-                    "rows_written": report.rows_written,
-                    "rows_affected": report.rows_affected,
-                    "quarantined": report.quarantined,
-                    "checkpoint": report.checkpoint,
-                    "evidence": report.evidence,
-                }),
-            ),
-            Err(diagnostics) => {
-                let code = pipeline_cli::exit::code(diagnostics);
-                let list: Vec<serde_json::Value> = diagnostics
-                    .iter()
-                    .map(platform_core::Diagnostic::redacted)
-                    .map(|d| {
-                        serde_json::json!({
-                            "code": d.code,
-                            "severity": if d.is_error() { "error" } else { "warning" },
-                            "message": d.message,
-                            "path": d.path,
-                            "remediation": d.remediation,
-                        })
-                    })
-                    .collect();
-                (
-                    code,
-                    serde_json::json!({ "status": "failed", "exit_code": code, "diagnostics": list }),
-                )
-            }
-        };
-        println!("{value}");
-        std::process::exit(code);
+        match &result {
+            Ok(report) => print_json(&pipeline_cli::views::run_report(report)),
+            Err(diagnostics) => fail(diagnostics.clone(), true),
+        }
+        std::process::exit(pipeline_cli::exit::SUCCESS);
     }
     match result {
         Ok(report) => println!(
@@ -394,9 +429,12 @@ fn set_enabled(db: &DbArgs, pipeline: &str, enable: bool) {
 fn main() {
     let cli = Cli::parse();
     match cli.command {
-        Command::Validate { file } => {
+        Command::Validate { file, json } => {
             let input = read_input(&file);
             match pipeline_cli::validate_yaml_with_warnings(&input) {
+                Ok((pipeline, warnings)) if json => {
+                    print_json(&pipeline_cli::views::validated(&pipeline, &warnings));
+                }
                 Ok((pipeline, warnings)) => {
                     for warning in warnings {
                         eprintln!("warning {warning}");
@@ -411,7 +449,16 @@ fn main() {
                             .map_or_else(|| "inferred".to_owned(), |e| format!("{e:?}"))
                     );
                 }
-                Err(diagnostics) => print_diagnostics(diagnostics),
+                Err(diagnostics) => fail(diagnostics, json),
+            }
+        }
+        Command::Serve { listen, token, db } => {
+            let options = pipeline_cli::api::ApiOptions {
+                db: db.db(),
+                token: token.filter(|t| !t.is_empty()),
+            };
+            if let Err(error) = pipeline_cli::api::serve(listen, &options) {
+                print_diagnostics(vec![error]);
             }
         }
         Command::ConvertKettle {
@@ -444,7 +491,7 @@ fn main() {
             pipeline_cli::explain_text_yaml(&read_input(&file))
         } {
             Ok(explain) => println!("{explain}"),
-            Err(diagnostics) => print_diagnostics(diagnostics),
+            Err(diagnostics) => fail(diagnostics, json),
         },
         Command::DryRun { file } => match pipeline_cli::dry_run_yaml(&read_input(&file)) {
             Ok(report) => println!(

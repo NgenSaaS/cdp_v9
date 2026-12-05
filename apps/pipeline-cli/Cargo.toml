@@ -33,14 +33,16 @@ pipeline-model = { path = "../../crates/pipeline-model" }
 platform-core = { path = "../../crates/platform-core" }
 state = { path = "../../crates/state" }
 transformation = { path = "../../crates/transformation" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 clap.workspace = true
 serde.workspace = true
+tokio = { workspace = true, features = ["net", "signal", "sync"] }
 serde_json.workspace = true
 
 [dev-dependencies]
 # Parquet lets tests read sink output the way a query engine would.
 datafusion = { version = "56", default-features = false, features = ["parquet"] }
-tokio.workspace = true
+tower = { version = "0.5", features = ["util"] }
 jsonschema = { version = "0.64", default-features = false }
 serde_yaml_ng.workspace = true
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }

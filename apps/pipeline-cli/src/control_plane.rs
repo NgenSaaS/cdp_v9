@@ -7,7 +7,7 @@
 use crate::{RunOptions, run_yaml_with};
 use chrono::Utc;
 use control::Control;
-use control::queue::{Job, Outcome};
+use control::queue::{Artifact, Job, Outcome};
 use platform_core::Diagnostic;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,7 +154,13 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
     let _ = heartbeat.join();
     match result {
         Ok(report) => Outcome::Succeeded {
+            artifacts: report
+                .evidence
+                .as_deref()
+                .map(evidence_artifacts)
+                .unwrap_or_default(),
             run_id: report.run_id,
+            rows_read: report.rows_read as u64,
             rows_written: report.rows_written as u64,
         },
         Err(errors) => Outcome::Failed {
@@ -165,6 +171,30 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
                 .join("; "),
         },
     }
+}
+
+/// The evidence bundle's files, to keep with the job. A file that cannot be
+/// read is reported and left out: the run itself succeeded.
+fn evidence_artifacts(directory: &std::path::Path) -> Vec<Artifact> {
+    [
+        ("evidence.json", "application/json"),
+        ("evidence.html", "text/html; charset=utf-8"),
+    ]
+    .into_iter()
+    .filter_map(
+        |(name, media_type)| match std::fs::read_to_string(directory.join(name)) {
+            Ok(content) => Some(Artifact {
+                name: name.to_owned(),
+                media_type: media_type.to_owned(),
+                content,
+            }),
+            Err(error) => {
+                eprintln!("warning: {name} not kept with the job: {error}");
+                None
+            }
+        },
+    )
+    .collect()
 }
 
 /// Ticks the scheduler every `interval` (once with `once`); returns the

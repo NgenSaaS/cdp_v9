@@ -193,7 +193,9 @@ fn queue_leases_retries_and_cancellation() {
     assert_eq!(control.reap().unwrap(), 1);
     let stale = Outcome::Succeeded {
         run_id: "late".into(),
+        rows_read: 0,
         rows_written: 0,
+        artifacts: vec![],
     };
     assert!(
         !control.complete(&job, "w1", &stale).unwrap(),
@@ -304,6 +306,66 @@ fn workers_run_dependencies_in_order_and_retry_failures() {
     );
     assert!(dir.join("report.parquet").exists());
     drop(control);
+    drop_schema(&url, &schema);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_database_from_the_previous_release_migrates_in_place() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = schema("migrate");
+    let dir = std::env::temp_dir().join(format!("cdp-migrate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut control = Control::connect(&url, &schema).unwrap();
+    register(
+        &mut control,
+        &pipeline(
+            &dir,
+            "kept",
+            "orders.csv",
+            "  schedule: { cron: '0 2 * * *' }\n",
+        ),
+        Utc::now(),
+    );
+    let job = control.trigger("kept", Utc::now()).unwrap();
+    drop(control);
+    // Roll the schema back to migration 1, as the first release left it.
+    let mut admin = connectors::pg::connect(&url, &serde_json::Value::Null)
+        .unwrap()
+        .0;
+    admin
+        .batch_execute(&format!(
+            "DROP TABLE {schema}.artifacts;
+             ALTER TABLE {schema}.jobs DROP COLUMN rows_read;
+             DELETE FROM {schema}.migrations WHERE version > 1;"
+        ))
+        .unwrap();
+    // Two processes upgrading at once: one applies, the other finds it done.
+    let upgrades: Vec<_> = (0..2)
+        .map(|_| {
+            let (url, schema) = (url.clone(), schema.clone());
+            std::thread::spawn(move || Control::connect(&url, &schema).map(|_| ()))
+        })
+        .collect();
+    for upgrade in upgrades {
+        upgrade.join().unwrap().unwrap();
+    }
+    let mut control = Control::connect(&url, &schema).unwrap();
+    let row = control.job(job).unwrap();
+    assert_eq!((row.pipeline.as_str(), row.rows_read), ("kept", None));
+    assert_eq!(control.artifacts(job).unwrap(), []);
+    let versions: Vec<i32> = admin
+        .query(
+            &format!("SELECT version FROM {schema}.migrations ORDER BY version"),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(versions, [1, 2]);
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);
 }
