@@ -9,41 +9,107 @@
 //! follows the exit code (invalid 422, unavailable 503, busy 409) and
 //! unknown pipelines, runs and artifacts are 404.
 //!
-//! Until OIDC and roles arrive (E8-4), the API serves loopback only unless
-//! a bearer token is set (`CDP_API_TOKEN`), which every `/v1` call must
-//! then present.
+//! Every `/v1` call presents a bearer token: an OIDC access token whose
+//! roles claim decides what it may do ([`crate::auth`]), or the shared
+//! `CDP_API_TOKEN`. Without either configured the API serves loopback only.
+//! Each [`Route`] names the permission it needs; privileged routes are
+//! audited before they run and again with their outcome, and refused
+//! requests are audited too (E8-5). A request that cannot be audited does
+//! not run.
+use crate::auth::{Oidc, Permission, Principal, Role};
 use crate::control_plane::ControlDb;
 use crate::views;
 use axum::Router;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Extension, MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use control::Control;
+use control::audit::{AuditEntry, AuditOutcome, AuditQuery};
 use platform_core::Diagnostic;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-/// Every route, as `(method, path)`; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [(&str, &str); 16] = [
-    ("get", "/healthz"),
-    ("get", "/readyz"),
-    ("get", "/v1/openapi.json"),
-    ("post", "/v1/validate"),
-    ("post", "/v1/plan"),
-    ("get", "/v1/pipelines"),
-    ("post", "/v1/pipelines"),
-    ("get", "/v1/pipelines/{name}"),
-    ("get", "/v1/pipelines/{name}/versions/{version}"),
-    ("post", "/v1/pipelines/{name}/runs"),
-    ("post", "/v1/pipelines/{name}/pause"),
-    ("post", "/v1/pipelines/{name}/resume"),
-    ("get", "/v1/runs"),
-    ("get", "/v1/runs/{id}"),
-    ("post", "/v1/runs/{id}/cancel"),
-    ("get", "/v1/runs/{id}/artifacts/{artifact}"),
+/// A route: what it needs, and the audit action it records if privileged.
+#[derive(Clone, Copy, Debug)]
+pub struct Route {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub permission: Permission,
+    pub action: Option<&'static str>,
+}
+
+const fn route(
+    method: &'static str,
+    path: &'static str,
+    permission: Permission,
+    action: Option<&'static str>,
+) -> Route {
+    Route {
+        method,
+        path,
+        permission,
+        action,
+    }
+}
+
+/// Every route; the `OpenAPI` document lists exactly these.
+pub const ROUTES: [Route; 18] = [
+    route("get", "/healthz", Permission::Public, None),
+    route("get", "/readyz", Permission::Public, None),
+    route("get", "/v1/openapi.json", Permission::Read, None),
+    route("get", "/v1/me", Permission::Read, None),
+    route("post", "/v1/validate", Permission::Read, None),
+    route("post", "/v1/plan", Permission::Read, None),
+    route("get", "/v1/pipelines", Permission::Read, None),
+    route(
+        "post",
+        "/v1/pipelines",
+        Permission::Register,
+        Some("pipeline.register"),
+    ),
+    route("get", "/v1/pipelines/{name}", Permission::Read, None),
+    route(
+        "get",
+        "/v1/pipelines/{name}/versions/{version}",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "post",
+        "/v1/pipelines/{name}/runs",
+        Permission::Operate,
+        Some("run.trigger"),
+    ),
+    route(
+        "post",
+        "/v1/pipelines/{name}/pause",
+        Permission::Operate,
+        Some("schedule.pause"),
+    ),
+    route(
+        "post",
+        "/v1/pipelines/{name}/resume",
+        Permission::Operate,
+        Some("schedule.resume"),
+    ),
+    route("get", "/v1/runs", Permission::Read, None),
+    route("get", "/v1/runs/{id}", Permission::Read, None),
+    route(
+        "post",
+        "/v1/runs/{id}/cancel",
+        Permission::Operate,
+        Some("run.cancel"),
+    ),
+    route(
+        "get",
+        "/v1/runs/{id}/artifacts/{artifact}",
+        Permission::Read,
+        None,
+    ),
+    route("get", "/v1/audit", Permission::Audit, Some("audit.read")),
 ];
 
 /// The `OpenAPI` 3.1 description of the API.
@@ -55,11 +121,13 @@ const MAX_LIMIT: i64 = 500;
 const IDLE_CONNECTIONS: usize = 8;
 
 /// Settings for [`router`] and [`serve`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ApiOptions {
     pub db: ControlDb,
-    /// The bearer token `/v1` calls must present, if any.
+    /// A shared bearer token that acts as admin, if any.
     pub token: Option<String>,
+    /// OIDC access-token verification, if configured.
+    pub oidc: Option<Arc<Oidc>>,
 }
 
 /// Control-database connections, reused between requests.
@@ -105,6 +173,7 @@ impl Drop for Pool {
 struct ApiState {
     pool: Pool,
     token: Option<String>,
+    oidc: Option<Arc<Oidc>>,
 }
 
 type Shared = Arc<ApiState>;
@@ -131,8 +200,9 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
     match first.map(|d| d.code.as_str()) {
         Some("PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404") => StatusCode::NOT_FOUND,
         Some("PLAT-CTL-004") => StatusCode::CONFLICT,
-        Some("PLAT-CTL-001") => StatusCode::SERVICE_UNAVAILABLE,
+        Some("PLAT-CTL-001" | "PLAT-API-503") => StatusCode::SERVICE_UNAVAILABLE,
         Some("PLAT-API-401") => StatusCode::UNAUTHORIZED,
+        Some("PLAT-API-403") => StatusCode::FORBIDDEN,
         _ => match crate::exit::code(diagnostics) {
             crate::exit::INVALID | crate::exit::DATA_REJECTED => StatusCode::UNPROCESSABLE_ENTITY,
             crate::exit::UNAVAILABLE => StatusCode::SERVICE_UNAVAILABLE,
@@ -144,8 +214,27 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (status_for(&self.0), axum::Json(views::failed(&self.0))).into_response()
+        let detail = self
+            .0
+            .iter()
+            .find(|d| d.is_error())
+            .map(|d| AuditDetail(d.code.clone()));
+        let mut response =
+            (status_for(&self.0), axum::Json(views::failed(&self.0))).into_response();
+        if let Some(detail) = detail {
+            response.extensions_mut().insert(detail);
+        }
+        response
     }
+}
+
+/// What a privileged handler reports for the audit log (on the response).
+#[derive(Clone, Debug)]
+struct AuditDetail(String);
+
+fn with_detail(mut response: Response, detail: String) -> Response {
+    response.extensions_mut().insert(AuditDetail(detail));
+    response
 }
 
 type ApiResult = Result<Response, ApiError>;
@@ -188,29 +277,30 @@ pub fn router(options: &ApiOptions) -> Router {
             idle: Mutex::new(Vec::new()),
         },
         token: options.token.clone(),
+        oidc: options.oidc.clone(),
     });
-    let v1 = Router::new()
-        .route("/openapi.json", get(openapi))
-        .route("/validate", post(validate))
-        .route("/plan", post(plan))
-        .route("/pipelines", get(list_pipelines).post(register))
-        .route("/pipelines/{name}", get(pipeline))
-        .route("/pipelines/{name}/versions/{version}", get(version))
-        .route("/pipelines/{name}/runs", post(trigger))
-        .route("/pipelines/{name}/pause", post(pause))
-        .route("/pipelines/{name}/resume", post(resume))
-        .route("/runs", get(runs))
-        .route("/runs/{id}", get(run))
-        .route("/runs/{id}/cancel", post(cancel))
-        .route("/runs/{id}/artifacts/{artifact}", get(artifact))
-        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
     Router::new()
         .route(
             "/healthz",
             get(|| async { axum::Json(json!({ "status": "ok" })) }),
         )
         .route("/readyz", get(ready))
-        .nest("/v1", v1)
+        .route("/v1/openapi.json", get(openapi))
+        .route("/v1/me", get(me))
+        .route("/v1/validate", post(validate))
+        .route("/v1/plan", post(plan))
+        .route("/v1/pipelines", get(list_pipelines).post(register))
+        .route("/v1/pipelines/{name}", get(pipeline))
+        .route("/v1/pipelines/{name}/versions/{version}", get(version))
+        .route("/v1/pipelines/{name}/runs", post(trigger))
+        .route("/v1/pipelines/{name}/pause", post(pause))
+        .route("/v1/pipelines/{name}/resume", post(resume))
+        .route("/v1/runs", get(runs))
+        .route("/v1/runs/{id}", get(run))
+        .route("/v1/runs/{id}/cancel", post(cancel))
+        .route("/v1/runs/{id}/artifacts/{artifact}", get(artifact))
+        .route("/v1/audit", get(audit_log))
+        .route_layer(middleware::from_fn_with_state(state.clone(), guard))
         .fallback(|| async {
             ApiError::from(
                 Diagnostic::invalid("path", "no such route; see /v1/openapi.json")
@@ -225,26 +315,197 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-async fn authenticate(
+/// Who is calling: the shared token, or a verified OIDC access token.
+async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Diagnostic> {
+    if state.token.is_none() && state.oidc.is_none() {
+        // No authentication configured: `serve` allows this on loopback only.
+        return Ok(Principal {
+            subject: "local".into(),
+            role: Role::Admin,
+        });
+    }
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| {
+            Diagnostic::invalid("authorization", "a bearer token is required")
+                .with_code("PLAT-API-401")
+        })?
+        .to_owned();
+    if let Some(token) = &state.token
+        && same(presented.as_bytes(), token.as_bytes())
+    {
+        return Ok(Principal {
+            subject: "token".into(),
+            role: Role::Admin,
+        });
+    }
+    let Some(oidc) = state.oidc.clone() else {
+        return Err(
+            Diagnostic::invalid("authorization", "the bearer token is not valid")
+                .with_code("PLAT-API-401"),
+        );
+    };
+    // Verifying may refetch the issuer's keys: a blocking call.
+    let verified = blocking(move || Ok(oidc.verify(&presented))).await;
+    match verified {
+        Ok(result) => result,
+        Err(error) => Err(error.0.into_iter().next().unwrap_or_else(|| {
+            Diagnostic::invalid("authorization", "the token could not be checked")
+                .with_code("PLAT-API-503")
+        })),
+    }
+}
+
+fn audit_entry(
+    principal: Option<&Principal>,
+    action: &str,
+    resource: &str,
+    outcome: AuditOutcome,
+    detail: Option<String>,
+) -> AuditEntry {
+    AuditEntry {
+        actor: principal.map_or_else(|| "anonymous".to_owned(), |p| p.subject.clone()),
+        role: principal.map(|p| p.role.as_str().to_owned()),
+        action: action.to_owned(),
+        resource: resource.to_owned(),
+        outcome,
+        detail,
+        source: "api".to_owned(),
+    }
+}
+
+/// Writes an entry; reports (but does not fail on) an outcome that cannot be written.
+async fn record(state: &Shared, entry: AuditEntry) -> Result<(), ApiError> {
+    with_control(state, move |c| c.audit(&entry))
+        .await
+        .map(|_| ())
+}
+
+/// Authenticates, authorises and audits every routed request.
+async fn guard(
     State(state): State<Shared>,
-    headers: HeaderMap,
-    request: Request,
+    matched: MatchedPath,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    if let Some(token) = &state.token {
-        let presented = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "));
-        if !presented.is_some_and(|p| same(p.as_bytes(), token.as_bytes())) {
-            return ApiError::from(
-                Diagnostic::invalid("authorization", "a valid bearer token is required")
-                    .with_code("PLAT-API-401"),
+    let method = request.method().as_str().to_ascii_lowercase();
+    let Some(route) = ROUTES
+        .iter()
+        .find(|r| r.method == method && r.path == matched.as_str())
+    else {
+        // Every routed path is in ROUTES (tested); refuse rather than guess.
+        return ApiError::from(
+            Diagnostic::invalid("path", "route has no permission").with_code("PLAT-API-500"),
+        )
+        .into_response();
+    };
+    if route.permission == Permission::Public {
+        return next.run(request).await;
+    }
+    let resource = request.uri().path().to_owned();
+    let action = route.action.unwrap_or("request");
+    let principal = match principal(&state, request.headers()).await {
+        Ok(principal) if principal.role.allows(route.permission) => principal,
+        Ok(principal) => {
+            let refusal = Diagnostic::invalid(
+                "authorization",
+                format!(
+                    "{} is {} and {} {} needs {}",
+                    principal.subject,
+                    principal.role.as_str(),
+                    method.to_uppercase(),
+                    route.path,
+                    route.permission.least_role().map_or("", Role::as_str)
+                ),
             )
-            .into_response();
+            .with_code("PLAT-API-403");
+            return refuse(&state, Some(&principal), action, &resource, refusal).await;
+        }
+        Err(refusal) => return refuse(&state, None, action, &resource, refusal).await,
+    };
+    if route.action.is_some() {
+        let intent = audit_entry(
+            Some(&principal),
+            action,
+            &resource,
+            AuditOutcome::Allowed,
+            None,
+        );
+        if let Err(error) = record(&state, intent).await {
+            // Never act without a record of it.
+            return error.into_response();
         }
     }
-    next.run(request).await
+    request.extensions_mut().insert(principal.clone());
+    let response = next.run(request).await;
+    if route.action.is_some() {
+        let outcome = if response.status().is_success() {
+            AuditOutcome::Succeeded
+        } else {
+            AuditOutcome::Failed
+        };
+        let detail = response
+            .extensions()
+            .get::<AuditDetail>()
+            .map_or_else(|| response.status().as_str().to_owned(), |d| d.0.clone());
+        let entry = audit_entry(Some(&principal), action, &resource, outcome, Some(detail));
+        if let Err(error) = record(&state, entry).await {
+            eprintln!(
+                "warning: {action} on {resource} ran but its outcome was not audited: {}",
+                error.0.first().map(ToString::to_string).unwrap_or_default()
+            );
+        }
+    }
+    response
+}
+
+/// Audits a refused request and answers it.
+async fn refuse(
+    state: &Shared,
+    principal: Option<&Principal>,
+    action: &str,
+    resource: &str,
+    refusal: Diagnostic,
+) -> Response {
+    let entry = audit_entry(
+        principal,
+        action,
+        resource,
+        AuditOutcome::Denied,
+        Some(refusal.code.clone()),
+    );
+    if let Err(error) = record(state, entry).await {
+        eprintln!(
+            "warning: a refused request to {resource} was not audited: {}",
+            error.0.first().map(ToString::to_string).unwrap_or_default()
+        );
+    }
+    ApiError::from(refusal).into_response()
+}
+
+async fn me(Extension(principal): Extension<Principal>) -> Response {
+    ok(json!({ "subject": principal.subject, "role": principal.role.as_str() }))
+}
+
+#[derive(serde::Deserialize)]
+struct AuditParams {
+    actor: Option<String>,
+    action: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn audit_log(State(state): State<Shared>, Query(params): Query<AuditParams>) -> ApiResult {
+    let query = AuditQuery {
+        actor: params.actor,
+        action: params.action,
+        limit: params.limit.unwrap_or(100).clamp(1, MAX_LIMIT),
+    };
+    let entries = with_control(&state, move |c| c.audit_log(&query)).await?;
+    Ok(ok(entries.iter().map(views::audit).collect()))
 }
 
 async fn ready(State(state): State<Shared>) -> ApiResult {
@@ -285,7 +546,20 @@ async fn register(State(state): State<Shared>, body: String) -> ApiResult {
     } else {
         StatusCode::OK
     };
-    Ok((status, axum::Json(views::registered(&registered))).into_response())
+    let detail = format!(
+        "{} v{}{}",
+        registered.name,
+        registered.version,
+        if registered.changed {
+            ""
+        } else {
+            " (unchanged)"
+        }
+    );
+    Ok(with_detail(
+        (status, axum::Json(views::registered(&registered))).into_response(),
+        detail,
+    ))
 }
 
 async fn list_pipelines(State(state): State<Shared>) -> ApiResult {
@@ -320,7 +594,10 @@ async fn trigger(State(state): State<Shared>, Path(name): Path<String>) -> ApiRe
         c.job(id)
     })
     .await?;
-    Ok((StatusCode::ACCEPTED, axum::Json(views::job(&job, None))).into_response())
+    Ok(with_detail(
+        (StatusCode::ACCEPTED, axum::Json(views::job(&job, None))).into_response(),
+        format!("job {} v{}", job.id, job.version),
+    ))
 }
 
 async fn set_enabled(state: &Shared, name: String, enabled: bool) -> ApiResult {
@@ -389,10 +666,12 @@ async fn artifact(State(state): State<Shared>, Path((id, name)): Path<(i64, Stri
 /// Returns `PLAT-API-001` for a non-loopback address without a token, or a
 /// control-database or listener diagnostic.
 pub fn serve(listen: SocketAddr, options: &ApiOptions) -> Result<(), Diagnostic> {
-    if !listen.ip().is_loopback() && options.token.is_none() {
+    if !listen.ip().is_loopback() && options.token.is_none() && options.oidc.is_none() {
         return Err(Diagnostic::invalid(
             "listen",
-            format!("{listen} is not a loopback address; set CDP_API_TOKEN to serve it"),
+            format!(
+                "{listen} is not a loopback address; configure OIDC (CDP_OIDC_ISSUER) or CDP_API_TOKEN to serve it"
+            ),
         )
         .with_code("PLAT-API-001"));
     }
@@ -463,7 +742,7 @@ mod tests {
         documented.sort();
         let mut routed: Vec<(String, String)> = ROUTES
             .iter()
-            .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+            .map(|r| (r.method.to_owned(), r.path.to_owned()))
             .collect();
         routed.sort();
         assert_eq!(documented, routed);

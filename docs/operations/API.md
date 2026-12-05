@@ -11,14 +11,55 @@ pipeline-cli serve --listen 0.0.0.0:8080
 ```
 
 - The API queues runs; `pipeline-cli worker` processes execute them, as for scheduled runs.
-- It refuses a non-loopback address without a token (`PLAT-API-001`). With a token, every `/v1` call must send `Authorization: Bearer <token>`. OIDC login and roles replace the shared token in E8-4.
+- It refuses a non-loopback address unless OIDC or a shared token is configured (`PLAT-API-001`). On loopback with neither, every caller is a local admin.
 - `GET /healthz` answers while the process runs; `GET /readyz` also checks the control database. Neither needs the token.
 - `SIGTERM` or Ctrl-C stops it after in-flight requests finish.
+
+## Access control (E8-4)
+
+Every `/v1` call sends `Authorization: Bearer <token>`: an OIDC access token from the configured issuer, or the shared `CDP_API_TOKEN`.
+
+```sh
+export CDP_OIDC_ISSUER=https://login.example.com/realms/cdp   # discovery and keys are read from here
+export CDP_OIDC_AUDIENCE=cdp                                 # the aud claim tokens must carry
+export CDP_OIDC_ROLES_CLAIM=realm_access.roles               # default: roles
+export CDP_OIDC_ROLE_MAP=admin=cdp-admins,engineer=cdp-engineers,operator=cdp-ops,viewer=cdp-users
+```
+
+| Role | May |
+| --- | --- |
+| viewer | read pipelines, versions, runs and evidence; validate and plan documents; `GET /v1/me` |
+| operator | as viewer, and queue, cancel, pause and resume runs |
+| engineer | as operator, and register pipeline versions |
+| admin | as engineer, and read the audit log |
+
+- **Tokens:** the signature must verify against the issuer's published keys (RS256/384/512, PS256, ES256/384 or EdDSA; never HMAC or unsigned), with `iss`, `aud`, `sub` and `exp` present and valid (60 s clock skew). An unknown key id makes the API refetch the issuer's keys, so key rotation needs no restart.
+- **Roles:** the roles claim is a list or a space-separated string. Without a role map its values are role names; with one, they are mapped. The highest role wins. A token with no role is refused with 403.
+- **Shared token:** `CDP_API_TOKEN` acts as admin, as actor `token`. Keep it for break-glass access and automation without an identity provider.
+- The issuer must use HTTPS, except on this machine.
+- Each endpoint's role is in the OpenAPI document as `x-required-role`.
+
+## Audit log (E8-5)
+
+The control database keeps an append-only, hash-chained log of privileged actions.
+
+- **What is recorded:** registering, queueing, cancelling, pausing and resuming (`pipeline.register`, `run.trigger`, `run.cancel`, `schedule.pause`, `schedule.resume`), reading the audit log (`audit.read`), and every refused request (`denied`, with `PLAT-API-401` or `PLAT-API-403`). The scheduler records each run it queues (`run.schedule`).
+- **When:** an `allowed` entry is written before the action runs, and a `succeeded` or `failed` entry with its outcome after. If the first entry cannot be written, the action does not run.
+- **Who:** the token's `sub` and role for the API; for the CLI, `CDP_ACTOR` or the operating-system user, with source `cli`.
+- **Append-only:** the table rejects `UPDATE`, `DELETE` and `TRUNCATE`. Each entry's SHA-256 hash covers the entry and the previous hash, so a change made with the trigger disabled is detected:
+
+```sh
+pipeline-cli audit --limit 20              # newest first; --actor, --action, --json
+pipeline-cli audit --verify                # PLAT-AUDIT-001 names the first entry that does not match
+```
+
+`GET /v1/audit?actor=&action=&limit=` (admin) returns the same entries.
 
 ## Endpoints
 
 | Method | Path | Same as |
 | --- | --- | --- |
+| GET | `/v1/me` | — (the caller and their role) |
 | POST | `/v1/validate` (YAML body) | `pipeline-cli validate --json` |
 | POST | `/v1/plan` (YAML body) | `pipeline-cli explain --json` |
 | GET | `/v1/pipelines` | — |
@@ -30,6 +71,7 @@ pipeline-cli serve --listen 0.0.0.0:8080
 | GET | `/v1/runs?pipeline=&limit=` | `pipeline-cli jobs --json` |
 | GET | `/v1/runs/{id}` | — (includes the artifacts kept) |
 | POST | `/v1/runs/{id}/cancel` | `pipeline-cli cancel --json` |
+| GET | `/v1/audit` | `pipeline-cli audit --json` |
 | GET | `/v1/runs/{id}/artifacts/{name}` | the run's `evidence.json` or `evidence.html` |
 
 ## Errors
@@ -42,11 +84,12 @@ A failure is the CLI's `--json` failure document:
 
 | Status | When |
 | --- | --- |
-| 401 | missing or wrong bearer token (`PLAT-API-401`) |
+| 401 | missing, invalid or expired token (`PLAT-API-401`) |
+| 403 | the caller's role does not allow the call (`PLAT-API-403`) |
 | 404 | unknown pipeline, version, run, artifact or route |
 | 409 | the run is not queued (cancel), or another run holds the lease |
 | 422 | invalid document, configuration or secret; data rejected |
-| 503 | the control database or a connector is unavailable |
+| 503 | the control database, a connector or the identity provider is unavailable |
 | 500 | anything else |
 
 Diagnostics are redacted, as in CLI output, and artifacts are stored with registered secrets removed.

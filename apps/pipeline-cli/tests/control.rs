@@ -337,7 +337,9 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         .0;
     admin
         .batch_execute(&format!(
-            "DROP TABLE {schema}.artifacts;
+            "DROP TABLE {schema}.audit_log;
+             DROP FUNCTION {schema}.audit_log_append_only();
+             DROP TABLE {schema}.artifacts;
              ALTER TABLE {schema}.jobs DROP COLUMN rows_read;
              DELETE FROM {schema}.migrations WHERE version > 1;"
         ))
@@ -365,7 +367,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         .iter()
         .map(|r| r.get(0))
         .collect();
-    assert_eq!(versions, [1, 2]);
+    assert_eq!(versions, [1, 2, 3]);
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);
 }

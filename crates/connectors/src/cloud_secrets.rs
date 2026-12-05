@@ -33,9 +33,18 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// HTTPS everywhere except link-local metadata endpoints and localhost.
-fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).build()
+/// An HTTP client that verifies TLS with the operating system's trust
+/// store. ureq never picks native-tls by default: without the connector,
+/// every `https://` call would fail.
+#[must_use]
+pub fn agent(timeout: Duration) -> ureq::Agent {
+    let builder = ureq::AgentBuilder::new().timeout(timeout);
+    match ureq::native_tls::TlsConnector::new() {
+        Ok(tls) => builder.tls_connector(std::sync::Arc::new(tls)),
+        // No usable trust store: HTTPS calls then fail with a clear transport error.
+        Err(_) => builder,
+    }
+    .build()
 }
 
 fn check_https(url: &str) -> Result<(), Diagnostic> {
@@ -913,6 +922,28 @@ impl SecretProvider for GcpSecretManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_speaks_tls() {
+        // A server that accepts and hangs up: with a TLS backend the call
+        // fails in the handshake, without one it never tries.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || drop(listener.accept()));
+        let error = agent(Duration::from_secs(5))
+            .get(&format!("https://127.0.0.1:{port}/"))
+            .call()
+            .unwrap_err();
+        let _ = server.join();
+        let ureq::Error::Transport(transport) = error else {
+            panic!("expected a transport error");
+        };
+        assert_ne!(
+            transport.kind(),
+            ureq::ErrorKind::UnknownScheme,
+            "{transport}"
+        );
+    }
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 

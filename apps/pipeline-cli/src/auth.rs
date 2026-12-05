@@ -1,0 +1,400 @@
+//! Who may call the API (E8-4): OIDC access tokens, roles and permissions.
+//!
+//! | Role | May |
+//! | --- | --- |
+//! | viewer | read pipelines, runs and evidence; validate and plan documents |
+//! | operator | as viewer, and queue, cancel, pause and resume runs |
+//! | engineer | as operator, and register pipeline versions |
+//! | admin | as engineer, and read the audit log |
+//!
+//! A caller's role comes from a claim of their access token (`roles` by
+//! default; a dotted path such as `realm_access.roles` for Keycloak),
+//! either named after the roles or mapped from the identity provider's
+//! groups. The highest role wins. A shared `CDP_API_TOKEN`, if set, acts
+//! as admin, for break-glass and automation without an identity provider.
+use jsonwebtoken::jwk::JwkSet;
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use platform_core::Diagnostic;
+use serde_json::Value;
+use std::sync::RwLock;
+use std::time::{Duration, Instant};
+
+/// A role, in increasing order of power.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Viewer,
+    Operator,
+    Engineer,
+    Admin,
+}
+
+impl Role {
+    pub const ALL: [Self; 4] = [Self::Viewer, Self::Operator, Self::Engineer, Self::Admin];
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.as_str() == text)
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Viewer => "viewer",
+            Self::Operator => "operator",
+            Self::Engineer => "engineer",
+            Self::Admin => "admin",
+        }
+    }
+
+    /// Whether this role holds `permission`.
+    #[must_use]
+    pub fn allows(self, permission: Permission) -> bool {
+        permission.least_role().is_none_or(|least| self >= least)
+    }
+}
+
+/// What a route needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    /// No authentication (health checks).
+    Public,
+    /// Read, validate and plan.
+    Read,
+    /// Queue, cancel, pause and resume runs.
+    Operate,
+    /// Register pipeline versions.
+    Register,
+    /// Read the audit log.
+    Audit,
+}
+
+impl Permission {
+    /// The least role that holds it; `None` for public routes.
+    #[must_use]
+    pub fn least_role(self) -> Option<Role> {
+        match self {
+            Self::Public => None,
+            Self::Read => Some(Role::Viewer),
+            Self::Operate => Some(Role::Operator),
+            Self::Register => Some(Role::Engineer),
+            Self::Audit => Some(Role::Admin),
+        }
+    }
+}
+
+/// An authenticated caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Principal {
+    pub subject: String,
+    pub role: Role,
+}
+
+/// How OIDC access tokens are checked.
+#[derive(Clone, Debug)]
+pub struct OidcConfig {
+    /// The issuer URL; its discovery document names the signing keys.
+    pub issuer: String,
+    /// The audience tokens must be issued for.
+    pub audience: String,
+    /// The claim holding roles or groups; dots descend into objects.
+    pub roles_claim: String,
+    /// Claim value → role. Empty: claim values are role names.
+    pub role_map: Vec<(String, Role)>,
+}
+
+/// Parses `admin=cdp-admins,engineer=cdp-engineers`.
+///
+/// # Errors
+/// Returns `PLAT-CONFIG-` diagnostic for an entry that is not `role=value`.
+pub fn parse_role_map(text: &str) -> Result<Vec<(String, Role)>, Diagnostic> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (role, value) = entry.split_once('=').unwrap_or((entry, ""));
+            match (Role::parse(role.trim()), value.trim()) {
+                (Some(role), value) if !value.is_empty() => Ok((value.to_owned(), role)),
+                _ => Err(Diagnostic::invalid(
+                    "oidc.role_map",
+                    format!("'{entry}' is not role=value with a role of viewer, operator, engineer or admin"),
+                )
+                .with_code("PLAT-CONFIG-030")),
+            }
+        })
+        .collect()
+}
+
+/// Signing algorithms accepted: asymmetric only, never `none` or HMAC.
+const ALGORITHMS: [Algorithm; 7] = [
+    Algorithm::RS256,
+    Algorithm::RS384,
+    Algorithm::RS512,
+    Algorithm::PS256,
+    Algorithm::ES256,
+    Algorithm::ES384,
+    Algorithm::EdDSA,
+];
+/// Keys are refetched at most this often for an unknown key id (rotation).
+const REFRESH_AT_MOST_EVERY: Duration = Duration::from_secs(30);
+/// Clock skew tolerated on `exp` and `nbf`.
+const LEEWAY_SECONDS: u64 = 60;
+
+fn unauthorized(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::invalid("authorization", message).with_code("PLAT-API-401")
+}
+
+fn unavailable(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::invalid("oidc", message).with_code("PLAT-API-503")
+}
+
+/// Verifies access tokens against an issuer's published keys.
+pub struct Oidc {
+    config: OidcConfig,
+    jwks_uri: String,
+    agent: ureq::Agent,
+    keys: RwLock<(Instant, JwkSet)>,
+    refresh_every: Duration,
+}
+
+fn get_json(agent: &ureq::Agent, url: &str) -> Result<Value, Diagnostic> {
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|e| unavailable(format!("cannot fetch {url}: {e}")))?;
+    let text = response
+        .into_string()
+        .map_err(|e| unavailable(format!("cannot read {url}: {e}")))?;
+    serde_json::from_str(&text).map_err(|e| unavailable(format!("{url} is not JSON: {e}")))
+}
+
+/// HTTPS, except to this machine (a local identity provider in tests).
+fn check_url(url: &str) -> Result<(), Diagnostic> {
+    let local = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
+        .iter()
+        .any(|prefix| {
+            url.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+        });
+    if url.starts_with("https://") || local {
+        Ok(())
+    } else {
+        Err(
+            Diagnostic::invalid("oidc.issuer", format!("{url} must use https"))
+                .with_code("PLAT-TLS-001"),
+        )
+    }
+}
+
+impl Oidc {
+    /// Reads the issuer's discovery document and its keys.
+    ///
+    /// # Errors
+    /// Returns a diagnostic when the issuer cannot be reached or does not
+    /// describe itself as `config.issuer`.
+    pub fn discover(config: OidcConfig) -> Result<Self, Diagnostic> {
+        check_url(&config.issuer)?;
+        let agent = connectors::cloud_secrets::agent(Duration::from_secs(10));
+        let discovery = get_json(
+            &agent,
+            &format!(
+                "{}/.well-known/openid-configuration",
+                config.issuer.trim_end_matches('/')
+            ),
+        )?;
+        if discovery["issuer"].as_str() != Some(config.issuer.as_str()) {
+            return Err(unavailable(format!(
+                "the discovery document names issuer {}, not {}",
+                discovery["issuer"], config.issuer
+            )));
+        }
+        let jwks_uri = discovery["jwks_uri"]
+            .as_str()
+            .ok_or_else(|| unavailable("the discovery document has no jwks_uri"))?
+            .to_owned();
+        check_url(&jwks_uri)?;
+        let keys = Self::fetch_keys(&agent, &jwks_uri)?;
+        Ok(Self {
+            config,
+            jwks_uri,
+            agent,
+            keys: RwLock::new((Instant::now(), keys)),
+            refresh_every: REFRESH_AT_MOST_EVERY,
+        })
+    }
+
+    /// Sets how often an unknown key id may trigger a refetch (default 30 s).
+    #[must_use]
+    pub fn with_refresh_interval(mut self, every: Duration) -> Self {
+        self.refresh_every = every;
+        self
+    }
+
+    fn fetch_keys(agent: &ureq::Agent, uri: &str) -> Result<JwkSet, Diagnostic> {
+        serde_json::from_value(get_json(agent, uri)?)
+            .map_err(|e| unavailable(format!("{uri} is not a key set: {e}")))
+    }
+
+    fn key(&self, kid: &str) -> Result<DecodingKey, Diagnostic> {
+        let find = |set: &JwkSet| set.find(kid).map(DecodingKey::from_jwk);
+        let refresh_due = {
+            let keys = self
+                .keys
+                .read()
+                .map_err(|_| unavailable("key cache poisoned"))?;
+            if let Some(key) = find(&keys.1) {
+                return key.map_err(|e| unauthorized(format!("unusable key {kid}: {e}")));
+            }
+            keys.0.elapsed() >= self.refresh_every
+        };
+        if !refresh_due {
+            return Err(unauthorized(format!("no signing key {kid}")));
+        }
+        // The issuer may have rotated its keys.
+        let fresh = Self::fetch_keys(&self.agent, &self.jwks_uri)?;
+        let key = find(&fresh);
+        if let Ok(mut keys) = self.keys.write() {
+            *keys = (Instant::now(), fresh);
+        }
+        key.ok_or_else(|| unauthorized(format!("no signing key {kid}")))?
+            .map_err(|e| unauthorized(format!("unusable key {kid}: {e}")))
+    }
+
+    /// Checks a token's signature, issuer, audience and lifetime, and maps
+    /// its claims to a principal. Blocks when the keys need refetching.
+    ///
+    /// # Errors
+    /// Returns `PLAT-API-401` for a token that does not verify, and
+    /// `PLAT-API-403` for one that carries no role.
+    pub fn verify(&self, token: &str) -> Result<Principal, Diagnostic> {
+        let header = jsonwebtoken::decode_header(token)
+            .map_err(|e| unauthorized(format!("not a signed token: {e}")))?;
+        if !ALGORITHMS.contains(&header.alg) {
+            return Err(unauthorized(format!(
+                "algorithm {:?} is not accepted",
+                header.alg
+            )));
+        }
+        let kid = header
+            .kid
+            .ok_or_else(|| unauthorized("the token names no signing key (kid)"))?;
+        let key = self.key(&kid)?;
+        let mut validation = Validation::new(header.alg);
+        validation.set_issuer(&[&self.config.issuer]);
+        validation.set_audience(&[&self.config.audience]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        validation.leeway = LEEWAY_SECONDS;
+        validation.validate_nbf = true;
+        let claims = jsonwebtoken::decode::<Value>(token, &key, &validation)
+            .map_err(|e| unauthorized(format!("the token does not verify: {e}")))?
+            .claims;
+        let subject = claims["sub"].as_str().unwrap_or_default().to_owned();
+        let role = self.role(&claims).ok_or_else(|| {
+            Diagnostic::invalid(
+                "authorization",
+                format!("{subject} has no role in claim {}", self.config.roles_claim),
+            )
+            .with_code("PLAT-API-403")
+        })?;
+        Ok(Principal { subject, role })
+    }
+
+    /// The highest role the token's roles claim grants.
+    fn role(&self, claims: &Value) -> Option<Role> {
+        let claim = self
+            .config
+            .roles_claim
+            .split('.')
+            .try_fold(claims, |value, key| value.get(key))?;
+        let values: Vec<&str> = match claim {
+            Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
+            Value::String(text) => text.split_whitespace().collect(),
+            _ => Vec::new(),
+        };
+        values
+            .into_iter()
+            .filter_map(|value| {
+                if self.config.role_map.is_empty() {
+                    Role::parse(value)
+                } else {
+                    self.config
+                        .role_map
+                        .iter()
+                        .find(|(from, _)| from == value)
+                        .map(|(_, role)| *role)
+                }
+            })
+            .max()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_are_ordered_and_permissions_follow() {
+        assert!(Role::Admin.allows(Permission::Audit));
+        assert!(!Role::Engineer.allows(Permission::Audit));
+        assert!(Role::Engineer.allows(Permission::Register));
+        assert!(!Role::Operator.allows(Permission::Register));
+        assert!(Role::Operator.allows(Permission::Operate));
+        assert!(!Role::Viewer.allows(Permission::Operate));
+        assert!(Role::Viewer.allows(Permission::Read));
+        assert!(Role::Viewer.allows(Permission::Public));
+    }
+
+    #[test]
+    fn role_maps_parse_and_reject_unknown_roles() {
+        assert_eq!(
+            parse_role_map(" admin=cdp-admins, viewer = everyone ,").unwrap(),
+            [
+                ("cdp-admins".to_owned(), Role::Admin),
+                ("everyone".to_owned(), Role::Viewer)
+            ]
+        );
+        assert_eq!(parse_role_map("").unwrap(), []);
+        assert!(parse_role_map("root=x").is_err());
+        assert!(parse_role_map("admin").is_err());
+    }
+
+    fn oidc(roles_claim: &str, role_map: Vec<(String, Role)>) -> Oidc {
+        Oidc {
+            config: OidcConfig {
+                issuer: "https://idp".into(),
+                audience: "cdp".into(),
+                roles_claim: roles_claim.into(),
+                role_map,
+            },
+            jwks_uri: String::new(),
+            agent: ureq::agent(),
+            keys: RwLock::new((Instant::now(), JwkSet { keys: vec![] })),
+            refresh_every: REFRESH_AT_MOST_EVERY,
+        }
+    }
+
+    #[test]
+    fn the_highest_role_in_the_claim_wins() {
+        let claims = serde_json::json!({
+            "roles": ["viewer", "engineer", "unknown"],
+            "scope": "operator viewer",
+            "realm_access": { "roles": ["cdp-admins"] },
+        });
+        assert_eq!(oidc("roles", vec![]).role(&claims), Some(Role::Engineer));
+        assert_eq!(oidc("scope", vec![]).role(&claims), Some(Role::Operator));
+        let mapped = oidc(
+            "realm_access.roles",
+            vec![("cdp-admins".into(), Role::Admin)],
+        );
+        assert_eq!(mapped.role(&claims), Some(Role::Admin));
+        assert_eq!(oidc("groups", vec![]).role(&claims), None);
+    }
+
+    #[test]
+    fn issuers_use_https_except_on_this_machine() {
+        assert!(check_url("https://login.example.com/realm").is_ok());
+        assert!(check_url("http://127.0.0.1:8080").is_ok());
+        assert!(check_url("http://localhost/realms/x").is_ok());
+        assert!(check_url("http://localhost.evil.com").is_err());
+        assert!(check_url("http://idp.example.com").is_err());
+    }
+}

@@ -1,5 +1,6 @@
 //! The JSON documents the CLI's `--json` output and the REST API share, so
 //! both give the same answer to the same question (E9-2).
+use control::audit::AuditRecord;
 use control::queue::JobRow;
 use control::registry::Registered;
 use control::runs::{ArtifactRow, PipelineRow, VersionRow};
@@ -129,4 +130,21 @@ pub fn job(j: &JobRow, artifacts: Option<&[ArtifactRow]>) -> Value {
             .collect();
     }
     value
+}
+
+/// An audit-log entry.
+#[must_use]
+pub fn audit(r: &AuditRecord) -> Value {
+    json!({
+        "id": r.id,
+        "at": r.at.to_rfc3339(),
+        "actor": r.actor,
+        "role": r.role,
+        "action": r.action,
+        "resource": r.resource,
+        "outcome": r.outcome,
+        "detail": r.detail,
+        "source": r.source,
+        "hash": r.hash,
+    })
 }

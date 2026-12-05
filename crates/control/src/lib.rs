@@ -16,9 +16,12 @@
 //!
 //! * **Runs:** each job records its run id, row counts and timings; a
 //!   succeeded job keeps its evidence bundle as artifacts.
+//! * **Audit:** an append-only, hash-chained log of privileged actions
+//!   (E8-5).
 //!
 //! Every table lives in one schema (default `cdp_control`), created and
 //! migrated on connect.
+pub mod audit;
 pub mod queue;
 pub mod registry;
 pub mod runs;
@@ -111,6 +114,28 @@ CREATE TABLE {s}.artifacts (
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (job_id, name)
 );
+",
+    r"
+CREATE TABLE {s}.audit_log (
+    id bigserial PRIMARY KEY,
+    at timestamptz NOT NULL,
+    actor text NOT NULL,
+    role text,
+    action text NOT NULL,
+    resource text NOT NULL,
+    outcome text NOT NULL CHECK (outcome IN ('allowed', 'denied', 'succeeded', 'failed')),
+    detail text,
+    source text NOT NULL,
+    hash text NOT NULL
+);
+CREATE INDEX audit_log_actor ON {s}.audit_log (actor, id);
+CREATE FUNCTION {s}.audit_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'the audit log is append-only';
+END
+$$;
+CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON {s}.audit_log
+    FOR EACH STATEMENT EXECUTE FUNCTION {s}.audit_log_append_only();
 ",
 ];
 
