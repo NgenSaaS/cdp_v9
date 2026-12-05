@@ -231,6 +231,12 @@ source:
   - `upsert` (with `keys`) updates only rows whose values changed, so rerunning a completed run reports 0 rows affected.
   - `replace` stages the rows, then truncates and refills the target in the same transaction. An empty input empties the target.
   - `append` adds rows and is the only mode where a rerun duplicates.
+- **Backfill:** `pipeline-cli backfill pipeline.yaml --from 2026-11-01 --to 2026-12-01` reloads a range of an incremental source.
+  - The range is `from` inclusive and `to` exclusive. Leave out `--to` to read up to the latest row.
+  - The values are compared using the cursor column's own type.
+  - The live cursor is neither read nor moved, and the backfill holds its own lease, so scheduled runs carry on.
+  - The evidence bundle records the range.
+  - A backfill is refused when it would lose or duplicate loaded rows (`PLAT-BKF-002`): a `replace` sink, or a database sink without `keys`.
 
 ### Quality rules, evidence and reconciliation
 

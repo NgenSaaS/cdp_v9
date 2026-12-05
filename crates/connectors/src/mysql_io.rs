@@ -438,6 +438,19 @@ fn incremental_clause(
                 }
             }
         }
+        let mut joiner = if incremental.get("after").is_some_and(|v| !v.is_null()) {
+            " AND"
+        } else {
+            " WHERE"
+        };
+        let (from, to) = crate::files::range(incremental)?;
+        for (bound, operator) in [(from, ">="), (to, "<")] {
+            if let Some(value) = bound {
+                params.push(My::from(value));
+                let _ = write!(sql, "{joiner} {} {operator} ?", quote(column));
+                joiner = " AND";
+            }
+        }
         let _ = write!(sql, " ORDER BY {}", quote(column));
         return Ok(Some(column.to_owned()));
     }

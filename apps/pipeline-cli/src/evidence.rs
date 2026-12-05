@@ -109,6 +109,9 @@ pub struct Evidence {
     pub quarantine: Vec<String>,
     pub previous_checkpoint: Option<String>,
     pub committed_checkpoint: Option<String>,
+    /// The range of a backfill run; its cursor is never committed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backfill: Option<crate::Backfill>,
     pub sink_mode: String,
     pub sink_tls: Option<String>,
     pub reconciliation: Option<Reconciliation>,
@@ -269,6 +272,14 @@ impl Evidence {
             ),
         ] {
             let _ = write!(out, "<tr><td>{label}</td><td>{}</td></tr>", escape(&value));
+        }
+        if let Some(range) = &self.backfill {
+            let _ = write!(
+                out,
+                "<tr><td>Backfill range</td><td>from {} to {} (live cursor untouched)</td></tr>",
+                escape(&range.from),
+                escape(range.to.as_deref().unwrap_or("the latest row"))
+            );
         }
         if let Some(rate) = self.resources.rows_per_second {
             let _ = write!(out, "<tr><td>Rows per second</td><td>{rate}</td></tr>");

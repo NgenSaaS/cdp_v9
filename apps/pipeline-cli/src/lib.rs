@@ -228,6 +228,66 @@ pub struct RunOptions {
     /// and before the checkpoint was saved.
     #[doc(hidden)]
     pub fail_after_sink: bool,
+    /// Reload a range of an incremental source without touching its live
+    /// cursor (E6-5).
+    pub backfill: Option<Backfill>,
+}
+
+/// A backfill range over the incremental cursor: `from` inclusive, `to`
+/// exclusive (open-ended when absent).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Backfill {
+    pub from: String,
+    pub to: Option<String>,
+}
+
+impl Backfill {
+    /// Points the source at the range instead of the live cursor.
+    ///
+    /// # Errors
+    /// Returns a diagnostic when the source is not incremental, or when the
+    /// sink would lose or duplicate rows already loaded.
+    pub fn apply(&self, pipeline: &mut Pipeline) -> Result<(), Diagnostic> {
+        let sink = &pipeline.spec.sink;
+        let mode = sink.config.get("mode").and_then(Value::as_str);
+        if mode == Some("replace") {
+            return Err(Diagnostic::invalid(
+                "spec.sink.config.mode",
+                "a backfill into a replace sink would empty the table; use keys (upsert)",
+            )
+            .with_code("PLAT-BKF-002"));
+        }
+        let database =
+            ["postgresql", "mysql", "sqlserver", "odbc"].contains(&sink.connector.as_str());
+        if database && sink.config.get("keys").is_none() {
+            return Err(Diagnostic::invalid(
+                "spec.sink.config.keys",
+                "a backfill appends rows that may already be loaded; give the sink keys so it upserts",
+            )
+            .with_code("PLAT-BKF-002"));
+        }
+        let incremental = pipeline
+            .spec
+            .source
+            .config
+            .get_mut("incremental")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| {
+                Diagnostic::invalid(
+                    "spec.source.config.incremental",
+                    "a backfill needs an incremental source: its range is over the cursor column",
+                )
+                .with_code("PLAT-BKF-001")
+            })?;
+        incremental.remove("after");
+        incremental.remove("lookback");
+        incremental.insert("from".into(), Value::String(self.from.clone()));
+        match &self.to {
+            Some(to) => incremental.insert("to".into(), Value::String(to.clone())),
+            None => incremental.remove("to"),
+        };
+        Ok(())
+    }
 }
 
 impl Default for RunOptions {
@@ -237,6 +297,7 @@ impl Default for RunOptions {
             evidence_dir: std::env::var("CDP_EVIDENCE_DIR")
                 .map_or_else(|_| ".cdp-evidence".into(), Into::into),
             fail_after_sink: false,
+            backfill: None,
         }
     }
 }

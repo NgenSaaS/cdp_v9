@@ -731,3 +731,47 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+/// A backfill range on an incremental source (E6-5): `incremental.from`
+/// (inclusive) and `incremental.to` (exclusive), as text the database
+/// converts with the cursor column's type. A range replaces `after` and
+/// `lookback`, which follow the live cursor.
+///
+/// # Errors
+/// Returns a diagnostic when a range is combined with `after` or `lookback`.
+pub fn range(incremental: &Value) -> Result<(Option<String>, Option<String>), Diagnostic> {
+    let text = |key: &str| {
+        incremental
+            .get(key)
+            .filter(|v| !v.is_null())
+            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+    };
+    let (from, to) = (text("from"), text("to"));
+    if (from.is_some() || to.is_some()) && (text("after").is_some() || text("lookback").is_some()) {
+        return Err(Diagnostic::invalid(
+            "incremental.from",
+            "a range (from, to) replaces after and lookback; give one or the other",
+        ));
+    }
+    Ok((from, to))
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::range;
+    use serde_json::json;
+
+    #[test]
+    fn a_range_replaces_the_live_cursor() {
+        assert_eq!(
+            range(&json!({"column": "id", "from": 5, "to": "9"})).unwrap(),
+            (Some("5".into()), Some("9".into()))
+        );
+        assert_eq!(
+            range(&json!({"column": "id", "after": 3})).unwrap(),
+            (None, None)
+        );
+        assert!(range(&json!({"column": "id", "from": 5, "after": 3})).is_err());
+        assert!(range(&json!({"column": "t", "to": "x", "lookback": "1 hour"})).is_err());
+    }
+}
