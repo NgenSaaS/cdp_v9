@@ -32,6 +32,18 @@ pub struct StoredCheckpoint {
     pub rows: u64,
     /// RFC 3339 commit time.
     pub committed_at: String,
+    /// The columns the run wrote, for schema drift detection (E7-6);
+    /// absent in checkpoints from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Vec<ColumnSchema>>,
+}
+
+/// A written column: its name and Arrow type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnSchema {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub data_type: String,
 }
 
 /// Exclusive ownership of one pipeline's state for one run.
@@ -375,6 +387,7 @@ mod tests {
             fencing_token: lease.fencing_token,
             rows: 1,
             committed_at: "2024-01-01T00:00:00Z".into(),
+            schema: None,
         }
     }
 

@@ -253,6 +253,16 @@ source:
   - `upsert` (with `keys`) updates only rows whose values changed, so rerunning a completed run reports 0 rows affected.
   - `replace` stages the rows, then truncates and refills the target in the same transaction. An empty input empties the target.
   - `append` adds rows and is the only mode where a rerun duplicates.
+- **Schema drift:** every run checks its output columns against the last committed run's, before writing anything. Each checkpoint keeps the schema it wrote. The sink's `schema_drift` setting decides what happens:
+
+  | `schema_drift` | New column | Removed column | Type change |
+  | --- | --- | --- | --- |
+  | `warn` (default) | written | not written | written |
+  | `fail` | run fails (`PLAT-DRIFT-001`) | run fails | run fails |
+  | `ignore_new` | dropped | not written | run fails |
+  | `evolve` | added to the table as a nullable column (PostgreSQL, MySQL, SQL Server), then written | not written | run fails |
+
+  Every change is recorded in the evidence. Files and datasets simply carry the new columns.
 - **Backfill:** `pipeline-cli backfill pipeline.yaml --from 2026-11-01 --to 2026-12-01` reloads a range of an incremental source.
   - The range is `from` inclusive and `to` exclusive. Leave out `--to` to read up to the latest row.
   - The values are compared using the cursor column's own type.
