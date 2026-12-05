@@ -5,7 +5,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use pipeline_cli::api::{ApiOptions, ROUTES, router};
+use pipeline_cli::api::{ApiOptions, router};
 use pipeline_cli::auth::{Oidc, OidcConfig, Role};
 use pipeline_cli::control_plane::ControlDb;
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -299,6 +299,7 @@ async fn tokens_are_checked_for_signature_issuer_audience_lifetime_and_role() {
 #[cfg(feature = "it")]
 mod database {
     use super::*;
+    use pipeline_cli::api::ROUTES;
 
     fn database() -> Option<String> {
         let url = std::env::var("CDP_IT_PG_URL")
