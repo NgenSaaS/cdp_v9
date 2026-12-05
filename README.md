@@ -89,6 +89,28 @@ sink: { connector: parquet, config: { path: lake/orders-{run_id}.parquet, compre
 - **Archiving:** files move to the archive only after the sink and the checkpoint have committed, and the evidence bundle lists them.
 - **Parquet sink:** writes a temporary file and renames it into place on commit, so readers never see a half-written file.
 
+### Partitioned Parquet datasets
+
+```yaml
+sink:
+  connector: parquet
+  config:
+    path: s3://lake/orders          # a folder, local or object storage
+    partition_by: [region, order_date]
+    max_file_rows: 1000000          # default; also max_file_mb (256) and max_open_files (32)
+```
+
+This writes `region=North/order_date=2026-12-05/part-<run>-00000.parquet` files plus a manifest per run, `_manifests/<run>.json`.
+- **Layout:** Spark, Trino and DataFusion read the folders as Hive partitions. The partition columns live in the path, not in the files.
+- **No partial files:**
+  - Files are written under `_staging/`, which query engines ignore.
+  - At commit, each file moves into place whole, and the manifest goes last. Readers that follow manifests see a run entirely or not at all.
+  - A run that stops before its manifest is cleaned up by the next run. The evidence records this as `PLAT-SINK-002`.
+- **Writes are appends:**
+  - Each run adds its files.
+  - Nothing is overwritten, so a backfill into a dataset adds a second copy of its range. Delete the affected partitions first.
+  - A dataset should have one writing pipeline.
+
 ### Object storage: S3, MinIO, Azure and GCS
 
 Every file connector, and the Parquet sink, also takes an object URL as its `path`. A pipeline that runs on local disk runs unchanged on object storage.

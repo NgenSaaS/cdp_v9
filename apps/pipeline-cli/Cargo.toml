@@ -38,7 +38,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-datafusion = { version = "56", default-features = false }
+# Parquet lets tests read sink output the way a query engine would.
+datafusion = { version = "56", default-features = false, features = ["parquet"] }
+tokio.workspace = true
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }
 postgres = "0.19"
 

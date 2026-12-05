@@ -482,6 +482,31 @@ impl Iterator for ParquetReader {
     }
 }
 
+/// The sink's `compression`: `zstd` (default), `snappy`, `gzip` or `none`.
+///
+/// # Errors
+/// Returns a diagnostic for an unknown compression.
+pub fn compression(config: &Value) -> Result<parquet::basic::Compression, Diagnostic> {
+    Ok(
+        match config
+            .get("compression")
+            .and_then(Value::as_str)
+            .unwrap_or("zstd")
+        {
+            "zstd" => parquet::basic::Compression::ZSTD(parquet::basic::ZstdLevel::default()),
+            "snappy" => parquet::basic::Compression::SNAPPY,
+            "gzip" => parquet::basic::Compression::GZIP(parquet::basic::GzipLevel::default()),
+            "none" => parquet::basic::Compression::UNCOMPRESSED,
+            other => {
+                return Err(Diagnostic::invalid(
+                    "spec.sink.config.compression",
+                    format!("unknown compression '{other}'; use zstd, snappy, gzip or none"),
+                ));
+            }
+        },
+    )
+}
+
 /// Writes one Parquet file per run, atomically: rows go to a temporary file
 /// that replaces `path` only on commit. Config: `path` (may contain
 /// `{run_id}`), `compression` (`zstd` default, `snappy`, `gzip`, `none`).
@@ -504,22 +529,7 @@ impl ParquetSink {
             .and_then(Value::as_str)
             .ok_or_else(|| Diagnostic::invalid("spec.sink.config.path", "required"))?
             .replace("{run_id}", run_id);
-        let compression = match config
-            .get("compression")
-            .and_then(Value::as_str)
-            .unwrap_or("zstd")
-        {
-            "zstd" => parquet::basic::Compression::ZSTD(parquet::basic::ZstdLevel::default()),
-            "snappy" => parquet::basic::Compression::SNAPPY,
-            "gzip" => parquet::basic::Compression::GZIP(parquet::basic::GzipLevel::default()),
-            "none" => parquet::basic::Compression::UNCOMPRESSED,
-            other => {
-                return Err(Diagnostic::invalid(
-                    "spec.sink.config.compression",
-                    format!("unknown compression '{other}'; use zstd, snappy, gzip or none"),
-                ));
-            }
-        };
+        let compression = compression(config)?;
         let path = PathBuf::from(path);
         let temporary = path.with_extension(format!("tmp-{run_id}"));
         Ok(Self {

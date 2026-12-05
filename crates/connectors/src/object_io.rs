@@ -413,6 +413,120 @@ async fn upload(store: &dyn ObjectStore, file: &Path, key: &str) -> Result<(), D
         .map_err(|e| store_error("writing", &e))
 }
 
+/// A dataset folder in object storage, addressed by keys relative to it
+/// (partitioned Parquet, E12-1).
+pub struct Bucket {
+    store: Arc<dyn ObjectStore>,
+    base: String,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Bucket {
+    /// Opens the folder an object URL names.
+    ///
+    /// # Errors
+    /// Returns a configuration diagnostic.
+    pub fn open(url: &str, config: &Value) -> Result<Self, Diagnostic> {
+        let (store, location) = store(url, config)?;
+        Ok(Self {
+            store,
+            base: location.key.trim_end_matches('/').to_owned(),
+            runtime: runtime()?,
+        })
+    }
+
+    fn key(&self, relative: &str) -> Key {
+        if self.base.is_empty() {
+            Key::from(relative)
+        } else {
+            Key::from(format!("{}/{relative}", self.base))
+        }
+    }
+
+    /// Uploads a local file.
+    ///
+    /// # Errors
+    /// Returns a transfer diagnostic.
+    pub fn put_file(&self, local: &Path, relative: &str) -> Result<(), Diagnostic> {
+        let key = self.key(relative).to_string();
+        self.runtime
+            .block_on(upload(self.store.as_ref(), local, &key))
+    }
+
+    /// Writes a small object.
+    ///
+    /// # Errors
+    /// Returns a transfer diagnostic.
+    pub fn put(&self, relative: &str, bytes: Vec<u8>) -> Result<(), Diagnostic> {
+        let key = self.key(relative);
+        self.runtime.block_on(async {
+            self.store
+                .put(&key, bytes.into())
+                .await
+                .map(|_| ())
+                .map_err(|e| store_error("writing", &e))
+        })
+    }
+
+    /// Moves an object (a server-side copy, then a delete).
+    ///
+    /// # Errors
+    /// Returns a transfer diagnostic.
+    pub fn rename(&self, from: &str, to: &str) -> Result<(), Diagnostic> {
+        let (from, to) = (self.key(from), self.key(to));
+        self.runtime.block_on(async {
+            self.store
+                .copy(&from, &to)
+                .await
+                .map_err(|e| store_error("moving", &e))?;
+            self.store
+                .delete(&from)
+                .await
+                .map_err(|e| store_error("moving", &e))
+        })
+    }
+
+    /// Deletes an object; a missing one is not an error.
+    ///
+    /// # Errors
+    /// Returns a transfer diagnostic.
+    pub fn delete(&self, relative: &str) -> Result<(), Diagnostic> {
+        let key = self.key(relative);
+        self.runtime.block_on(async {
+            match self.store.delete(&key).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+                Err(e) => Err(store_error("deleting", &e)),
+            }
+        })
+    }
+
+    /// Every key under a relative prefix ("" for the whole folder), relative
+    /// to the folder.
+    ///
+    /// # Errors
+    /// Returns a listing diagnostic.
+    pub fn list(&self, prefix: &str) -> Result<Vec<String>, Diagnostic> {
+        let full = self.key(prefix.trim_end_matches('/'));
+        let strip = if self.base.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", self.base)
+        };
+        self.runtime.block_on(async {
+            let root = (!full.as_ref().is_empty()).then_some(&full);
+            let mut listing = self.store.list(root);
+            let mut keys = Vec::new();
+            while let Some(meta) = listing.next().await {
+                let meta = meta.map_err(|e| store_error("listing", &e))?;
+                let key = meta.location.to_string();
+                keys.push(key.strip_prefix(&strip).unwrap_or(&key).to_owned());
+            }
+            keys.sort();
+            Ok(keys)
+        })
+    }
+}
+
 /// Writes Parquet locally, then uploads it at commit.
 pub struct ObjectSink {
     url: String,
