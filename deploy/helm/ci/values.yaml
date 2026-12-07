@@ -1,0 +1,26 @@
+# Values for the chart's CI install on kind.
+image:
+  repository: cdp
+  tag: ci
+  pullPolicy: Never
+controlDatabase:
+  existingSecret: cdp-database
+  caSecret: cdp-database-ca
+auth:
+  existingSecret: cdp-auth
+api:
+  replicas: 1
+  resources: { requests: { cpu: 50m, memory: 64Mi } }
+scheduler:
+  replicas: 1
+  resources: { requests: { cpu: 10m, memory: 32Mi } }
+worker:
+  replicas: 2
+  resources: { requests: { cpu: 50m, memory: 128Mi } }
+  extraVolumes:
+    - name: smoke-data
+      configMap: { name: smoke-data }
+  extraVolumeMounts:
+    - { name: smoke-data, mountPath: /data, readOnly: true }
+metrics:
+  grafanaDashboard: { enabled: true }

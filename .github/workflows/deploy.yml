@@ -1,0 +1,116 @@
+# Deployment acceptance (E10-4): a clean install with Compose and with the
+# Helm chart on kind, each followed by the same smoke test through the API.
+name: Deployment
+
+on:
+  pull_request:
+    paths:
+      - deploy/**
+      - Dockerfile
+      - scripts/airgap-*.sh
+      - scripts/deploy-smoke.sh
+      - .github/workflows/deploy.yml
+  push:
+    branches: [main]
+    paths:
+      - deploy/**
+      - Dockerfile
+      - scripts/**
+      - .github/workflows/deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Clean install (Compose and Helm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell scripts
+        run: shellcheck scripts/airgap-bundle.sh scripts/airgap-install.sh scripts/deploy-smoke.sh
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: cdp:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Compose (Lean and Standard)
+        working-directory: deploy/compose
+        run: |
+          {
+            echo "CDP_IMAGE=cdp:ci"
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
+            echo "CDP_API_TOKEN=$(openssl rand -hex 16)"
+            echo "CDP_METRICS_TOKEN=$(openssl rand -hex 16)"
+            echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)"
+          } > .env
+          mkdir -p data && printf 'id,amount\n1,10\n2,20\n3,0\n' > data/orders.csv && chmod -R a+rwX data
+          started=$(date +%s)
+          docker compose --profile standard up -d --wait --wait-timeout 300
+          echo "installed in $(( $(date +%s) - started ))s"
+          set -a; . ./.env; set +a
+          ../../scripts/deploy-smoke.sh http://localhost:8080 "$CDP_API_TOKEN" "$CDP_METRICS_TOKEN" /data/orders.csv /work/smoke.parquet
+          # Prometheus scrapes the API with the metrics token.
+          for _ in $(seq 1 30); do
+            health=$(curl -fsS localhost:9090/api/v1/targets | jq -r '.data.activeTargets[0].health')
+            [ "$health" = up ] && break
+            sleep 2
+          done
+          [ "$health" = up ]
+          curl -fsS localhost:9090/api/v1/rules | jq -e '.data.groups | length == 2' >/dev/null
+          curl -fsS -u "admin:$GRAFANA_ADMIN_PASSWORD" 'localhost:3000/api/search?query=CDP%20pipelines' | jq -e 'length == 1' >/dev/null
+      - name: Compose logs
+        if: failure()
+        working-directory: deploy/compose
+        run: docker compose --profile standard logs --no-color | tail -n 300
+      - name: Compose down
+        if: always()
+        working-directory: deploy/compose
+        run: docker compose --profile standard down -v
+
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: cdp
+      - name: Helm chart
+        run: |
+          helm lint deploy/helm/cdp -f deploy/helm/ci/values.yaml
+          helm template cdp deploy/helm/cdp -f deploy/helm/ci/values.yaml \
+            --set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true \
+            --set api.ingress.enabled=true --set api.ingress.host=cdp.example > /tmp/rendered.yaml
+          kind load docker-image cdp:ci --name cdp
+          # A database with TLS from a private CA.
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ci-ca -keyout ca.key -out ca.crt
+          openssl req -newkey rsa:2048 -nodes -subj /CN=postgres -keyout tls.key -out tls.csr
+          printf 'subjectAltName=DNS:postgres,DNS:postgres.default.svc,DNS:postgres.default.svc.cluster.local\n' > san.ext
+          openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile san.ext -out tls.crt
+          password=$(openssl rand -hex 16)
+          token=$(openssl rand -hex 16)
+          metrics=$(openssl rand -hex 16)
+          kubectl create secret tls postgres-tls --cert tls.crt --key tls.key
+          kubectl create secret generic postgres-password --from-literal password="$password"
+          kubectl create secret generic cdp-database --from-literal url="postgres://cdp:${password}@postgres:5432/cdp"
+          kubectl create secret generic cdp-database-ca --from-file ca.crt=ca.crt
+          kubectl create secret generic cdp-auth --from-literal api-token="$token" --from-literal metrics-token="$metrics"
+          kubectl apply -f deploy/helm/ci/postgres.yaml -f deploy/helm/ci/smoke-data.yaml
+          kubectl rollout status deployment/postgres --timeout 180s
+          started=$(date +%s)
+          helm install cdp deploy/helm/cdp -f deploy/helm/ci/values.yaml --wait --timeout 5m
+          echo "installed in $(( $(date +%s) - started ))s"
+          helm test cdp --timeout 2m
+          kubectl port-forward svc/cdp-api 18080:8080 > /dev/null 2>&1 &
+          sleep 3
+          scripts/deploy-smoke.sh http://localhost:18080 "$token" "$metrics" /data/orders.csv /work/smoke.parquet
+          kubectl get configmap cdp-dashboard -o jsonpath='{.data.cdp-pipelines\.json}' | jq -e '.uid == "cdp-pipelines"' >/dev/null
+      - name: Kubernetes logs
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl logs -l app.kubernetes.io/instance=cdp --all-containers --tail 200 || true
+          kubectl describe pods -l app.kubernetes.io/instance=cdp | tail -n 80 || true

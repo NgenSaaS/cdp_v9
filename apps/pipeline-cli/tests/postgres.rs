@@ -233,4 +233,36 @@ fn tls_is_verified_for_remote_hosts() {
     .err()
     .expect("plaintext to a remote host is refused");
     assert_eq!(plaintext.code, "PLAT-TLS-001");
+
+    // The control database names no CA in a pipeline: CDP_PG_CA_FILE gives it.
+    let jobs = |ca_file: Option<&str>| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_pipeline-cli"));
+        command
+            .args([
+                "jobs",
+                "--json",
+                "--schema",
+                &format!("cdp_it_ca_{}", std::process::id()),
+            ])
+            .env("CDP_CONTROL_URL", &url)
+            .env_remove("CDP_PG_CA_FILE");
+        if let Some(path) = ca_file {
+            command.env("CDP_PG_CA_FILE", path);
+        }
+        command.output().unwrap()
+    };
+    let trusted = jobs(Some(&ca));
+    assert!(
+        trusted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trusted.stdout)
+    );
+    let refused = jobs(None);
+    assert_eq!(refused.status.code(), Some(pipeline_cli::exit::UNAVAILABLE));
+    client
+        .batch_execute(&format!(
+            "DROP SCHEMA cdp_it_ca_{} CASCADE",
+            std::process::id()
+        ))
+        .expect("drop schema");
 }

@@ -376,3 +376,44 @@ fn a_database_from_the_previous_release_migrates_in_place() {
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_worker_stops_cleanly_on_sigterm() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = schema("sigterm");
+    let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_pipeline-cli"))
+        .args(["worker", "--schema", &schema])
+        .env("CDP_CONTROL_URL", &url)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Let it connect and start polling.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &worker.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = worker.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the worker did not stop"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert!(
+        status.success(),
+        "{status:?}: a clean exit, not death by signal"
+    );
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut worker.stdout.take().unwrap(), &mut out).unwrap();
+    assert_eq!(out.trim(), "worker succeeded=0 failed=0");
+    drop_schema(&url, &schema);
+}

@@ -1,0 +1,100 @@
+# Deployment
+
+Three ways to install the platform (E10-4). Each one is installed from scratch and smoke-tested on every change by the *Deployment* workflow, `.github/workflows/deploy.yml`.
+
+| Way | For | Files |
+| --- | --- | --- |
+| Docker Compose, Lean | one machine | `deploy/compose` |
+| Docker Compose, Standard | one machine, with Prometheus, the alerts and Grafana | `deploy/compose`, `--profile standard` |
+| Helm chart | Kubernetes | `deploy/helm/cdp` |
+| Offline bundle | sites without internet access | `scripts/airgap-bundle.sh` |
+
+Every way runs the same image, `ghcr.io/ngensaas/cdp:<version>`, as the same processes: the API (`serve`), one or more schedulers and the workers. They all share one PostgreSQL database, which holds the control plane, the state store, the catalog and the audit log. TLS to that database is always verified.
+
+## Docker Compose
+
+```sh
+cd deploy/compose
+cp .env.example .env              # set POSTGRES_PASSWORD, CDP_API_TOKEN, CDP_METRICS_TOKEN (and GRAFANA_ADMIN_PASSWORD)
+docker compose up -d --wait                       # Lean
+docker compose --profile standard up -d --wait    # Standard
+```
+
+- **Database:** PostgreSQL makes a private CA and its own certificate on first start. The platform verifies TLS against that CA through `CDP_PG_CA_FILE`.
+- **Files:** `./data` (`CDP_DATA_DIR`) is mounted at `/data` for file sources and sinks. Evidence bundles go to the `work` volume, and successful runs also keep theirs in the database.
+- **Scaling:** `CDP_WORKERS` sets the number of worker containers and `CDP_WORKER_CONCURRENCY` the runs per worker. A stopping worker finishes its runs; Compose waits up to 5 minutes.
+- **Standard profile:**
+  - Prometheus scrapes `/metrics` with `CDP_METRICS_TOKEN` and loads `deploy/monitoring/alerts.yaml`.
+  - Grafana has the *CDP pipelines* dashboard. Point Alertmanager at Prometheus to receive the alerts.
+- **Sign-in:** OIDC, OpenLineage and OTLP are set in `.env` (see `.env.example`).
+
+Check the installation with the smoke test, which registers, runs and checks a pipeline:
+
+```sh
+printf 'id,amount\n1,10\n2,20\n' > data/orders.csv
+../../scripts/deploy-smoke.sh http://localhost:8080 "$CDP_API_TOKEN" "$CDP_METRICS_TOKEN" /data/orders.csv /work/smoke.parquet
+```
+
+## Kubernetes (Helm)
+
+The chart deploys the API, the schedulers and the workers. The database is not part of it: use the pilot's managed or existing PostgreSQL.
+
+```sh
+kubectl create secret generic cdp-database --from-literal url='postgres://cdp:…@db.internal:5432/cdp'
+kubectl create secret generic cdp-database-ca --from-file ca.crt=db-ca.pem        # if the CA is private
+kubectl create secret generic cdp-auth --from-literal api-token=… --from-literal metrics-token=…
+helm install cdp deploy/helm/cdp \
+  --set controlDatabase.existingSecret=cdp-database \
+  --set controlDatabase.caSecret=cdp-database-ca \
+  --set auth.existingSecret=cdp-auth \
+  --set auth.oidc.issuer=https://login.example.com/realms/cdp \
+  --set auth.oidc.roleMap='admin=cdp-admins,engineer=cdp-engineers,operator=cdp-ops,viewer=cdp-users'
+helm test cdp
+```
+
+| Value | Default | Notes |
+| --- | --- | --- |
+| `api.replicas`, `scheduler.replicas`, `worker.replicas` | 2, 2, 2 | Schedulers take turns; workers share the queue. |
+| `worker.concurrency`, `worker.resources` | 2, 1 Gi request / 4 Gi limit | Size these to the profiles in use. |
+| `worker.extraVolumes`, `worker.extraVolumeMounts` | none | File sources and sinks. |
+| `env`, `envFrom` | none | Secret-manager settings, such as `CDP_SECRET_PROVIDERS` and `AWS_REGION`. |
+| `serviceAccount.annotations` | none | Workload identity for AWS, Azure and GCP secret managers. |
+| `api.ingress.*` | off | Ingress for the API. |
+| `metrics.serviceMonitor.enabled` | off | Needs the Prometheus Operator and `metrics-token` in `auth.existingSecret`. |
+| `metrics.prometheusRule.enabled` | off | The alert rules, from `deploy/monitoring/alerts.yaml`. |
+| `metrics.grafanaDashboard.enabled` | off | A dashboard ConfigMap for the Grafana sidecar. |
+| `openlineage.url`, `otel.endpoint` | none | Lineage and traces. |
+
+- **Security:** pods run as user 10001, with a read-only root filesystem and every capability dropped.
+- **Workers:** a worker stops claiming on SIGTERM and finishes its runs, within `worker.terminationGracePeriodSeconds` (300 by default).
+
+## Offline (air-gapped)
+
+On a machine with internet access:
+
+```sh
+scripts/airgap-bundle.sh 0.1.0          # writes dist/cdp-airgap-0.1.0.tar.gz and its .sha256
+```
+
+- **Contents:** the bundle holds:
+  - the images (platform, PostgreSQL, Prometheus, Grafana) and their ids;
+  - the Compose files, the Helm chart, the monitoring files, the runbooks and these documents;
+  - an installer, and SHA-256 checksums of every file.
+- **Before transfer:** verify the platform image's signature ([RELEASING.md](RELEASING.md)).
+
+On the site:
+
+```sh
+sha256sum -c cdp-airgap-0.1.0.tar.gz.sha256
+tar xzf cdp-airgap-0.1.0.tar.gz && cd cdp-airgap-0.1.0
+./install.sh                                  # check the files, load the images
+./install.sh --registry registry.internal     # or also push them to a private registry
+```
+
+Then install with Compose or Helm as above. With `--registry`, the installer prints the values to set: `CDP_IMAGE` (with `POSTGRES_IMAGE`, `PROMETHEUS_IMAGE` and `GRAFANA_IMAGE`) for Compose, and `image.repository` and `image.tag` for Helm.
+
+## After installing
+
+- **Operate:** [the on-call guide](../runbooks/ON_CALL.md) and [observability](OBSERVABILITY.md).
+- **Upgrade:** [UPGRADE.md](../runbooks/UPGRADE.md).
+- **Secret managers:** [SECRETS.md](SECRETS.md).

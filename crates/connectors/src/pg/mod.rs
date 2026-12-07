@@ -112,7 +112,15 @@ pub fn connect(url: &str, config: &Value) -> Result<(Client, TlsUse), Diagnostic
         }
     };
     let mut builder = native_tls::TlsConnector::builder();
-    let ca_file = config.get("tls_ca_file").and_then(Value::as_str);
+    // A deployment's own CA (CDP_PG_CA_FILE) covers connections whose
+    // configuration names none, such as the control and state databases.
+    let env_ca = std::env::var("CDP_PG_CA_FILE")
+        .ok()
+        .filter(|path| !path.is_empty());
+    let ca_file = config
+        .get("tls_ca_file")
+        .and_then(Value::as_str)
+        .or(env_ca.as_deref());
     if tls_use == TlsUse::LocalPreferred && ca_file.is_none() {
         // Plaintext is allowed to this machine anyway; encrypting without
         // verifying (local servers often use self-signed certificates) is no worse.

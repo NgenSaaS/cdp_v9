@@ -39,6 +39,8 @@ clap.workspace = true
 jsonwebtoken = { version = "9", default-features = false }
 serde.workspace = true
 sha2 = "0.11"
+# The worker finishes its runs on SIGTERM instead of dying mid-run.
+signal-hook = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "json", "std"] }
 tokio = { workspace = true, features = ["net", "signal", "sync"] }

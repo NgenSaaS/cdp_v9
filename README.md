@@ -440,6 +440,10 @@ This converts Kettle transformations and jobs into pipelines.
 
 The step-by-step mapping is in [docs/migration/KETTLE.md](docs/migration/KETTLE.md).
 
+## Deployment
+
+Docker Compose (Lean and Standard), a Helm chart, and an offline bundle for air-gapped sites. Every change installs each of them from scratch and smoke-tests it in CI. See [docs/operations/DEPLOYMENT.md](docs/operations/DEPLOYMENT.md).
+
 ## Operations
 
 - **Logs:** structured logs (`CDP_LOG`, `CDP_LOG_FORMAT=json`).

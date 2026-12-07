@@ -17,7 +17,8 @@ FROM debian:bookworm-slim AS runtime
 # The driver manager only: add the vendor's ODBC driver (Oracle Instant Client,
 # IBM Data Server Driver, SAP HANA client) in an image built from this one.
 RUN apt-get update && apt-get install -y --no-install-recommends unixodbc ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN useradd --system --create-home --uid 10001 platform
+RUN useradd --system --create-home --uid 10001 platform \
+    && mkdir -p /work && chown platform:platform /work
 COPY --from=build /workspace/target/release/pipeline-cli /usr/local/bin/pipeline
 USER platform
 WORKDIR /work

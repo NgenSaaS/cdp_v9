@@ -1,0 +1,139 @@
+# The platform on one machine (E10-4).
+#
+#   cp .env.example .env            # then set the passwords and tokens
+#   docker compose up -d --wait                       # Lean: database, API, scheduler, worker
+#   docker compose --profile standard up -d --wait    # Standard: + Prometheus with the alerts, Grafana
+#   CDP_WORKERS=3 docker compose up -d --wait         # more workers
+#
+# Images come from ghcr.io unless CDP_IMAGE names another (an air-gapped
+# registry, or a local build). See docs/operations/DEPLOYMENT.md.
+name: cdp
+
+x-platform: &platform
+  image: ${CDP_IMAGE:-ghcr.io/ngensaas/cdp:0.1.0}
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  environment: &environment
+    CDP_CONTROL_URL: postgres://cdp:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/cdp
+    # Runs share one state store so any worker can resume any pipeline.
+    CDP_STATE_URL: postgres://cdp:${POSTGRES_PASSWORD}@postgres:5432/cdp
+    # TLS to the database is verified against the CA made by `certificates`.
+    CDP_PG_CA_FILE: /certs/ca.crt
+    CDP_EVIDENCE_DIR: /work/evidence
+    CDP_LOG_FORMAT: ${CDP_LOG_FORMAT:-json}
+    CDP_OPENLINEAGE_URL: ${CDP_OPENLINEAGE_URL:-}
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  volumes:
+    - certificates:/certs:ro
+    - work:/work
+    - ${CDP_DATA_DIR:-./data}:/data
+  depends_on:
+    postgres: { condition: service_healthy }
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:17-bookworm}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cdp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: cdp
+    # On first start, makes a private CA and the database's certificate; the
+    # platform verifies TLS against the CA (CDP_PG_CA_FILE).
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -f /certs/server.crt ]; then
+          cd /certs
+          openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=cdp-local-ca" \
+            -keyout ca.key -out ca.crt
+          openssl req -newkey rsa:3072 -nodes -subj "/CN=postgres" -keyout server.key -out server.csr
+          printf 'subjectAltName=DNS:postgres,DNS:localhost\n' > san.ext
+          openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 \
+            -extfile san.ext -out server.crt
+          rm -f server.csr san.ext ca.key ca.srl
+          chown postgres:postgres server.key server.crt
+          chmod 600 server.key
+          chmod 644 ca.crt server.crt
+        fi
+        exec docker-entrypoint.sh postgres -c ssl=on \
+          -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key
+    volumes:
+      - certificates:/certs
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cdp -d cdp"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  api:
+    <<: *platform
+    command: ["serve", "--listen", "0.0.0.0:8080"]
+    environment:
+      <<: *environment
+      CDP_API_TOKEN: ${CDP_API_TOKEN:?set CDP_API_TOKEN in .env}
+      CDP_METRICS_TOKEN: ${CDP_METRICS_TOKEN:?set CDP_METRICS_TOKEN in .env}
+      CDP_OIDC_ISSUER: ${CDP_OIDC_ISSUER:-}
+      CDP_OIDC_AUDIENCE: ${CDP_OIDC_AUDIENCE:-cdp}
+      CDP_OIDC_ROLES_CLAIM: ${CDP_OIDC_ROLES_CLAIM:-roles}
+      CDP_OIDC_ROLE_MAP: ${CDP_OIDC_ROLE_MAP:-}
+    ports: ["${CDP_API_PORT:-8080}:8080"]
+    healthcheck:
+      test: ["CMD", "pipeline", "probe", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  scheduler:
+    <<: *platform
+    command: ["scheduler"]
+
+  worker:
+    <<: *platform
+    command: ["worker", "--concurrency", "${CDP_WORKER_CONCURRENCY:-2}"]
+    # On SIGTERM a worker stops claiming and finishes its runs.
+    stop_grace_period: 5m
+    deploy:
+      replicas: ${CDP_WORKERS:-1}
+
+  # Standard: monitoring next to the platform.
+  prometheus:
+    profiles: [standard]
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.5.0}
+    restart: unless-stopped
+    environment:
+      CDP_METRICS_TOKEN: ${CDP_METRICS_TOKEN}
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitoring/alerts.yaml:/etc/prometheus/alerts.yaml:ro
+      - prometheus:/prometheus
+    entrypoint: ["/bin/sh", "-c"]
+    # The token goes to a file Prometheus reads; it never appears in the config.
+    command:
+      - |
+        printf '%s' "$$CDP_METRICS_TOKEN" > /prometheus/cdp-metrics-token
+        exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=30d
+    ports: ["${PROMETHEUS_PORT:-9090}:9090"]
+    depends_on: [api]
+
+  grafana:
+    profiles: [standard]
+    image: ${GRAFANA_IMAGE:-grafana/grafana:12.1.0}
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+    volumes:
+      - ./grafana-provisioning:/etc/grafana/provisioning:ro
+      - ../monitoring/grafana:/var/lib/grafana/dashboards/cdp:ro
+      - grafana:/var/lib/grafana
+    ports: ["${GRAFANA_PORT:-3000}:3000"]
+    depends_on: [prometheus]
+
+volumes:
+  certificates:
+  postgres:
+  work:
+  prometheus:
+  grafana:
