@@ -736,6 +736,7 @@ fn run_inner(
             if let Some(object) = config.as_object_mut() {
                 object.insert("url".into(), Value::String(value));
             }
+            crate::resolve_kafka_secrets(&planned.pipeline.spec.sink, &mut config).map_err(wrap)?;
             Sink::Kafka(Box::new(
                 connectors::kafka_io::KafkaSink::new(&config).map_err(wrap)?,
             ))
