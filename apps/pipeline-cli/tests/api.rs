@@ -418,3 +418,52 @@ mod database {
         drop_schema(&url, &schema);
     }
 }
+
+#[tokio::test]
+async fn the_console_is_served_without_a_token_and_never_builds_html_from_data() {
+    // Even with a token configured, the page that asks for it must load.
+    let app = app(
+        "postgres://nobody@127.0.0.1:1/none",
+        "cdp_control",
+        Some("s3cret"),
+    );
+    for (path, media_type) in [
+        ("/console", "text/html"),
+        ("/console/app.js", "text/javascript"),
+        ("/console/app.css", "text/css"),
+    ] {
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let headers = response.headers();
+        assert!(
+            headers["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with(media_type),
+            "{path}"
+        );
+        let csp = headers["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("script-src 'self'"), "{csp}");
+        assert!(!csp.contains("script-src 'self' 'unsafe"), "{csp}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+    }
+    // The data it shows is never parsed as markup: no innerHTML, no inline
+    // script, no eval.
+    let js = include_str!("../src/console/app.js");
+    for forbidden in [
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+    ] {
+        assert!(!js.contains(forbidden), "the console uses {forbidden}");
+    }
+    assert!(!include_str!("../src/console/index.html").contains("<script>"));
+    // The API itself still needs the token.
+    let (status, _) = call(&app, "GET", "/v1/runs", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

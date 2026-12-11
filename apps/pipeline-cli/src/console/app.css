@@ -1,0 +1,34 @@
+:root{--ink:#1d1d1f;--mute:#6e6e73;--line:#d9d9de;--bg:#fafafa;--ok:#1a7f37;--bad:#b42318;--warn:#9a6700;--blue:#0a58ca}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+header{display:flex;gap:1.5rem;align-items:center;padding:.6rem 1.2rem;background:#fff;border-bottom:1px solid var(--line)}
+header nav{display:flex;gap:1rem;flex:1}
+header a{color:var(--ink);text-decoration:none;padding:.2rem 0;border-bottom:2px solid transparent}
+header a.on{border-bottom-color:var(--blue)}
+#who{color:var(--mute);font-size:12px}
+main{max-width:1100px;margin:1.2rem auto;padding:0 1.2rem}
+h1{font-size:1.3rem;margin:.2rem 0 1rem}
+h2{font-size:1rem;margin:1.6rem 0 .5rem;border-bottom:1px solid var(--line);padding-bottom:.2rem}
+table{border-collapse:collapse;width:100%;background:#fff;border:1px solid var(--line)}
+th,td{text-align:left;padding:.4rem .6rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;background:#f3f3f5;font-size:12px;text-transform:uppercase;letter-spacing:.03em}
+tr.click{cursor:pointer}tr.click:hover{background:#f6f9ff}
+.badge{display:inline-block;padding:0 .5rem;border-radius:9px;font-size:12px;border:1px solid var(--line);background:#fff}
+.badge.succeeded{color:var(--ok);border-color:var(--ok)}
+.badge.failed,.badge.dead{color:var(--bad);border-color:var(--bad)}
+.badge.running,.badge.queued,.badge.retrying{color:var(--warn);border-color:var(--warn)}
+.badge.cancelled{color:var(--mute)}
+.mute{color:var(--mute)}
+.error{background:#fff4f2;border:1px solid var(--bad);color:var(--bad);padding:.6rem .8rem;border-radius:4px;margin:.6rem 0;white-space:pre-wrap}
+.note{background:#fff;border:1px solid var(--line);padding:.6rem .8rem;border-radius:4px;margin:.6rem 0}
+button{font:inherit;padding:.3rem .8rem;border:1px solid var(--line);border-radius:4px;background:#fff;cursor:pointer}
+button.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+button:disabled{opacity:.5;cursor:default}
+input[type=text],input[type=password],textarea{font:inherit;padding:.3rem .5rem;border:1px solid var(--line);border-radius:4px;width:100%}
+.row{display:flex;gap:.6rem;align-items:center;margin:.5rem 0;flex-wrap:wrap}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:.2rem 1rem;margin:0}
+dt{color:var(--mute)}dd{margin:0}
+pre{background:#fff;border:1px solid var(--line);padding:.6rem;overflow:auto;max-height:420px;font-size:12px}
+iframe{width:100%;height:560px;border:1px solid var(--line);background:#fff}
+svg text{font:12px system-ui,sans-serif}
+.login{max-width:380px;margin:4rem auto}
