@@ -31,6 +31,7 @@ pub mod audit;
 pub mod catalog;
 pub mod customers;
 pub mod metrics;
+pub mod overview;
 pub mod queue;
 pub mod registry;
 pub mod runs;

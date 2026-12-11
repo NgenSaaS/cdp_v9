@@ -467,17 +467,22 @@ const ICONS = {
   runs: 'M5 4l14 8-14 8z',
   pipes: 'M4 6h6v4H4zM14 14h6v4h-6zM10 8h4v8h0M7 10v0',
   data: 'M4 6c0-2 16-2 16 0v12c0 2-16 2-16 0zM4 12c0 2 16 2 16 0',
+  overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
+  sources: 'M12 3v8M8 7l4 4 4-4M5 14h14v6H5zM8 17h.01',
 };
 const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(svgEl('path', { d })); return s; };
+// [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
-  ['WORKSPACE', [['Command Center', '#/', 'home'], ['Runs', '#/runs', 'runs']]],
-  ['DATA', [['Pipelines', '#/pipelines', 'pipes'], ['Datasets', '#/datasets', 'data']]],
+  ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer']]],
+  ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
+const visible = (items) => items.filter((i) => !role || can(i[3]));
 function buildNav() {
   const nav = document.getElementById('nav');
   nav.replaceChildren(...NAV.flatMap(([group, items]) => [
     h('div', { class: 'ng' }, group),
-    ...items.map(([label, href, ic]) => h('a', { class: 'ni', href, title: label }, icon(ICONS[ic]), h('span', { class: 'lbl' }, label))),
+    ...visible(items).map(([label, href, ic]) => h('a', { class: 'ni', href, title: label }, icon(ICONS[ic]), h('span', { class: 'lbl' }, label))),
   ]));
 }
 function markNav(section) {
@@ -502,7 +507,7 @@ document.getElementById('nav').addEventListener('click', () => app.classList.rem
 
 let known = { at: 0, pipelines: [] };
 async function jumpTargets(query) {
-  const base = NAV.flatMap(([, items]) => items.map(([label, href]) => ({ label, href, hint: 'Page' })));
+  const base = NAV.flatMap(([, items]) => visible(items).map(([label, href]) => ({ label, href, hint: 'Page' })));
   if (Date.now() - known.at > 30000) {
     try { known = { at: Date.now(), pipelines: (await get('/v1/pipelines')).map((p) => p.name) }; } catch (e) { /* keep the old list */ }
   }
@@ -622,12 +627,87 @@ async function commandCenter() {
   if (active) timer = setTimeout(route, 5000);
 }
 
+// --- overview and data sources --------------------------------------------
+
+const WORKSPACE = 'default';
+const ws = (path) => path + (path.includes('?') ? '&' : '?') + 'workspace=' + encodeURIComponent(WORKSPACE);
+
+async function overviewView() {
+  const o = await get(ws('/v1/overview'));
+  const p = o.platform, s = o.sources;
+  const done = o.checklist.filter((c) => c.done).length;
+  view.replaceChildren(
+    h('h1', {}, 'Overview'),
+    h('p', { class: 'lead' }, 'Workspace ' + o.workspace + '. Customer and source counts are for this workspace; pipelines and runs are for the whole platform.'),
+    h('div', { class: 'grid g4' },
+      kpi('Customer profiles', n(o.customers.profiles), o.customers.profiles ? 'In this workspace' : 'None loaded yet'),
+      kpi('Data sources', n(s.total), s.total ? s.healthy + ' healthy · ' + s.failing + ' failing · ' + s.untested + ' untested' : 'None connected', '#/sources'),
+      kpi('Runs, last 24 h', n(p.runs_24h.succeeded + p.runs_24h.failed), p.runs_24h.succeeded + ' succeeded · ' + p.runs_24h.failed + ' failed', '#/runs'),
+      kpi('Rows written, last 24 h', n(p.runs_24h.rows_written), p.runs_active + ' run' + (p.runs_active === 1 ? '' : 's') + ' active')),
+    h('div', { class: 'pn', style: 'margin-top:12px' },
+      h('h3', {}, 'Set up this workspace (' + done + ' of ' + o.checklist.length + ')'),
+      h('div', { class: 'pb' }, o.checklist.map((c) => h('div', { class: 'row' },
+        h('span', { class: 'badge ' + (c.done ? 'succeeded' : 'queued') }, c.done ? 'done' : 'to do'),
+        h('a', { href: c.href }, c.title))))));
+}
+
+function checkRows(test) {
+  return test.checks.map((c) => h('div', { class: 'row' },
+    h('span', { class: 'badge ' + (c.ok ? 'succeeded' : 'failed') }, c.ok ? 'pass' : 'fail'),
+    h('b', {}, c.name),
+    h('span', { class: 'mute' }, c.ok ? c.note : (c.code + ': ' + c.message + (c.remediation ? ' — ' + c.remediation : '')))));
+}
+
+const sourceHealth = (src) => {
+  if (!src.last_test) return h('span', { class: 'badge queued' }, 'untested');
+  return h('span', { class: 'badge ' + (src.last_test.ok ? 'succeeded' : 'failed') }, src.last_test.ok ? 'healthy' : 'failing');
+};
+
+async function sourcesView() {
+  const list = await get(ws('/v1/sources'));
+  view.replaceChildren(h('h1', {}, 'Data Sources'),
+    h('p', { class: 'lead' }, 'Where customer data comes from. A source holds secret references, never credentials. Register one with PUT /v1/sources/{name}; the connection wizard comes later.'),
+    list.length ? table(['Source', 'Connector', 'Health', 'Last tested', 'Owner'],
+      list.map((x) => ({ name: x.name, cells: [x.name, x.connector, sourceHealth(x), x.last_test ? when(x.last_test.at) : 'never', x.owner || ''] })),
+      (r) => { location.hash = '#/sources/' + encodeURIComponent(r.name); })
+      : h('div', { class: 'empty' }, 'No data sources yet.'));
+}
+
+async function sourceView(name) {
+  const src = await get(ws('/v1/sources/' + encodeURIComponent(name)));
+  const out = h('div', {});
+  const paint = (test) => out.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, 'Connection test · ' + (test.ok ? 'passed' : 'failed') + ' · ' + when(test.at)), h('div', { class: 'pb' }, checkRows(test))));
+  if (src.last_test) paint(src.last_test);
+  const schemaBox = h('div', {});
+  const testBtn = h('button', { class: 'primary', onclick: async () => {
+    testBtn.disabled = true;
+    try { paint(await post(ws('/v1/sources/' + encodeURIComponent(name) + '/test'))); }
+    catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); }
+    testBtn.disabled = false;
+  } }, 'Test connection');
+  const schemaBtn = h('button', { onclick: async () => {
+    schemaBtn.disabled = true;
+    try {
+      const found = await get(ws('/v1/sources/' + encodeURIComponent(name) + '/schema'));
+      schemaBox.replaceChildren(found.tables.length ? table(['Table', 'Type', 'Columns'],
+        found.tables.map((t) => ({ cells: [t.schema + '.' + t.table, t.type, t.columns.map((c) => c.name + ' ' + c.type + (c.nullable ? '' : ' not null')).join(', ')] })))
+        : h('p', { class: 'mute' }, 'The account sees no tables.'), found.truncated ? h('p', { class: 'mute' }, 'Showing the first 500 tables.') : null);
+    } catch (e) { schemaBox.replaceChildren(h('div', { class: 'error' }, e.message)); }
+    schemaBtn.disabled = false;
+  } }, 'Read schema');
+  const engineer = can('engineer');
+  view.replaceChildren(h('h1', {}, src.name), h('p', { class: 'lead' }, src.connector + (src.description ? ' · ' + src.description : '') + (src.owner ? ' · owner ' + src.owner : '')),
+    h('div', { class: 'pn' }, h('h3', {}, 'Configuration (secret references only)'), h('div', { class: 'pb' }, h('pre', {}, JSON.stringify(src.config, null, 2)))),
+    engineer ? h('div', { class: 'row' }, testBtn, src.connector === 'postgresql' ? schemaBtn : null) : h('p', { class: 'mute' }, 'Testing a connection needs the engineer role.'),
+    out, schemaBox);
+}
+
 async function route() {
   clearTimeout(timer);
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' ? '#/sources' : parts[0] === 'overview' ? '#/overview' : '#/';
   markNav(section);
   loading();
   try {
@@ -636,6 +716,9 @@ async function route() {
     else if (parts[0] === 'pipelines') { crumbs(['Data', '#/pipelines'], ['Pipelines']); await pipelinesView(); }
     else if (parts[0] === 'datasets' && parts[1]) { crumbs(['Data', '#/datasets'], ['Datasets', '#/datasets'], ['Dataset ' + parts[1]]); await datasetView(parts[1]); }
     else if (parts[0] === 'datasets') { crumbs(['Data', '#/datasets'], ['Datasets']); await datasetsView(); }
+    else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
+    else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
+    else if (parts[0] === 'sources') { crumbs(['Data management', '#/sources'], ['Data Sources']); await sourcesView(); }
     else if (parts[0] === 'runs') { crumbs(['Workspace', '#/'], ['Runs']); await runsView(new URLSearchParams((parts[1] || '').replace(/^\?/, '')).get('p')); }
     else { crumbs(['Workspace', '#/'], ['Command Center']); await commandCenter(); }
   } catch (error) {
@@ -656,6 +739,7 @@ async function start() {
   try {
     const me = await get('/v1/me');
     role = me.role;
+    buildNav();
     document.getElementById('who').replaceChildren(
       document.createTextNode(me.subject + ' (' + me.role + ') '),
       token ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); signOut(); } }, 'sign out') : '');
