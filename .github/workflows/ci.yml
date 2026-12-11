@@ -88,6 +88,10 @@ jobs:
       - run: df -h / && free -h
       - run: ./infra/tls/generate.sh
       - run: ./infra/sftp/generate.sh
+      # PyIceberg reads back what the Iceberg sink wrote (E12-2); the REST
+      # catalog's warehouse is a folder shared with its container.
+      - run: pip install --quiet pyiceberg sqlalchemy pyarrow psycopg2-binary
+      - run: mkdir -p /tmp/cdp-iceberg-warehouse && chmod 777 /tmp/cdp-iceberg-warehouse
       - run: docker compose --profile it up -d --wait
       - name: Integration tests
         run: |

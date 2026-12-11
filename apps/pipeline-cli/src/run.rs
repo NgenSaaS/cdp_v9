@@ -42,6 +42,8 @@ enum Sink {
     Object(Box<connectors::object_io::ObjectSink>),
     Dataset(Box<connectors::dataset::DatasetSink>),
     MySql(Box<connectors::mysql_io::MySqlSink>),
+    #[cfg(feature = "iceberg")]
+    Iceberg(Box<connectors::iceberg_io::IcebergSink>),
     SqlServer(Box<connectors::sqlserver_io::SqlServerSink>),
     #[cfg(feature = "odbc")]
     Odbc(Box<connectors::odbc_io::OdbcSink>),
@@ -57,6 +59,8 @@ impl Sink {
             Self::Object(sink) => sink.write(batch),
             Self::Dataset(sink) => sink.write(batch),
             Self::MySql(sink) => sink.write(batch),
+            #[cfg(feature = "iceberg")]
+            Self::Iceberg(sink) => sink.write(batch),
             Self::SqlServer(sink) => sink.write(batch),
             #[cfg(feature = "odbc")]
             Self::Odbc(sink) => sink.write(batch),
@@ -67,6 +71,8 @@ impl Sink {
         match self {
             Self::Postgres(sink) => sink.commit(),
             Self::MySql(sink) => sink.commit(),
+            #[cfg(feature = "iceberg")]
+            Self::Iceberg(sink) => sink.commit(),
             Self::SqlServer(sink) => sink.commit(),
             #[cfg(feature = "odbc")]
             Self::Odbc(sink) => sink.commit(),
@@ -629,7 +635,31 @@ fn run_inner(
         } else {
             String::new()
         };
-    let mut sink = if sink_kind == "sftp" {
+    let mut sink = if sink_kind == "iceberg" {
+        #[cfg(feature = "iceberg")]
+        {
+            let mut config = sink_config.clone();
+            for key in ["url", "token"] {
+                if sink_config.get(key).is_some() {
+                    let value = config_string(&planned.pipeline.spec.sink, key).map_err(wrap)?;
+                    if let Some(object) = config.as_object_mut() {
+                        object.insert(key.into(), Value::String(value));
+                    }
+                }
+            }
+            Sink::Iceberg(Box::new(
+                connectors::iceberg_io::IcebergSink::new(&config, run_id).map_err(wrap)?,
+            ))
+        }
+        #[cfg(not(feature = "iceberg"))]
+        {
+            return Err(wrap(
+                Diagnostic::invalid("spec.sink.connector", "this build has no Iceberg support")
+                    .with_code("PLAT-ICE-005")
+                    .with_remediation("build pipeline-cli with --features iceberg"),
+            ));
+        }
+    } else if sink_kind == "sftp" {
         let mut config = sink_config.clone();
         for key in ["private_key", "passphrase"] {
             if sink_config.get(key).is_some() {

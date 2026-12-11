@@ -390,6 +390,21 @@ fn sinks() -> Map<String, Value> {
             ("compression", choice(&["zstd", "snappy", "gzip", "none"], "Default zstd.")),
         ]), "required": ["url", "path"] }),
     );
+    out.insert(
+        "iceberg".into(),
+        json!({ "type": "object", "properties": props(&[
+            ("url", secret("The catalog's URI: a REST endpoint, or a postgres:// URL for a sql catalog.")),
+            ("token", secret("Bearer token for a REST catalog.")),
+            ("table", text("namespace.table; the namespace is created and the table made from the first run's columns.")),
+            ("mode", choice(&["append"], "Only append; a run's rows arrive in one snapshot.")),
+            ("catalog", json!({ "type": "object", "description": "Catalog settings.", "properties": props(&[
+                ("type", choice(&["rest", "sql"], "Default rest.")),
+                ("name", text("Catalog name (default cdp); part of the dataset's lineage name.")),
+                ("warehouse", text("Warehouse location: file:///path, or s3://bucket/path.")),
+                ("properties", json!({ "type": "object", "description": "Other catalog and storage properties, e.g. s3.endpoint, s3.region, s3.access-key-id." })),
+            ]) })),
+        ]), "required": ["url", "table"] }),
+    );
     out
 }
 

@@ -10,6 +10,9 @@ pub mod extensions;
 pub mod file_connectors;
 pub mod files;
 pub mod formats;
+pub mod iceberg;
+#[cfg(feature = "iceberg")]
+pub mod iceberg_io;
 pub mod json;
 pub mod mysql;
 pub mod mysql_io;
@@ -45,6 +48,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(postgres_cdc::PostgresCdcConnector))?;
     registry.register(Arc::new(mysql::MySqlConnector))?;
     registry.register(Arc::new(sqlserver::SqlServerConnector))?;
+    registry.register(Arc::new(iceberg::IcebergConnector))?;
     registry.register(Arc::new(odbc::OdbcConnector))?;
     registry.register(Arc::new(sftp::SftpConnector))?;
     registry.register(Arc::new(api_source::ApiConnector))?;

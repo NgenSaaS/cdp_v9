@@ -171,6 +171,74 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "iceberg"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "catalog": {
+                        "description": "Catalog settings.",
+                        "properties": {
+                          "name": {
+                            "description": "Catalog name (default cdp); part of the dataset's lineage name.",
+                            "type": "string"
+                          },
+                          "properties": {
+                            "description": "Other catalog and storage properties, e.g. s3.endpoint, s3.region, s3.access-key-id.",
+                            "type": "object"
+                          },
+                          "type": {
+                            "description": "Default rest.",
+                            "enum": [
+                              "rest",
+                              "sql"
+                            ]
+                          },
+                          "warehouse": {
+                            "description": "Warehouse location: file:///path, or s3://bucket/path.",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "mode": {
+                        "description": "Only append; a run's rows arrive in one snapshot.",
+                        "enum": [
+                          "append"
+                        ]
+                      },
+                      "table": {
+                        "description": "namespace.table; the namespace is created and the table made from the first run's columns.",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Bearer token for a REST catalog. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The catalog's URI: a REST endpoint, or a postgres:// URL for a sql catalog. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "table"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "mysql"
                   }
                 },
@@ -659,6 +727,7 @@
             "connector": {
               "description": "sink connector.",
               "enum": [
+                "iceberg",
                 "mysql",
                 "odbc",
                 "parquet",

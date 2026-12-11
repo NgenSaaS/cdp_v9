@@ -12,6 +12,7 @@ ignore = [
     # temporal kernels. Revisit when Arrow moves to another date library.
     { id = "RUSTSEC-2026-0543", reason = "required by Apache Arrow (arrow-arith, arrow-cast); no alternative until Arrow migrates" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz is required by Apache Arrow and DataFusion; the control plane uses the same copy for schedule time zones; no maintained alternative they accept" },
+    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys is listed in Cargo.lock only because sqlx declares an optional sqlite backend; the sqlite feature is off, so it is never built or linked (cargo tree shows no path to it)" },
 ]
 
 [licenses]
