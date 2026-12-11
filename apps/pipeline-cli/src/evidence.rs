@@ -113,6 +113,10 @@ pub struct Evidence {
     /// The run parameter values the document was rendered with (E2-6).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, String>,
+    /// The explain document of the plan this run executed, kept as
+    /// `plan.json` beside the bundle (E3-6). Its `plan` hashes to `plan_hash`.
+    #[serde(skip)]
+    pub plan: Option<serde_json::Value>,
     pub explain: String,
     pub quality: Vec<RuleReport>,
     pub quarantine: Vec<String>,
@@ -155,7 +159,8 @@ impl Evidence {
         root.join(&self.pipeline).join(&self.run_id)
     }
 
-    /// Writes `evidence.json` and `evidence.html`; returns the directory.
+    /// Writes `evidence.json`, `evidence.html` and, once the run was planned,
+    /// `plan.json`; returns the directory.
     ///
     /// # Errors
     /// Returns the I/O error text.
@@ -174,6 +179,11 @@ impl Evidence {
             platform_core::redact(&self.html()),
         )
         .map_err(|e| e.to_string())?;
+        if let Some(plan) = &self.plan {
+            let json = serde_json::to_string_pretty(plan).map_err(|e| e.to_string())?;
+            std::fs::write(directory.join("plan.json"), platform_core::redact(&json))
+                .map_err(|e| e.to_string())?;
+        }
         Ok(directory)
     }
 
