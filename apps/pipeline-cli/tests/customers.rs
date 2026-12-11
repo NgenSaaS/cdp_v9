@@ -225,8 +225,20 @@ fn the_database_itself_keeps_workspaces_apart() {
     assert_eq!(control.count_profiles("a").unwrap(), 1);
     assert!(control.profile("a", "2").unwrap().is_none());
 
-    // A raw connection, as a bug or an injected query would use it.
+    // A raw connection, as a bug or an injected query would use it. A
+    // superuser ignores row-level security (which `isolation_enforced`
+    // reports), so the check runs as an ordinary role in that case.
     let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    if !control.isolation_enforced().unwrap() {
+        raw.batch_execute(&format!(
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cdp_rls_probe')
+                 THEN CREATE ROLE cdp_rls_probe NOLOGIN; END IF; END $$;
+             GRANT USAGE ON SCHEMA {schema} TO cdp_rls_probe;
+             GRANT SELECT, INSERT ON {schema}.customer_profiles TO cdp_rls_probe;
+             SET ROLE cdp_rls_probe;"
+        ))
+        .unwrap();
+    }
     let count = |raw: &mut postgres::Client| -> i64 {
         raw.query_one(
             &format!("SELECT count(*) FROM {schema}.customer_profiles"),
