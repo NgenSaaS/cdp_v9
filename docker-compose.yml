@@ -128,7 +128,7 @@ services:
     volumes: ["/tmp/cdp-iceberg-warehouse:/tmp/cdp-iceberg-warehouse"]
     ports: ["58181:8181"]
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8181/v1/config || exit 1"]
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8181' || exit 1"]
       interval: 3s
       timeout: 3s
       retries: 40
