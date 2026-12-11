@@ -266,3 +266,205 @@ fn what_risingwave_cannot_run_is_refused_without_connecting() {
         + &String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("PLAT-RW-002"), "{text}");
 }
+
+// ---- E11-6: the native executor and `RisingWave` give the same answer ----
+
+const EVENTS: [&str; 8] = [
+    r#"{"id":1,"status":"PAID","amount":10.5}"#,
+    r#"{"id":2,"status":"PAID","amount":4.5}"#,
+    r#"{"id":3,"status":"OPEN","amount":7.0}"#,
+    r#"{"id":4,"status":"OPEN","amount":3.25}"#,
+    r#"{"id":5,"status":"VOID","amount":100.0}"#,
+    r#"{"id":6,"status":"PAID","amount":22.0}"#,
+    r#"{"id":7,"status":"OPEN","amount":0.5}"#,
+    r#"{"id":8,"status":"PAID","amount":8.0}"#,
+];
+
+/// One transformation list, run by both executors.
+const CASES: [(&str, &str, &str); 3] = [
+    (
+        "aggregate",
+        "    - type: aggregate
+      group_by: [status]
+      measures:
+        - { name: orders, function: count }
+        - { name: revenue, function: sum, field: amount }
+        - { name: average, function: avg, field: amount }
+        - { name: smallest, function: min, field: amount }
+        - { name: largest, function: max, field: amount }
+",
+        "status",
+    ),
+    (
+        "filter-aggregate",
+        "    - type: filter
+      expression: \"status = 'PAID' and amount >= 5\"
+    - type: aggregate
+      group_by: [status]
+      measures:
+        - { name: orders, function: count }
+        - { name: revenue, function: sum, field: amount }
+",
+        "status",
+    ),
+    (
+        "filter-project",
+        "    - type: filter
+      expression: \"amount > 5\"
+    - type: project
+      mapping:
+        id: id
+        status: status
+        double: { expression: \"amount * 2\" }
+",
+        "id",
+    ),
+];
+
+/// A cell as a comparable string: numbers to six decimals.
+fn cell(text: &str) -> String {
+    text.trim()
+        .parse::<f64>()
+        .map_or_else(|_| text.trim().to_owned(), |n| format!("{n:.6}"))
+}
+
+fn native_rows(
+    dir: &std::path::Path,
+    kafka: &str,
+    topic: &str,
+    case: &str,
+    steps: &str,
+) -> Vec<Vec<String>> {
+    let out = dir.join(format!("{case}.csv"));
+    let file = dir.join(format!("{case}-native.yaml"));
+    std::fs::write(
+        &file,
+        format!(
+            "apiVersion: platform/v2
+kind: Pipeline
+metadata: {{ name: native-{case} }}
+spec:
+  lifecycle: one_time
+  source:
+    connector: kafka
+    config: {{ url: secret://env/CDP_IT_KAFKA_URL, topic: {topic} }}
+  transformations:
+{steps}  sink: {{ connector: csv, config: {{ path: '{}' }} }}
+",
+            out.display()
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pipeline-cli"))
+        .args(["run", file.to_str().unwrap()])
+        .env("CDP_IT_KAFKA_URL", kafka)
+        .env("CDP_STATE_DIR", dir.join(format!("state-{case}")))
+        .env("CDP_EVIDENCE_DIR", dir.join("evidence"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "native {case}: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next().unwrap().split(',').collect();
+    let mut rows: Vec<Vec<String>> = lines.map(|l| l.split(',').map(cell).collect()).collect();
+    rows.sort();
+    let mut order: Vec<usize> = (0..header.len()).collect();
+    order.sort_by_key(|&i| header[i]);
+    rows.iter()
+        .map(|r| order.iter().map(|&i| r[i].clone()).collect())
+        .collect()
+}
+
+#[test]
+fn the_native_executor_and_risingwave_agree_on_a_bounded_replay() {
+    let Some((kafka, rw)) = services() else {
+        return;
+    };
+    let id = std::process::id();
+    let topic = format!("cdp-conf-{id}");
+    let dir = std::env::temp_dir().join(format!("cdp-conf-{id}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    produce(&kafka, &topic, &EVENTS);
+    for (case, steps, _key) in CASES {
+        let native = native_rows(&dir, &kafka, &topic, case, steps);
+        assert!(!native.is_empty(), "{case}: the native run wrote nothing");
+
+        let name = format!("conf-{case}-{id}");
+        let document = format!(
+            "apiVersion: platform/v2
+kind: Pipeline
+metadata: {{ name: {name} }}
+spec:
+  lifecycle: continuous
+  state: {{ checkpoint: true }}
+  execution: streaming
+  source:
+    connector: kafka
+    config:
+      url: {INSIDE}
+      topic: {topic}
+      columns: {{ id: bigint, status: varchar, amount: double precision }}
+  transformations:
+{steps}  sink: {{ connector: parquet, config: {{ path: /unused.parquet }} }}
+"
+        );
+        let file = dir.join(format!("{case}-rw.yaml"));
+        std::fs::write(&file, document).unwrap();
+        streaming("deploy", &file, &rw, None);
+        let view = format!("cdp_{}_mv", name.replace('-', "_"));
+        // Read the columns in name order, as `native_rows` does.
+        let mut client = connectors::pg::connect(&rw, &serde_json::Value::Null)
+            .unwrap()
+            .0;
+        let mut found = None;
+        for _ in 0..60 {
+            let columns: Vec<String> = client
+                .query(
+                    "SELECT name FROM rw_catalog.rw_columns c JOIN rw_catalog.rw_relations r ON c.relation_id = r.id WHERE r.name = $1 AND NOT c.is_hidden ORDER BY name",
+                    &[&view],
+                )
+                .unwrap()
+                .iter()
+                .map(|r| r.get::<_, String>(0))
+                .collect();
+            let select = columns
+                .iter()
+                .map(|c| format!("\"{c}\"::text"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut rows: Vec<Vec<String>> = client
+                .simple_query(&format!("SELECT {select} FROM {view}"))
+                .unwrap()
+                .into_iter()
+                .filter_map(|m| match m {
+                    postgres::SimpleQueryMessage::Row(row) => Some(
+                        (0..row.len())
+                            .map(|i| cell(row.get(i).unwrap_or("")))
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                })
+                .collect();
+            rows.sort();
+            if rows == native {
+                found = Some(rows);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            found = None;
+            if rows.len() == native.len() && rows != native {
+                // Same size but different values: keep waiting, the view may still be catching up.
+            }
+        }
+        assert!(
+            found.is_some(),
+            "{case}: RisingWave never matched the native result {native:?}"
+        );
+        streaming("drop", &file, &rw, None);
+    }
+}

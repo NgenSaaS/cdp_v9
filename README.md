@@ -704,3 +704,10 @@ Limits, stated plainly:
 - Tested against RisingWave v2.8.5 only in CI (`docker compose --profile it`), not locally,
   and not against other versions. Golden comparison with the native executor (E11-6) is not
   done yet.
+
+Conformance (E11-6): `apps/pipeline-cli/tests/risingwave.rs` replays the same eight
+messages through the native executor and through RisingWave and compares the results
+for an aggregate (count, sum, avg, min, max), a filter then aggregate, and a filter then
+project with a derived expression. Numbers are compared to six decimals. It runs in CI
+only. It covers bounded replays of these operators; it does not cover late or out-of-order
+events, deletes, or restarts mid-stream.
