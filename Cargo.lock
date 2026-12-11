@@ -2694,6 +2694,7 @@ dependencies = [
 name = "executor-risingwave"
 version = "0.1.0"
 dependencies = [
+ "connectors",
  "pipeline-model",
  "platform-core",
  "postgres",

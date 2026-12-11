@@ -28,7 +28,7 @@ ALLOWED = {
     "executor-datafusion": {"platform-core", "pipeline-model", "transformation", "data-batch",
                             "planner", "executor-native"},
     # Streaming engine (E11-5): compiles a pipeline to SQL for RisingWave.
-    "executor-risingwave": {"platform-core", "pipeline-model"},
+    "executor-risingwave": {"platform-core", "pipeline-model", "connectors"},
     "control-plane": {"platform-core", "pipeline-model", "governance", "state"},
     "pipeline-cli": None,  # application: may use any crate
 }

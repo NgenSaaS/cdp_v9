@@ -580,11 +580,10 @@ fn rw(error: &postgres::Error) -> Diagnostic {
 
 impl Deployment {
     /// # Errors
-    /// `PLAT-RW-003` when `RisingWave` cannot be reached.
+    /// `PLAT-TLS-001` for a remote host without TLS, `PLAT-PG-001` when `RisingWave` cannot be reached.
     pub fn connect(url: &str) -> Result<Self, Diagnostic> {
-        postgres::Client::connect(url, postgres::NoTls)
-            .map(|client| Self { client })
-            .map_err(|e| rw(&e))
+        // The same TLS policy as every other PostgreSQL-protocol connection.
+        connectors::pg::connect(url, &Value::Null).map(|(client, _)| Self { client })
     }
 
     /// Creates what is missing, in order.

@@ -137,7 +137,9 @@ fn streaming(
 }
 
 fn wait_for(rw: &str, sql: &str, expected: &[&[&str]]) {
-    let mut client = postgres::Client::connect(rw, postgres::NoTls).unwrap();
+    let mut client = connectors::pg::connect(rw, &serde_json::Value::Null)
+        .unwrap()
+        .0;
     let mut last = Vec::new();
     for _ in 0..60 {
         last = client

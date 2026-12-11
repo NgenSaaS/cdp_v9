@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+connectors = { path = "../connectors" }
 pipeline-model = { path = "../pipeline-model" }
 platform-core = { path = "../platform-core" }
 postgres = "0.19"
