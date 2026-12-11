@@ -9,7 +9,8 @@ use crate::pg::SinkReport;
 use async_nats::jetstream::{self, context::PublishAckFuture};
 use async_nats::{ConnectOptions, HeaderMap};
 use data_batch::arrow::array::RecordBatch;
-use data_batch::rows::batch_to_rows;
+use data_batch::rows::{Row, batch_to_rows, row_from_object, rows_to_batch};
+use futures::StreamExt;
 use platform_core::Diagnostic;
 use serde_json::Value;
 
@@ -209,4 +210,251 @@ impl NatsSink {
             tls: None,
         })
     }
+}
+
+/// Settings of the source.
+#[derive(Clone, Debug)]
+pub struct NatsSourceConfig {
+    pub url: String,
+    pub token: Option<String>,
+    pub stream: String,
+    /// Only messages on this subject (may use wildcards).
+    pub subject: Option<String>,
+    /// The last stream sequence a committed run delivered.
+    pub checkpoint: Option<u64>,
+    /// `first` reads the stream from its start on a first run; `new` only what arrives after.
+    pub start_new: bool,
+    pub max_messages: usize,
+    pub batch_size: usize,
+    pub wait: std::time::Duration,
+    pub metadata: bool,
+}
+
+impl NatsSourceConfig {
+    /// # Errors
+    /// `PLAT-NATS-001` for a missing or malformed setting.
+    pub fn parse(config: &Value) -> Result<Self, Diagnostic> {
+        let text = |key: &str| config.get(key).and_then(Value::as_str).map(str::to_owned);
+        let number =
+            |key: &str, default: u64| config.get(key).and_then(Value::as_u64).unwrap_or(default);
+        let bad = |key: &str, message: &str| {
+            problem(
+                "PLAT-NATS-001",
+                &format!("spec.source.config.{key}"),
+                message,
+            )
+        };
+        let url =
+            text("url").ok_or_else(|| bad("url", "give the server as url (nats://host:4222)"))?;
+        let stream = text("stream").ok_or_else(|| bad("stream", "name the stream to read"))?;
+        let start = text("start").unwrap_or_else(|| "first".into());
+        if !["first", "new"].contains(&start.as_str()) {
+            return Err(bad("start", "use first or new"));
+        }
+        let checkpoint = match config.get("checkpoint").and_then(Value::as_str) {
+            Some(text) => Some(
+                text.parse::<u64>()
+                    .map_err(|_| bad("checkpoint", "the checkpoint is not a stream sequence"))?,
+            ),
+            None => None,
+        };
+        let max_messages = number("max_messages", 10_000);
+        let batch_size = number("batch_size", 8192);
+        if max_messages == 0 || batch_size == 0 {
+            return Err(bad(
+                "max_messages",
+                "max_messages and batch_size must be above zero",
+            ));
+        }
+        Ok(Self {
+            url,
+            token: text("token"),
+            stream,
+            subject: text("subject"),
+            checkpoint,
+            start_new: start == "new",
+            max_messages: usize::try_from(max_messages).unwrap_or(usize::MAX),
+            batch_size: usize::try_from(batch_size).unwrap_or(8192),
+            wait: std::time::Duration::from_millis(number("wait_ms", 2000)),
+            metadata: config
+                .get("include_metadata")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+}
+
+/// Reads the messages of a stream after the committed sequence.
+///
+/// The offset is the platform's own checkpoint: a run reads with a throwaway
+/// consumer that starts at the checkpoint and acknowledges nothing, so a run
+/// that fails before its checkpoint reads the same messages again, and one
+/// that completes never does.
+pub struct NatsReader {
+    batches: std::vec::IntoIter<RecordBatch>,
+    rows: u64,
+    last: Option<u64>,
+}
+
+impl NatsReader {
+    /// # Errors
+    /// `PLAT-NATS-001` for settings, `-002` when the server cannot be
+    /// reached, `-003` for a missing stream, `-007` when messages after the
+    /// checkpoint were removed from the stream and `-008` for a message that
+    /// is not a JSON object.
+    pub fn open(config: &Value) -> Result<Self, Diagnostic> {
+        let config = NatsSourceConfig::parse(config)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?;
+        let (rows, last) = runtime.block_on(read(&config))?;
+        let count = rows.len() as u64;
+        let mut batches = Vec::new();
+        for chunk in rows.chunks(config.batch_size) {
+            batches.push(rows_to_batch(chunk)?);
+        }
+        Ok(Self {
+            batches: batches.into_iter(),
+            rows: count,
+            last: if count > 0 { last } else { None },
+        })
+    }
+
+    #[must_use]
+    pub fn rows_read(&self) -> u64 {
+        self.rows
+    }
+
+    /// The last stream sequence delivered; the run's checkpoint.
+    #[must_use]
+    pub fn cursor(&self) -> Option<String> {
+        self.last.map(|sequence| sequence.to_string())
+    }
+}
+
+impl Iterator for NatsReader {
+    type Item = Result<RecordBatch, Diagnostic>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.batches.next().map(Ok)
+    }
+}
+
+/// Where this run starts reading.
+fn start_sequence(
+    config: &NatsSourceConfig,
+    state: &jetstream::stream::State,
+) -> Result<u64, Diagnostic> {
+    Ok(match config.checkpoint {
+        Some(done) => {
+            if state.messages > 0 && done + 1 < state.first_sequence {
+                return Err(problem(
+                    "PLAT-NATS-007",
+                    "spec.source.config.checkpoint",
+                    format!(
+                        "messages {}..{} were removed from the stream before they were read",
+                        done + 1,
+                        state.first_sequence - 1
+                    ),
+                )
+                .with_remediation(
+                    "raise the stream's retention, or accept the loss by clearing the checkpoint",
+                ));
+            }
+            done + 1
+        }
+        None if config.start_new => state.last_sequence + 1,
+        None => state.first_sequence.max(1),
+    })
+}
+
+async fn read(config: &NatsSourceConfig) -> Result<(Vec<Row>, Option<u64>), Diagnostic> {
+    let options = match &config.token {
+        Some(token) => ConnectOptions::with_token(token.clone()),
+        None => ConnectOptions::new(),
+    };
+    let client = options
+        .connect(&config.url)
+        .await
+        .map_err(|e| problem("PLAT-NATS-002", "source", format!("cannot connect: {e}")))?;
+    let context = jetstream::new(client);
+    let mut stream = context.get_stream(&config.stream).await.map_err(|e| {
+        problem(
+            "PLAT-NATS-003",
+            "spec.source.config.stream",
+            format!("stream {} is not available: {e}", config.stream),
+        )
+    })?;
+    let state = stream
+        .info()
+        .await
+        .map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?
+        .state
+        .clone();
+    let start = start_sequence(config, &state)?;
+    if state.messages == 0 || start > state.last_sequence {
+        return Ok((Vec::new(), None));
+    }
+    let consumer = stream
+        .create_consumer(jetstream::consumer::pull::Config {
+            deliver_policy: jetstream::consumer::DeliverPolicy::ByStartSequence {
+                start_sequence: start,
+            },
+            ack_policy: jetstream::consumer::AckPolicy::None,
+            filter_subject: config.subject.clone().unwrap_or_default(),
+            inactive_threshold: std::time::Duration::from_secs(60),
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| {
+            problem(
+                "PLAT-NATS-002",
+                "source",
+                format!("cannot create the consumer: {e}"),
+            )
+        })?;
+    let mut messages = consumer
+        .fetch()
+        .max_messages(config.max_messages)
+        .expires(config.wait)
+        .messages()
+        .await
+        .map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?;
+    let mut rows = Vec::new();
+    let mut last = None;
+    while let Some(next) = messages.next().await {
+        let message = next.map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?;
+        let sequence = message
+            .info()
+            .map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?
+            .stream_sequence;
+        let value: Value = serde_json::from_slice(&message.payload).map_err(|e| {
+            problem(
+                "PLAT-NATS-008",
+                "source",
+                format!("message {sequence} is not JSON: {e}"),
+            )
+        })?;
+        let Value::Object(object) = value else {
+            return Err(problem(
+                "PLAT-NATS-008",
+                "source",
+                format!("message {sequence} is not a JSON object"),
+            ));
+        };
+        let mut row = row_from_object(object);
+        if config.metadata {
+            row.insert("_stream_sequence".into(), Value::from(sequence));
+            row.insert(
+                "_subject".into(),
+                Value::String(message.subject.to_string()),
+            );
+        }
+        rows.push(row);
+        last = Some(sequence);
+        if sequence >= state.last_sequence || rows.len() >= config.max_messages {
+            break;
+        }
+    }
+    Ok((rows, last))
 }

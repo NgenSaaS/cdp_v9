@@ -10,10 +10,15 @@ impl Connector for NatsConnector {
             capabilities: vec![
                 Capability {
                     name: "read".into(),
-                    supported: false,
+                    supported: true,
                     parameters: vec![],
-                    limitations: vec!["a sink only for now; a JetStream source is not built".into()],
-                    evidence: vec![],
+                    limitations: vec![
+                        "JSON object messages only; the offset is the platform's checkpoint (last stream sequence), the consumer acknowledges nothing".into(),
+                        "built with --features nats".into(),
+                    ],
+                    evidence: vec![
+                        "apps/pipeline-cli/tests/nats_sink.rs::a_source_reads_each_message_once_across_runs".into(),
+                    ],
                 },
                 Capability {
                     name: "write".into(),
@@ -42,6 +47,7 @@ impl Connector for NatsConnector {
             lifecycle: vec![
                 "validate".into(),
                 "connect".into(),
+                "read".into(),
                 "write".into(),
                 "commit".into(),
                 "close".into(),
@@ -56,6 +62,7 @@ impl Connector for NatsConnector {
                 "messages published before a failure are not withdrawn".into(),
             ],
             conformance_evidence: vec![
+                "apps/pipeline-cli/tests/nats_sink.rs::a_source_reads_each_message_once_across_runs".into(),
                 "apps/pipeline-cli/tests/nats_sink.rs::every_row_is_a_message_and_a_key_makes_a_rerun_idempotent".into(),
             ],
         }

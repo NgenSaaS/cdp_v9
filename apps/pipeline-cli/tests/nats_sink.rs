@@ -160,3 +160,70 @@ fn a_bad_configuration_is_refused_before_anything_is_sent() {
     assert!(!output.status.success());
     assert!(text(&output).contains("PLAT-NATS-001"), "{}", text(&output));
 }
+
+fn reader(dir: &Path, stream: &str, extra: &str) -> PathBuf {
+    let path = dir.join("r.yaml");
+    std::fs::write(
+        &path,
+        format!(
+            "apiVersion: platform/v2
+kind: Pipeline
+metadata: {{ name: from-nats }}
+spec:
+  lifecycle: one_time
+  source:
+    connector: nats
+    config:
+      url: secret://env/CDP_IT_NATS_URL
+      stream: {stream}
+      wait_ms: 500
+{extra}  sink: {{ connector: parquet, config: {{ path: '{d}/out-{{run_id}}.parquet' }} }}
+",
+            d = dir.display()
+        ),
+    )
+    .unwrap();
+    path
+}
+
+fn rows_read(output: &std::process::Output) -> u64 {
+    let out = text(output);
+    out.split("rows_read=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no rows_read in: {out}"))
+}
+
+#[test]
+fn a_source_reads_each_message_once_across_runs() {
+    let Some((_, _)) = environment() else { return };
+    let dir = scratch("source");
+    let stream = format!("SRC{}", std::process::id());
+    let writer = pipeline(
+        &dir,
+        &stream,
+        "      create_stream: true\n      message_id: id\n",
+    );
+    std::fs::write(dir.join("in.csv"), "id,name\n1,ada\n2,grace\n3,edsger\n").unwrap();
+    let wrote = run(&dir, &writer);
+    assert!(wrote.status.success(), "{}", text(&wrote));
+
+    // A small max_messages makes the offset do the work across runs.
+    let file = reader(&dir, &stream, "      max_messages: 2\n");
+    let first = run(&dir, &file);
+    assert!(first.status.success(), "{}", text(&first));
+    assert_eq!(rows_read(&first), 2, "{}", text(&first));
+    let second = run(&dir, &file);
+    assert_eq!(rows_read(&second), 1, "{}", text(&second));
+    let third = run(&dir, &file);
+    assert!(third.status.success(), "{}", text(&third));
+    assert_eq!(rows_read(&third), 0, "{}", text(&third));
+
+    // New messages arrive; only they are read.
+    std::fs::write(dir.join("in.csv"), "id,name\n4,barbara\n5,donald\n").unwrap();
+    let more = run(&dir, &writer);
+    assert!(more.status.success(), "{}", text(&more));
+    let fourth = run(&dir, &file);
+    assert_eq!(rows_read(&fourth), 2, "{}", text(&fourth));
+}

@@ -125,7 +125,7 @@ Each connector names its conformance tests. Every database connector runs the sh
 
 | Capability | Supported | Parameters | Limitations |
 | --- | --- | --- | --- |
-| read | no | — | a sink only for now; a JetStream source is not built |
+| read | yes | — | JSON object messages only; the offset is the platform's checkpoint (last stream sequence), the consumer acknowledges nothing; built with --features nats |
 | write | yes | — | one JSON message per row; every message is acknowledged by the stream before the run completes; at least once: a rerun repeats messages unless `message_id` names a key column and the stream's duplicate window covers the rerun; built with --features nats |
 
 - **Configuration schema:** `nats/v1`; secret references: `url`, `token`.
@@ -134,6 +134,7 @@ Each connector names its conformance tests. Every database connector runs the sh
 - **Limitations:**
   - messages published before a failure are not withdrawn
 - **Conformance tests:**
+  - `apps/pipeline-cli/tests/nats_sink.rs::a_source_reads_each_message_once_across_runs`
   - `apps/pipeline-cli/tests/nats_sink.rs::every_row_is_a_message_and_a_key_makes_a_rerun_idempotent`
 
 ## `odbc`
