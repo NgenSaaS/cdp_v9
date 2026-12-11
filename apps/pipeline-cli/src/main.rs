@@ -101,6 +101,14 @@ enum Command {
         #[arg(long, default_value_t = 0.5)]
         hours_per_point: f64,
     },
+    /// Generates pipelines from a mapping workbook (.xlsx): sheets Pipelines
+    /// and Columns. Valid pipelines are written; the report lists the rest.
+    GenerateFromMapping {
+        workbook: std::path::PathBuf,
+        /// Directory for the pipelines and mapping-report.md.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Registers a pipeline version (and its schedule) in the control database.
     Register {
         file: std::path::PathBuf,
@@ -754,6 +762,26 @@ fn assess_kettle(
     }
 }
 
+fn generate_from_mapping(workbook: &std::path::Path, out: &std::path::Path) {
+    let result = pipeline_cli::mapping::generate(workbook)
+        .and_then(|g| pipeline_cli::mapping::write(&g, out).map(|()| g));
+    match result {
+        Ok(generated) => {
+            let good = generated.iter().filter(|g| g.problems.is_empty()).count();
+            println!(
+                "{good} of {} pipelines written to {}; see mapping-report.md",
+                generated.len(),
+                out.display()
+            );
+            let problems: Vec<_> = generated.into_iter().flat_map(|g| g.problems).collect();
+            if !problems.is_empty() {
+                print_diagnostics(problems);
+            }
+        }
+        Err(error) => print_diagnostics(vec![error]),
+    }
+}
+
 fn print_run(result: Result<pipeline_cli::RunReport, Vec<platform_core::Diagnostic>>, json: bool) {
     if json {
         match &result {
@@ -1064,6 +1092,7 @@ fn main() {
             timezone,
             hours_per_point,
         } => assess_kettle(&paths, &out, &timezone, hours_per_point),
+        Command::GenerateFromMapping { workbook, out } => generate_from_mapping(&workbook, &out),
         Command::ConvertKettle {
             paths,
             out,
