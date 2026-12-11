@@ -463,7 +463,7 @@ impl Default for RunOptions {
 /// committed cursor.
 pub(crate) fn resume(pipeline: &mut Pipeline, previous: Option<&state::store::StoredCheckpoint>) {
     let position = previous.and_then(|c| c.position.clone());
-    if ["postgresql_cdc", "nats"].contains(&pipeline.spec.source.connector.as_str())
+    if ["postgresql_cdc", "nats", "kafka"].contains(&pipeline.spec.source.connector.as_str())
         && let (Some(position), Some(config)) =
             (&position, pipeline.spec.source.config.as_object_mut())
     {
@@ -854,6 +854,8 @@ pub enum SourceReader {
     Cdc(Box<connectors::pg::cdc::CdcReader>),
     #[cfg(feature = "nats")]
     Nats(Box<connectors::nats_io::NatsReader>),
+    #[cfg(feature = "kafka")]
+    Kafka(Box<connectors::kafka_io::KafkaReader>),
 }
 
 impl SourceReader {
@@ -904,6 +906,28 @@ impl SourceReader {
                     )
                     .with_code("PLAT-NATS-006")
                     .with_remediation("build pipeline-cli with --features nats"))
+                }
+            }
+            "kafka" => {
+                #[cfg(feature = "kafka")]
+                {
+                    let mut config = config.clone();
+                    if source.config.get("url").is_some()
+                        && let Some(object) = config.as_object_mut()
+                    {
+                        object.insert("url".into(), Value::String(config_string(source, "url")?));
+                    }
+                    connectors::kafka_io::KafkaReader::open(&config)
+                        .map(|reader| Self::Kafka(Box::new(reader)))
+                }
+                #[cfg(not(feature = "kafka"))]
+                {
+                    Err(Diagnostic::invalid(
+                        "spec.source.connector",
+                        "this build has no Kafka support",
+                    )
+                    .with_code("PLAT-KAFKA-006")
+                    .with_remediation("build pipeline-cli with --features kafka"))
                 }
             }
             "mysql" => {
@@ -958,6 +982,8 @@ impl SourceReader {
             Self::Cdc(reader) => reader.cursor(),
             #[cfg(feature = "nats")]
             Self::Nats(reader) => reader.cursor(),
+            #[cfg(feature = "kafka")]
+            Self::Kafka(reader) => reader.cursor(),
             Self::Files(_) | Self::Sftp(_) => None,
             #[cfg(feature = "object-store")]
             Self::Objects(_) => None,
@@ -1039,6 +1065,11 @@ impl SourceReader {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
             },
+            #[cfg(feature = "kafka")]
+            Self::Kafka(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
             Self::MySql(reader) => ReadStats {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
@@ -1069,6 +1100,8 @@ impl Iterator for SourceReader {
             Self::Cdc(reader) => reader.next(),
             #[cfg(feature = "nats")]
             Self::Nats(reader) => reader.next(),
+            #[cfg(feature = "kafka")]
+            Self::Kafka(reader) => reader.next(),
             Self::MySql(reader) => reader.next(),
             Self::SqlServer(reader) => reader.next(),
             #[cfg(feature = "odbc")]

@@ -332,6 +332,7 @@ fn sources() -> Map<String, Value> {
     out.insert("api".into(), api_source());
     out.insert("postgresql_cdc".into(), cdc_source());
     out.insert("nats".into(), nats_source());
+    out.insert("kafka".into(), kafka_source());
     out
 }
 
@@ -346,7 +347,22 @@ fn nats_source() -> Value {
             ("batch_size", json!({ "type": "integer", "minimum": 1, "description": "Rows per batch. Default 8192." })),
             ("wait_ms", json!({ "type": "integer", "minimum": 0, "description": "How long to wait for messages that are not there yet. Default 2000." })),
             ("include_metadata", json!({ "type": "boolean", "description": "Add _stream_sequence and _subject columns." })),
+            ("format", choice(&["json", "debezium"], "json: one object per message (default). debezium: change events, with __op and __ts_ms columns.")),
         ]), "required": ["url", "stream"] })
+}
+
+fn kafka_source() -> Value {
+    json!({ "type": "object", "properties": props(&[
+        ("url", secret("The brokers, host:9092 (comma separated).")),
+        ("topic", text("The topic to read.")),
+        ("partition", json!({ "type": "integer", "minimum": 0, "description": "The partition (default 0). One partition per pipeline." })),
+        ("start", choice(&["first", "new"], "On a first run: from the earliest record (default), or only what arrives later.")),
+        ("max_messages", json!({ "type": "integer", "minimum": 1, "description": "Most records per run. Default 10000." })),
+        ("batch_size", json!({ "type": "integer", "minimum": 1, "description": "Rows per batch. Default 8192." })),
+        ("wait_ms", json!({ "type": "integer", "minimum": 0, "description": "Longest broker wait per fetch. Default 1000." })),
+        ("include_metadata", json!({ "type": "boolean", "description": "Add _offset and _partition columns." })),
+        ("format", choice(&["json", "debezium"], "json: one object per record (default). debezium: change events, with __op and __ts_ms columns.")),
+    ]), "required": ["url", "topic"] })
 }
 
 fn sinks() -> Map<String, Value> {
@@ -419,6 +435,17 @@ fn sinks() -> Map<String, Value> {
                 ("properties", json!({ "type": "object", "description": "Other catalog and storage properties, e.g. s3.endpoint, s3.region, s3.access-key-id." })),
             ]) })),
         ]), "required": ["url", "table"] }),
+    );
+    out.insert(
+        "kafka".into(),
+        json!({ "type": "object", "properties": props(&[
+            ("url", secret("The brokers, host:9092 (comma separated).")),
+            ("topic", text("The topic to publish to.")),
+            ("partition", json!({ "type": "integer", "minimum": 0, "description": "The partition (default 0)." })),
+            ("key", text("A column whose value is the record key.")),
+            ("create_topic", json!({ "type": "boolean", "description": "Create the topic when it does not exist. Default false." })),
+            ("format", choice(&["json"], "One JSON object per row.")),
+        ]), "required": ["url", "topic"] }),
     );
     out.insert(
         "nats".into(),

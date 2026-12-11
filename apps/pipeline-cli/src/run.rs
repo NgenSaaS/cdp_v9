@@ -46,6 +46,8 @@ enum Sink {
     Iceberg(Box<connectors::iceberg_io::IcebergSink>),
     #[cfg(feature = "nats")]
     Nats(Box<connectors::nats_io::NatsSink>),
+    #[cfg(feature = "kafka")]
+    Kafka(Box<connectors::kafka_io::KafkaSink>),
     SqlServer(Box<connectors::sqlserver_io::SqlServerSink>),
     #[cfg(feature = "odbc")]
     Odbc(Box<connectors::odbc_io::OdbcSink>),
@@ -65,6 +67,8 @@ impl Sink {
             Self::Iceberg(sink) => sink.write(batch),
             #[cfg(feature = "nats")]
             Self::Nats(sink) => sink.write(batch),
+            #[cfg(feature = "kafka")]
+            Self::Kafka(sink) => sink.write(batch),
             Self::SqlServer(sink) => sink.write(batch),
             #[cfg(feature = "odbc")]
             Self::Odbc(sink) => sink.write(batch),
@@ -79,6 +83,8 @@ impl Sink {
             Self::Iceberg(sink) => sink.commit(),
             #[cfg(feature = "nats")]
             Self::Nats(sink) => sink.commit(),
+            #[cfg(feature = "kafka")]
+            Self::Kafka(sink) => sink.commit(),
             Self::SqlServer(sink) => sink.commit(),
             #[cfg(feature = "odbc")]
             Self::Odbc(sink) => sink.commit(),
@@ -663,6 +669,26 @@ fn run_inner(
                 Diagnostic::invalid("spec.sink.connector", "this build has no NATS support")
                     .with_code("PLAT-NATS-006")
                     .with_remediation("build pipeline-cli with --features nats"),
+            ));
+        }
+    } else if sink_kind == "kafka" {
+        #[cfg(feature = "kafka")]
+        {
+            let mut config = sink_config.clone();
+            let value = config_string(&planned.pipeline.spec.sink, "url").map_err(wrap)?;
+            if let Some(object) = config.as_object_mut() {
+                object.insert("url".into(), Value::String(value));
+            }
+            Sink::Kafka(Box::new(
+                connectors::kafka_io::KafkaSink::new(&config).map_err(wrap)?,
+            ))
+        }
+        #[cfg(not(feature = "kafka"))]
+        {
+            return Err(wrap(
+                Diagnostic::invalid("spec.sink.connector", "this build has no Kafka support")
+                    .with_code("PLAT-KAFKA-006")
+                    .with_remediation("build pipeline-cli with --features kafka"),
             ));
         }
     } else if sink_kind == "iceberg" {

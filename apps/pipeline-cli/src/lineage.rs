@@ -128,6 +128,17 @@ fn file_id(connector: &str, config: &Value) -> (String, String) {
             _ => ("api".into(), "endpoint".into()),
         };
     }
+    if connector == "kafka" {
+        // The brokers' addresses are not part of the name.
+        return (
+            "kafka://cluster".into(),
+            format!(
+                "{}/{}",
+                text(config, "topic").unwrap_or("unknown"),
+                config.get("partition").and_then(Value::as_i64).unwrap_or(0)
+            ),
+        );
+    }
     if connector == "nats" {
         // The server's address is not part of the name: it may hold credentials.
         return (

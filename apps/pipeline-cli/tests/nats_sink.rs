@@ -227,3 +227,44 @@ fn a_source_reads_each_message_once_across_runs() {
     let fourth = run(&dir, &file);
     assert_eq!(rows_read(&fourth), 2, "{}", text(&fourth));
 }
+
+#[test]
+fn debezium_events_over_jetstream_become_rows_with_their_operation() {
+    let Some((url, _)) = environment() else {
+        return;
+    };
+    let dir = scratch("debezium");
+    let stream = format!("DBZ{}", std::process::id());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let client = async_nats::connect(&url).await.unwrap();
+        let context = async_nats::jetstream::new(client);
+        context
+            .create_stream(async_nats::jetstream::stream::Config {
+                name: stream.clone(),
+                subjects: vec![format!("{stream}.>")],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        for body in [
+            r#"{"before":null,"after":{"id":1,"name":"ada"},"op":"c","ts_ms":1}"#,
+            r#"{"before":{"id":1,"name":"ada"},"after":{"id":1,"name":"ada l"},"op":"u","ts_ms":2}"#,
+            r#"{"before":{"id":1,"name":"ada l"},"after":null,"op":"d","ts_ms":3}"#,
+        ] {
+            context
+                .publish(format!("{stream}.orders"), body.into())
+                .await
+                .unwrap()
+                .await
+                .unwrap();
+        }
+    });
+    let file = reader(&dir, &stream, "      format: debezium\n");
+    let output = run(&dir, &file);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(rows_read(&output), 3, "{}", text(&output));
+}

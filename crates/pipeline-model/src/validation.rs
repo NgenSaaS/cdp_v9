@@ -399,22 +399,31 @@ fn validate_lean_runtime(p: &Pipeline, options: ValidationOptions, out: &mut Vec
             | "api"
             | "postgresql_cdc"
             | "nats"
+            | "kafka"
             | "excel"
             | "parquet"
             | "fixed_width"
     ) {
         out.push(Diagnostic::invalid(
             "spec.source.connector",
-            "lean runtime supports csv, json, excel, parquet, fixed_width, postgresql, mysql, sqlserver, odbc, sftp, api, nats or postgresql_cdc sources",
+            "lean runtime supports csv, json, excel, parquet, fixed_width, postgresql, mysql, sqlserver, odbc, sftp, api, nats, kafka or postgresql_cdc sources",
         ));
     }
     if !matches!(
         p.spec.sink.connector.as_str(),
-        "postgresql" | "mysql" | "sqlserver" | "odbc" | "sftp" | "parquet" | "iceberg" | "nats"
+        "postgresql"
+            | "mysql"
+            | "sqlserver"
+            | "odbc"
+            | "sftp"
+            | "parquet"
+            | "iceberg"
+            | "nats"
+            | "kafka"
     ) {
         out.push(Diagnostic::invalid(
             "spec.sink.connector",
-            "lean runtime supports postgresql, mysql, sqlserver, odbc, sftp, iceberg, nats and parquet sinks",
+            "lean runtime supports postgresql, mysql, sqlserver, odbc, sftp, iceberg, nats, kafka and parquet sinks",
         ));
     }
     for (index, transformation) in p.spec.transformations.iter().enumerate() {

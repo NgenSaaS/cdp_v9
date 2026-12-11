@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 # Integration tests against docker compose --profile it (see tests/integration.rs).
-it = ["odbc", "datafusion", "object-store", "iceberg", "nats"]
+it = ["odbc", "datafusion", "object-store", "iceberg", "nats", "kafka"]
 # ODBC source and sink for Oracle, Db2, SAP HANA and other legacy databases.
 odbc = ["connectors/odbc"]
 # The DataFusion executor: join, lookup, aggregate, window, normalize, denormalize.
@@ -21,6 +21,8 @@ datafusion = ["dep:executor-datafusion", "planner/datafusion"]
 iceberg = ["connectors/iceberg"]
 # NATS JetStream sink.
 nats = ["connectors/nats"]
+# Kafka source and sink.
+kafka = ["connectors/kafka"]
 # File connectors on S3 and MinIO, Azure Blob/ADLS and Google Cloud Storage.
 object-store = ["connectors/object-store"]
 
@@ -64,6 +66,10 @@ jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"]
 jsonschema = { version = "0.64", default-features = false }
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }
 postgres = "0.19"
+# Raw Debezium-shaped messages for the NATS and Kafka source tests.
+rskafka = { version = "0.6", default-features = false }
+async-nats = { version = "0.53", default-features = false, features = ["ring", "jetstream"] }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

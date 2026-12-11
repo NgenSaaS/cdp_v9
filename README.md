@@ -382,7 +382,32 @@ source:
     include_metadata: false      # true adds _stream_sequence and _subject
 ```
 
-A message that is not a JSON object stops the run (`PLAT-NATS-008`). If the stream's retention removed messages after the checkpoint, the run stops with `PLAT-NATS-007` instead of skipping them silently. Run it on a schedule or with `run-continuous`. Build with `--features nats`. Kafka is not built yet.
+A message that is not a JSON object stops the run (`PLAT-NATS-008`). If the stream's retention removed messages after the checkpoint, the run stops with `PLAT-NATS-007` instead of skipping them silently. Run it on a schedule or with `run-continuous`. Build with `--features nats`. `format: debezium` reads Debezium change events (see below).
+
+### Kafka source and sink
+
+`connector: kafka` reads or writes one partition of a topic. As a source it works like the JetStream source: the offset is the platform's checkpoint (the last offset a completed run delivered), no consumer group is used, and records removed by retention after the checkpoint stop the run with `PLAT-KAFKA-007`. As a sink it publishes one JSON record per row, with an optional `key` column as the record key, and waits for the broker's acknowledgement.
+
+```yaml
+source:
+  connector: kafka
+  config:
+    url: secret://kafka-brokers     # host:9092[,host:9092]
+    topic: orders
+    partition: 0                    # one partition per pipeline
+    start: first                    # first run: earliest (default) or new
+    max_messages: 10000
+---
+sink:
+  connector: kafka
+  config: { url: secret://kafka-brokers, topic: orders-out, key: order_id, create_topic: true }
+```
+
+Limits: one partition per pipeline (run several pipelines for several partitions), plain connections only (no TLS or SASL yet), and publishing is at least once. Build with `--features kafka`.
+
+### Debezium change events
+
+`format: debezium` on a `nats` or `kafka` source turns Debezium events into rows. A row holds the image after the change (before it, for a delete) plus `__op` (`c`, `u`, `d`, `r`) and `__ts_ms`. Events with or without the `schema`/`payload` wrapper are read; tombstones and truncates carry no row; anything else stops the run with `PLAT-DBZ-001`. A sink with `keys` applies `c`, `u` and `r` as upserts. A delete arrives as a row with `__op: d`, which an upsert sink does not apply as a delete: filter on `__op` or route deletes to a separate pipeline. Run the Debezium connector itself (MySQL, SQL Server, Oracle) as you already do; this platform reads what it publishes.
 
 ### Capabilities and limitations of every connector
 

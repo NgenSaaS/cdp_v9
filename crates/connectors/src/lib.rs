@@ -5,6 +5,7 @@ pub mod api_source;
 pub mod cloud_secrets;
 pub mod csv;
 pub mod dataset;
+pub mod debezium;
 pub mod evolve;
 pub mod extensions;
 pub mod file_connectors;
@@ -14,6 +15,9 @@ pub mod iceberg;
 #[cfg(feature = "iceberg")]
 pub mod iceberg_io;
 pub mod json;
+pub mod kafka;
+#[cfg(feature = "kafka")]
+pub mod kafka_io;
 pub mod mysql;
 pub mod mysql_io;
 pub mod nats;
@@ -53,6 +57,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(sqlserver::SqlServerConnector))?;
     registry.register(Arc::new(iceberg::IcebergConnector))?;
     registry.register(Arc::new(nats::NatsConnector))?;
+    registry.register(Arc::new(kafka::KafkaConnector))?;
     registry.register(Arc::new(odbc::OdbcConnector))?;
     registry.register(Arc::new(sftp::SftpConnector))?;
     registry.register(Arc::new(api_source::ApiConnector))?;
