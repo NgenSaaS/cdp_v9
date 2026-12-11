@@ -52,6 +52,9 @@ impl Control {
         Ok(json!({
             "workspace": workspace,
             "customers": { "profiles": profiles },
+            // False when the database role bypasses row-level security: the
+            // workspace separation then rests on the application alone.
+            "isolation_enforced": self.isolation_enforced()?,
             "sources": {
                 "total": sources.len(), "healthy": healthy, "failing": failing, "untested": untested,
             },

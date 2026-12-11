@@ -638,6 +638,7 @@ async function overviewView() {
   const done = o.checklist.filter((c) => c.done).length;
   view.replaceChildren(
     h('h1', {}, 'Overview'),
+    o.isolation_enforced ? null : h('div', { class: 'error' }, 'The control database role bypasses row-level security (a superuser or BYPASSRLS role). Workspaces are separated by the application only. Connect the platform as an ordinary role.'),
     h('p', { class: 'lead' }, 'Workspace ' + o.workspace + '. Customer and source counts are for this workspace; pipelines and runs are for the whole platform.'),
     h('div', { class: 'grid g4' },
       kpi('Customer profiles', n(o.customers.profiles), o.customers.profiles ? 'In this workspace' : 'None loaded yet'),

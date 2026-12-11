@@ -141,7 +141,7 @@ STATUS = {
     "E17-5": ("done", "GET /v1/overview from real tables (profiles, sources, runs, checklist); platform-wide vs workspace counts labelled"),
     "E17-6": ("done", "Overview page: KPI tiles and setup checklist. The activity feed is E17-7"),
     "E18-4": ("partial", "sources list and detail page with test and schema; filters and detail drawer not yet"),
-    "E17-2": ("done", "row-level security FORCEd on customer_profiles; raw-connection test shows no leak; every store call sets its workspace"),
+    "E17-2": ("done", "row-level security FORCEd on customer_profiles and data_sources; tested through a raw connection; holds only when the platform connects as an ordinary role, which Overview reports (isolation_enforced)"),
     "E17-3": ("partial", "customer write (engineer) and pii reveal (admin) done; segment.publish and export not yet"),
     "E17-4": ("done", "admin-only reveal with a reason of 8+ characters; denied attempts and reveals are audited; no value in the log"),
 }
