@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn events_are_checked_before_anything_is_stored() {
         let now = Utc::now();
-        assert!(check(&event("order.completed"), now).is_empty());
+        assert_eq!(check(&event("order.completed"), now), [] as [String; 0]);
         assert_eq!(check(&event("Bad Type"), now).len(), 1);
         let mut e = event("ok");
         e.properties = json!([1]);
