@@ -5,11 +5,12 @@
 //! the column's value, which makes a rerun of the same rows idempotent; without
 //! it the id is `<run id>:<row number>`, which only de-duplicates a retried
 //! publish inside one run.
+use crate::debezium::Format;
 use crate::pg::SinkReport;
 use async_nats::jetstream::{self, context::PublishAckFuture};
 use async_nats::{ConnectOptions, HeaderMap};
 use data_batch::arrow::array::RecordBatch;
-use data_batch::rows::{Row, batch_to_rows, row_from_object, rows_to_batch};
+use data_batch::rows::{Row, batch_to_rows, rows_to_batch};
 use futures::StreamExt;
 use platform_core::Diagnostic;
 use serde_json::Value;
@@ -228,6 +229,7 @@ pub struct NatsSourceConfig {
     pub batch_size: usize,
     pub wait: std::time::Duration,
     pub metadata: bool,
+    pub format: Format,
 }
 
 impl NatsSourceConfig {
@@ -251,6 +253,8 @@ impl NatsSourceConfig {
         if !["first", "new"].contains(&start.as_str()) {
             return Err(bad("start", "use first or new"));
         }
+        let format = Format::parse(&text("format").unwrap_or_else(|| "json".into()))
+            .ok_or_else(|| bad("format", "use json or debezium"))?;
         let checkpoint = match config.get("checkpoint").and_then(Value::as_str) {
             Some(text) => Some(
                 text.parse::<u64>()
@@ -276,6 +280,7 @@ impl NatsSourceConfig {
             max_messages: usize::try_from(max_messages).unwrap_or(usize::MAX),
             batch_size: usize::try_from(batch_size).unwrap_or(8192),
             wait: std::time::Duration::from_millis(number("wait_ms", 2000)),
+            format,
             metadata: config
                 .get("include_metadata")
                 .and_then(Value::as_bool)
@@ -317,7 +322,8 @@ impl NatsReader {
         Ok(Self {
             batches: batches.into_iter(),
             rows: count,
-            last: if count > 0 { last } else { None },
+            // Skipped messages (tombstones, truncates) still move the offset on.
+            last,
         })
     }
 
@@ -428,21 +434,16 @@ async fn read(config: &NatsSourceConfig) -> Result<(Vec<Row>, Option<u64>), Diag
             .info()
             .map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?
             .stream_sequence;
-        let value: Value = serde_json::from_slice(&message.payload).map_err(|e| {
-            problem(
-                "PLAT-NATS-008",
-                "source",
-                format!("message {sequence} is not JSON: {e}"),
-            )
-        })?;
-        let Value::Object(object) = value else {
-            return Err(problem(
-                "PLAT-NATS-008",
-                "source",
-                format!("message {sequence} is not a JSON object"),
-            ));
+        last = Some(sequence);
+        let Some(mut row) = config
+            .format
+            .decode(&message.payload, &sequence.to_string())?
+        else {
+            if sequence >= state.last_sequence {
+                break;
+            }
+            continue;
         };
-        let mut row = row_from_object(object);
         if config.metadata {
             row.insert("_stream_sequence".into(), Value::from(sequence));
             row.insert(
@@ -451,7 +452,6 @@ async fn read(config: &NatsSourceConfig) -> Result<(Vec<Row>, Option<u64>), Diag
             );
         }
         rows.push(row);
-        last = Some(sequence);
         if sequence >= state.last_sequence || rows.len() >= config.max_messages {
             break;
         }

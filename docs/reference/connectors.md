@@ -105,6 +105,22 @@ Each connector names its conformance tests. Every database connector runs the sh
 - **Conformance tests:**
   - `crates/connectors/src/files.rs::jsonl_and_array_with_schema_alignment`
 
+## `kafka`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | one partition per pipeline; JSON objects, or Debezium change events with format: debezium; the offset is the platform's checkpoint (last offset), no consumer group is used; built with --features kafka |
+| write | yes | — | one JSON record per row to one partition; the broker acknowledges every batch before the run completes; at least once: a rerun publishes the rows again (no idempotent producer); plain connections only: no TLS or SASL yet; built with --features kafka |
+
+- **Configuration schema:** `kafka/v1`; secret references: `url`.
+- **State:** records are in the topic once acknowledged; a run that stops midway leaves the records already published.
+- **Retries:** caller-managed; a failed publish stops the run; no consumer group is used.
+- **Limitations:**
+  - records published before a failure are not withdrawn
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/kafka_sink.rs::a_source_reads_each_message_once_across_runs`
+  - `apps/pipeline-cli/tests/kafka_sink.rs::every_row_is_a_record_and_a_key_column_is_the_record_key`
+
 ## `mysql`
 
 | Capability | Supported | Parameters | Limitations |
