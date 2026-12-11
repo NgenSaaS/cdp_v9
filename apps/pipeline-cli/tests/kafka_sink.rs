@@ -309,6 +309,13 @@ fn secure_run(dir: &Path, file: &Path) -> std::process::Output {
 /// Config lines for the secured broker; `password` picks right or wrong.
 fn secure_config(password: &str, tls: &str) -> String {
     let ca = std::env::var("CDP_IT_KAFKA_SECURE_CA").unwrap_or_default();
+    // The variable is relative to the repository root; tests run in the package folder.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ca = if Path::new(&ca).is_absolute() {
+        ca
+    } else {
+        root.join(&ca).display().to_string()
+    };
     format!(
         "      url: secret://env/CDP_IT_KAFKA_SECURE_URL
 {tls}      tls_ca_file: '{ca}'
