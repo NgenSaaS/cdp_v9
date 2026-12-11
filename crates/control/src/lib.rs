@@ -256,6 +256,24 @@ CREATE POLICY workspace_isolation ON {s}.data_sources
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // Rows an ingestion refused (E19-2): the reasons and the row, to correct
+    // and reprocess. Isolated like the other customer tables.
+    r"
+CREATE TABLE {s}.customer_rejects (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    source text NOT NULL,
+    profile_id text NOT NULL,
+    reasons jsonb NOT NULL,
+    row_data jsonb NOT NULL,
+    at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE {s}.customer_rejects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.customer_rejects FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.customer_rejects
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {

@@ -1,0 +1,319 @@
+//! Customer ingestion (E19-1, E19-2): a source's table becomes customer
+//! profiles in two steps, and the first is an ordinary pipeline.
+//!
+//! 1. [`ingest_pipeline`] generates a `platform/v2` pipeline that reads the
+//!    source table, projects its columns onto the customer model and writes
+//!    them, as text, to a landing table ([`Control::ensure_landing`]). It
+//!    runs like any pipeline: queue, plan, evidence, lineage, retries.
+//! 2. [`Control::promote_landing`] validates each landing row against the
+//!    model and writes the profile. Rows that fail go to `customer_rejects`
+//!    with the reason; the landing table is emptied afterwards so personal
+//!    data does not stay in it. Promotion is idempotent: unchanged profiles
+//!    keep their version, and `read = written + unchanged + rejected`.
+use crate::customers::{ATTRIBUTES, Kind, valid_workspace};
+use crate::sources::{Source, valid_name};
+use crate::{Control, db_error};
+use platform_core::Diagnostic;
+use serde_json::{Map, Value, json};
+
+fn invalid(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::invalid("ingestion", message).with_code("PLAT-ING-001")
+}
+
+fn identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 63
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !text.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// The landing table for a workspace's source.
+#[must_use]
+pub fn landing_table(workspace: &str, source: &str) -> String {
+    let clean = |s: &str| s.replace('-', "_");
+    let mut name = format!("customer_landing_{}_{}", clean(workspace), clean(source));
+    name.truncate(63);
+    name
+}
+
+/// The pipeline document (as JSON; the caller writes YAML) that loads a
+/// source table into the landing table. `mapping` maps a customer attribute
+/// to the source column that holds it; `id_column` holds the profile id.
+///
+/// # Errors
+/// `PLAT-ING-001` for anything that cannot be loaded: a source that is not a
+/// PostgreSQL table, an unknown attribute, a column name that is not an
+/// identifier.
+pub fn ingest_pipeline(
+    workspace: &str,
+    source_name: &str,
+    source: &Source,
+    id_column: &str,
+    mapping: &Map<String, Value>,
+    landing_secret: &str,
+) -> Result<Value, Vec<Diagnostic>> {
+    let mut problems = Vec::new();
+    if source.connector != "postgresql" || source.config.get("table").is_none() {
+        problems.push(invalid(
+            "only PostgreSQL sources with a configured table can be ingested so far",
+        ));
+    }
+    if !identifier(id_column) {
+        problems.push(invalid("id_column: not a column name"));
+    }
+    if mapping.is_empty() {
+        problems.push(invalid("mapping: map at least one attribute"));
+    }
+    if !valid_name(landing_secret.replace('.', "-").as_str()) {
+        problems.push(invalid("landing_secret: not a secret name"));
+    }
+    let mut columns = Map::new();
+    columns.insert(
+        "profile_id".to_owned(),
+        json!({ "expression": format!("cast({id_column} as string)") }),
+    );
+    for (attribute, column) in mapping {
+        let Some((_, kind, _)) = ATTRIBUTES.iter().find(|(n, _, _)| n == attribute) else {
+            problems.push(invalid(format!("mapping: '{attribute}' is not in the customer model v1")));
+            continue;
+        };
+        match column.as_str() {
+            Some(c) if identifier(c) => {
+                let expression = if matches!(kind, Kind::Number | Kind::Bool | Kind::Date) {
+                    json!({ "expression": format!("cast({c} as string)") })
+                } else {
+                    json!(c)
+                };
+                columns.insert(attribute.clone(), expression);
+            }
+            _ => problems.push(invalid(format!("mapping.{attribute}: not a column name"))),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(json!({
+        "apiVersion": "platform/v2",
+        "kind": "Pipeline",
+        "metadata": { "name": format!("ingest-{workspace}-{source_name}") },
+        "spec": {
+            "lifecycle": "one_time",
+            "source": { "connector": "postgresql", "config": source.config },
+            "transformations": [{ "type": "project", "mapping": columns }],
+            "sink": { "connector": "postgresql", "config": {
+                "url": format!("secret://{landing_secret}"),
+                "table": format!("{}.{}", "cdp_control", landing_table(workspace, source_name)),
+                "mode": "replace",
+            } },
+        },
+    }))
+}
+
+/// The outcome of promoting a landing table.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Promotion {
+    pub read: u64,
+    pub created: u64,
+    pub replaced: u64,
+    pub unchanged: u64,
+    pub rejected: u64,
+}
+
+/// A landing value as the model's JSON type, or the reason it is not one.
+fn typed(kind: Kind, text: &str) -> Result<Value, String> {
+    match kind {
+        Kind::Number => text
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(Value::Number)
+            .ok_or_else(|| "expected a number".to_owned()),
+        Kind::Bool => match text.to_lowercase().as_str() {
+            "true" | "t" | "1" | "yes" => Ok(Value::Bool(true)),
+            "false" | "f" | "0" | "no" => Ok(Value::Bool(false)),
+            _ => Err("expected true or false".to_owned()),
+        },
+        _ => Ok(Value::String(text.to_owned())),
+    }
+}
+
+impl Control {
+    /// Creates the landing table (and the rejects table) for a source.
+    ///
+    /// # Errors
+    /// `PLAT-ING-001` for an invalid workspace or source name; a database
+    /// diagnostic.
+    pub fn ensure_landing(&mut self, workspace: &str, source: &str) -> Result<String, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(source) {
+            return Err(invalid("workspace and source: lower-case letters, digits, '-' or '_'"));
+        }
+        let s = self.s().to_owned();
+        let table = landing_table(workspace, source);
+        let columns: String = ATTRIBUTES
+            .iter()
+            .map(|(n, _, _)| format!(", {n} text"))
+            .collect();
+        self.client
+            .batch_execute(&format!(
+                "CREATE TABLE IF NOT EXISTS {s}.{table} (profile_id text{columns})"
+            ))
+            .map_err(|e| db_error("create landing table", &e))?;
+        Ok(format!("{s}.{table}"))
+    }
+
+    /// Validates the landing rows and writes them as profiles.
+    ///
+    /// # Errors
+    /// `PLAT-ING-001` if there is no landing table; a database diagnostic.
+    pub fn promote_landing(
+        &mut self,
+        workspace: &str,
+        source: &str,
+    ) -> Result<Promotion, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(source) {
+            return Err(invalid("workspace and source: lower-case letters, digits, '-' or '_'"));
+        }
+        let s = self.s().to_owned();
+        let table = landing_table(workspace, source);
+        let exists = self
+            .client
+            .query_opt(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2",
+                &[&s, &table],
+            )
+            .map_err(|e| db_error("find landing table", &e))?;
+        if exists.is_none() {
+            return Err(invalid("there is no landing table: plan the ingestion first"));
+        }
+        let rows = self
+            .client
+            .query(&format!("SELECT * FROM {s}.{table} ORDER BY profile_id"), &[])
+            .map_err(|e| db_error("read landing table", &e))?;
+        let mut out = Promotion { read: 0, created: 0, replaced: 0, unchanged: 0, rejected: 0 };
+        for row in &rows {
+            out.read += 1;
+            let id: Option<String> = row.get("profile_id");
+            let mut attributes = Map::new();
+            let mut reasons = Vec::new();
+            for (name, kind, _) in ATTRIBUTES {
+                let text: Option<String> = row.get(name);
+                if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
+                    match typed(kind, &text) {
+                        Ok(v) => {
+                            attributes.insert(name.to_owned(), v);
+                        }
+                        Err(why) => reasons.push(format!("{name}: {why}")),
+                    }
+                }
+            }
+            let Some(id) = id.filter(|i| !i.is_empty()) else {
+                reasons.push("profile_id: missing".to_owned());
+                self.reject(workspace, source, "", &attributes, &reasons)?;
+                out.rejected += 1;
+                continue;
+            };
+            if reasons.is_empty() {
+                let before = self.profile(workspace, &id)?.map(|p| (p.version, p.attributes));
+                match self.put_profile(workspace, &id, &attributes) {
+                    Ok((profile, true)) => {
+                        let _ = profile;
+                        out.created += 1;
+                    }
+                    Ok((profile, false)) => match before {
+                        Some((v, _)) if v == profile.version => out.unchanged += 1,
+                        _ => out.replaced += 1,
+                    },
+                    Err(diagnostics) => {
+                        reasons.extend(diagnostics.into_iter().map(|d| d.message));
+                    }
+                }
+            }
+            if !reasons.is_empty() {
+                self.reject(workspace, source, &id, &attributes, &reasons)?;
+                out.rejected += 1;
+            }
+        }
+        self.client
+            .batch_execute(&format!("TRUNCATE {s}.{table}"))
+            .map_err(|e| db_error("empty landing table", &e))?;
+        Ok(out)
+    }
+
+    fn reject(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        id: &str,
+        attributes: &Map<String, Value>,
+        reasons: &[String],
+    ) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        // The reasons name attributes, never values; the row itself is kept
+        // in the isolated table so it can be corrected and reprocessed.
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {s}.customer_rejects (workspace, source, profile_id, reasons, row_data)
+                     VALUES ($1, $2, $3, $4, $5)"
+                ),
+                &[&workspace, &source, &id, &json!(reasons), &Value::Object(attributes.clone())],
+            )
+            .map(|_| ())
+            .map_err(|e| db_error("record rejected row", &e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source() -> Source {
+        let now = chrono::Utc::now();
+        Source {
+            workspace: "acme".into(),
+            name: "crm".into(),
+            connector: "postgresql".into(),
+            config: json!({ "url": "secret://crm", "table": "public.people" }),
+            description: None,
+            owner: None,
+            paused: false,
+            created_at: now,
+            updated_at: now,
+            last_test: None,
+        }
+    }
+
+    #[test]
+    fn the_pipeline_projects_columns_onto_the_model() {
+        let mapping = json!({ "email": "em", "lifetime_value": "ltv", "city": "town" });
+        let doc = ingest_pipeline("acme", "crm", &source(), "id", mapping.as_object().unwrap(), "cdp-control").unwrap();
+        let columns = &doc["spec"]["transformations"][0]["mapping"];
+        assert_eq!(columns["email"], "em");
+        assert_eq!(columns["lifetime_value"]["expression"], "cast(ltv as string)");
+        assert_eq!(columns["profile_id"]["expression"], "cast(id as string)");
+        assert_eq!(
+            doc["spec"]["sink"]["config"]["table"],
+            "cdp_control.customer_landing_acme_crm"
+        );
+        assert_eq!(doc["spec"]["source"]["config"]["url"], "secret://crm", "references only");
+    }
+
+    #[test]
+    fn what_cannot_be_loaded_is_refused_with_reasons() {
+        let bad = json!({ "shoe_size": "x", "email": "e m; drop" });
+        let errors = ingest_pipeline("acme", "crm", &source(), "1bad", bad.as_object().unwrap(), "cdp-control").unwrap_err();
+        assert_eq!(errors.len(), 3);
+        let mut files = source();
+        "csv".clone_into(&mut files.connector);
+        assert!(ingest_pipeline("acme", "crm", &files, "id", json!({"email":"e"}).as_object().unwrap(), "cdp-control").is_err());
+    }
+
+    #[test]
+    fn landing_values_get_their_types_back() {
+        assert_eq!(typed(Kind::Number, "12.50"), Ok(json!(12.5)));
+        assert!(typed(Kind::Number, "x").is_err());
+        assert_eq!(typed(Kind::Bool, "T"), Ok(json!(true)));
+        assert!(typed(Kind::Bool, "maybe").is_err());
+        assert_eq!(landing_table("a-b", "c-d"), "customer_landing_a_b_c_d");
+    }
+}
