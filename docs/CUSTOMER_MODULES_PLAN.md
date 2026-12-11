@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 63 of 602 points (12 stories done, 5 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 63 of 602 points (12 stories done, 7 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -205,8 +205,8 @@ Move customer data in, in batch, by API and as a stream, and see how it is going
 
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
-| E19-1 | Ingestion jobs generated as platform/v2 pipelines from source + mapping + target (reuse planner and runner) | 8 | M1 | Every job has a plan, evidence and lineage like any pipeline |  |
-| E19-2 | Batch and incremental ingestion of customer sources into the profile and event stores | 5 | M1 | Rerun is idempotent; counts reconcile |  |
+| E19-1 | Ingestion jobs generated as platform/v2 pipelines from source + mapping + target (reuse planner and runner) | 8 | M1 | Every job has a plan, evidence and lineage like any pipeline | partial: plan endpoint generates a platform/v2 pipeline (source, project, landing sink); run it with the CLI. PostgreSQL sources only; not yet registered or scheduled from the API |
+| E19-2 | Batch and incremental ingestion of customer sources into the profile and event stores | 5 | M1 | Rerun is idempotent; counts reconcile | partial: promote validates and writes profiles, rejects with reasons, idempotent (tested); full reload of a table, no incremental watermark yet |
 | E19-3 | Event collection API: single and batch, write keys, rate limits, idempotency keys | 13 | M2 | 5,000 events/s sustained; duplicates dropped |  |
 | E19-4 | Streaming ingestion from Kafka/NATS into the event store | 8 | M2 | Lag within SLO; replay drill passes |  |
 | E19-5 | Ingestion monitor: backlog, lag, throughput, errors (metrics API and console) | 5 | M2 | Lag chart matches the metrics endpoint |  |

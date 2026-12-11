@@ -226,3 +226,172 @@ fn a_source_is_registered_tested_read_and_removed() {
         &format!("DROP TABLE public.{table}; DROP SCHEMA {schema} CASCADE"),
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story: plan, run the pipeline, promote, rerun
+fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() {
+    let Some(url) = database() else {
+        return;
+    };
+    let pid = std::process::id();
+    let schema = format!("cdp_it_ing_{pid}");
+    let table = format!("ing_people_{pid}");
+    sql(
+        &url,
+        &format!(
+            "CREATE TABLE public.{table} (id text, em text, nm text, ltv text, verified text, born text, town text);
+             INSERT INTO public.{table} VALUES
+               ('1', 'Ada@Example.test', 'Ada', '12.5', 'true', '1990-01-02', 'London'),
+               ('2', 'not-an-email', 'Bob', '3', 'false', NULL, 'Oslo'),
+               ('3', 'cy@example.test', 'Cy', 'abc', 'maybe', '1990-13-45', 'Rome');"
+        ),
+    );
+    let (mut child, address) = serve(&url, &schema);
+    let a = address.as_str();
+    let (status, _) = call(
+        a,
+        "PUT",
+        "/v1/sources/crm?workspace=acme",
+        Some(
+            &json!({ "connector": "postgresql", "config": { "url": "secret://crm", "table": format!("public.{table}") } }),
+        ),
+    );
+    assert_eq!(status, 201);
+
+    // Refused plans say why.
+    let (status, body) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/plan?workspace=acme",
+        Some(&json!({ "id_column": "id", "mapping": { "shoe_size": "x" } })),
+    );
+    assert_eq!(status, 422, "{body}");
+
+    let mapping = json!({
+        "email": "em", "first_name": "nm", "lifetime_value": "ltv",
+        "email_verified": "verified", "birth_date": "born", "city": "town",
+    });
+    let (status, plan) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/plan?workspace=acme",
+        Some(&json!({ "id_column": "id", "mapping": mapping, "landing_secret": "landing" })),
+    );
+    assert_eq!(status, 200, "{plan}");
+    let yaml = plan["pipeline"].as_str().unwrap();
+    assert!(
+        yaml.contains("secret://crm") && !yaml.contains("platform:platform"),
+        "references only"
+    );
+
+    // The pipeline is an ordinary one: run it with the CLI.
+    let dir = std::env::temp_dir().join(format!("cdp-ingest-{pid}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("ingest.yaml");
+    std::fs::write(&file, yaml).unwrap();
+    let run = Command::new(CLI)
+        .arg("run")
+        .arg(&file)
+        .current_dir(&dir)
+        .env("CDP_SECRET_CRM", &url)
+        .env("CDP_SECRET_LANDING", &url)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{out}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        out.contains("rows_read=3") && out.contains("rows_written=3"),
+        "{out}"
+    );
+
+    // Promotion validates: one good, two refused with reasons.
+    let (status, done) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/promote?workspace=acme",
+        None,
+    );
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        done,
+        json!({ "read": 3, "created": 1, "replaced": 0, "unchanged": 0, "rejected": 2 })
+    );
+    let (_, ada) = call(a, "GET", "/v1/customers/1?workspace=acme", None);
+    assert_eq!(ada["attributes"]["email"], "a***@e***.test");
+    assert_eq!(ada["attributes"]["lifetime_value"], 12.5);
+    assert_eq!(ada["attributes"]["email_verified"], true);
+    assert_eq!(ada["attributes"]["city"], "London");
+    let (status, _) = call(a, "GET", "/v1/customers/2?workspace=acme", None);
+    assert_eq!(status, 404, "a refused row is not a profile");
+
+    let mut client = connectors::pg::connect(&url, &Value::Null).unwrap().0;
+    client
+        .batch_execute("SELECT set_config('cdp.workspace', 'acme', false)")
+        .unwrap();
+    let rejects = client
+        .query(
+            &format!("SELECT profile_id, reasons::text FROM {schema}.customer_rejects ORDER BY profile_id"),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(rejects.len(), 2);
+    let reasons: String = rejects[1].get(1);
+    assert!(
+        reasons.contains("lifetime_value") && reasons.contains("email_verified"),
+        "{reasons}"
+    );
+    let left: i64 = client
+        .query_one(
+            &format!("SELECT count(*) FROM {schema}.customer_landing_acme_crm"),
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(left, 0, "no personal data is left in the landing table");
+
+    // Running it all again changes nothing: the same counts, no new versions.
+    let rerun = Command::new(CLI)
+        .arg("run")
+        .arg(&file)
+        .current_dir(&dir)
+        .env("CDP_SECRET_CRM", &url)
+        .env("CDP_SECRET_LANDING", &url)
+        .output()
+        .unwrap();
+    assert!(rerun.status.success());
+    let (_, again) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/promote?workspace=acme",
+        None,
+    );
+    assert_eq!(
+        again,
+        json!({ "read": 3, "created": 0, "replaced": 0, "unchanged": 1, "rejected": 2 })
+    );
+    let (_, ada) = call(a, "GET", "/v1/customers/1?workspace=acme", None);
+    assert_eq!(ada["version"], 1);
+
+    // The audit log names the steps.
+    let (_, log) = call(a, "GET", "/v1/audit?limit=100", None);
+    let entries = log.as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["action"] == "ingest.plan" && e["detail"] == "acme/crm")
+    );
+    assert!(entries.iter().any(|e| e["action"] == "ingest.promote"
+        && e["detail"] == "acme/crm: 1 created, 0 replaced, 0 unchanged, 2 rejected"));
+
+    child.kill().unwrap();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    sql(
+        &url,
+        &format!("DROP TABLE public.{table}; DROP SCHEMA {schema} CASCADE"),
+    );
+}

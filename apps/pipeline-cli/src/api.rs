@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 39] = [
+pub const ROUTES: [Route; 41] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -157,6 +157,18 @@ pub const ROUTES: [Route; 39] = [
         Some("customer.batch"),
     ),
     route("get", "/v1/customers/{id}/events", Permission::Read, None),
+    route(
+        "post",
+        "/v1/sources/{name}/ingestion/plan",
+        Permission::SourceManage,
+        Some("ingest.plan"),
+    ),
+    route(
+        "post",
+        "/v1/sources/{name}/ingestion/promote",
+        Permission::CustomerWrite,
+        Some("ingest.promote"),
+    ),
     route("get", "/v1/customer-model", Permission::Read, None),
     route("get", "/v1/customers", Permission::Read, None),
     route("get", "/v1/customers/{id}", Permission::Read, None),
@@ -376,6 +388,11 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/events", post(append_events))
         .route("/v1/customers/batch", post(batch_customers))
         .route("/v1/customers/{id}/events", get(customer_events))
+        .route("/v1/sources/{name}/ingestion/plan", post(plan_ingestion))
+        .route(
+            "/v1/sources/{name}/ingestion/promote",
+            post(promote_ingestion),
+        )
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -1143,6 +1160,96 @@ async fn batch_customers(
         result["errors"].as_array().map_or(0, Vec::len)
     );
     Ok(with_detail(ok(result), detail))
+}
+
+async fn plan_ingestion(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ING-001")?;
+    let bad = |message: &str| {
+        ApiError::from(Diagnostic::invalid("ingestion", message).with_code("PLAT-ING-001"))
+    };
+    let id_column = document
+        .get("id_column")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("the body needs id_column"))?
+        .to_owned();
+    let mapping = document
+        .get("mapping")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| bad("the body needs mapping: {attribute: source column}"))?;
+    let landing_secret = document
+        .get("landing_secret")
+        .and_then(Value::as_str)
+        .unwrap_or("cdp-control")
+        .to_owned();
+    let workspace = workspace(params.workspace);
+    let state2 = state.clone();
+    let ws_name = workspace.clone();
+    let (pipeline, table) = blocking({
+        let name = name.clone();
+        move || {
+            let source = state2
+                .pool
+                .with(|c| c.source(&workspace, &name))
+                .map_err(ApiError::from)?
+                .ok_or_else(|| no_source(&name))?;
+            let table = state2
+                .pool
+                .with(|c| c.ensure_landing(&workspace, &name))
+                .map_err(ApiError::from)?;
+            let doc = control::ingest::ingest_pipeline(
+                &workspace,
+                &name,
+                &source,
+                &id_column,
+                &mapping,
+                &landing_secret,
+                &table,
+            )
+            .map_err(ApiError::from)?;
+            Ok((doc, table))
+        }
+    })
+    .await?;
+    let yaml = serde_yaml_ng::to_string(&pipeline).map_err(|e| {
+        ApiError::from(Diagnostic::invalid("ingestion", e.to_string()).with_code("PLAT-ING-001"))
+    })?;
+    Ok(with_detail(
+        ok(json!({ "pipeline": yaml, "landing_table": table })),
+        format!("{ws_name}/{name}"),
+    ))
+}
+
+async fn promote_ingestion(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let state2 = state.clone();
+    let result = blocking(move || {
+        state2
+            .pool
+            .with(|c| c.promote_landing(&workspace, &name))
+            .map_err(ApiError::from)
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({
+            "read": result.read, "created": result.created, "replaced": result.replaced,
+            "unchanged": result.unchanged, "rejected": result.rejected,
+        })),
+        format!(
+            "{detail}: {} created, {} replaced, {} unchanged, {} rejected",
+            result.created, result.replaced, result.unchanged, result.rejected
+        ),
+    ))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {
