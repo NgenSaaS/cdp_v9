@@ -122,8 +122,6 @@ services:
   iceberg-rest:
     profiles: [it]
     image: tabulario/iceberg-rest:1.6.0
-    # Folders the server creates must be writable by the client, which adds data files beside them.
-    entrypoint: ["sh", "-c", "umask 000 && exec java -jar /usr/lib/iceberg-rest/iceberg-rest-adapter.jar"]
     environment:
       CATALOG_WAREHOUSE: file:///tmp/cdp-iceberg-warehouse
       CATALOG_IO__IMPL: org.apache.iceberg.hadoop.HadoopFileIO

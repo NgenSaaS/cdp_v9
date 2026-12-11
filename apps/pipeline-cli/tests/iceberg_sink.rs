@@ -179,6 +179,24 @@ fn a_rest_catalog_holds_the_table() {
     };
     let dir = scratch("rest");
     let namespace = format!("rest{}", std::process::id());
+    // The catalog server creates the table's folders as its own user; make
+    // them first, open to all, so this process can add data files beside them.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let table = Path::new(&warehouse).join(&namespace).join("orders");
+        for sub in ["", "data", "metadata"] {
+            let folder = table.join(sub);
+            std::fs::create_dir_all(&folder).unwrap();
+        }
+        for folder in [
+            table.parent().unwrap().to_path_buf(),
+            table.clone(),
+            table.join("data"),
+            table.join("metadata"),
+        ] {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+        }
+    }
     let file = dir.join("p.yaml");
     std::fs::write(
         &file,
