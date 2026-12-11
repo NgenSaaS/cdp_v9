@@ -254,8 +254,10 @@ fn debezium_events_become_rows_with_their_operation() {
     // Something that is not a change event stops the run with a clear code.
     let bad = format!("cdp-dbz-bad-{}", std::process::id());
     produce(&url, &bad, &[r#"{"id":1}"#]);
-    let output = run(&dir, &reader(&dir, &bad, "      format: debezium\n"));
-    assert!(!output.status.success());
+    // A fresh state folder: the pipeline's name is shared, so its checkpoint would be too.
+    let other = scratch("debezium-bad");
+    let output = run(&other, &reader(&other, &bad, "      format: debezium\n"));
+    assert!(!output.status.success(), "{}", text(&output));
     assert!(text(&output).contains("PLAT-DBZ-001"), "{}", text(&output));
 }
 
