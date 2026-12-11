@@ -2018,6 +2018,14 @@
               "type": "string",
               "default": "default"
             }
+          },
+          {
+            "name": "reveal",
+            "in": "query",
+            "description": "The reason (at least 8 characters) for seeing personal data unmasked. Needs the admin role; audited as `customer.reveal`; the answer is not cached and has no ETag.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2055,7 +2063,7 @@
             }
           },
           "403": {
-            "description": "The caller's role is below viewer.",
+            "description": "The caller's role is below viewer, or below admin when `reveal` is given.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2066,6 +2074,16 @@
           },
           "503": {
             "description": "The control database or the identity provider is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A reveal without a reason, or an invalid workspace.",
             "content": {
               "application/json": {
                 "schema": {

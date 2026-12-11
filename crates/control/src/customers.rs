@@ -209,6 +209,16 @@ impl Profile {
         out
     }
 
+    /// The document with the clear values, for a caller who may reveal them
+    /// and whose reveal has been audited. Never cached.
+    #[must_use]
+    pub fn view_revealed(&self) -> Value {
+        let mut v = self.view();
+        v["attributes"] = Value::Object(self.attributes.clone());
+        v["revealed"] = Value::Bool(true);
+        v
+    }
+
     /// The API document: masked attributes, never the clear values.
     #[must_use]
     pub fn view(&self) -> Value {
@@ -290,6 +300,20 @@ fn check_ids(workspace: &str, id: Option<&str>) -> Result<(), Diagnostic> {
 }
 
 impl Control {
+    /// Sets the workspace this connection may see; the row-level security
+    /// policy does the rest. Called before every customer query, and the
+    /// setting lasts only until the next call, so a pooled connection never
+    /// carries one workspace's access into another request.
+    fn scope(&mut self, workspace: &str) -> Result<(), Diagnostic> {
+        self.client
+            .execute(
+                "SELECT set_config('cdp.workspace', $1, false)",
+                &[&workspace],
+            )
+            .map(|_| ())
+            .map_err(|e| db_error("set workspace", &e))
+    }
+
     /// Creates or replaces a profile. Returns it and whether it is new.
     /// Rewriting identical attributes keeps the version.
     ///
@@ -304,6 +328,7 @@ impl Control {
     ) -> Result<(Profile, bool), Vec<Diagnostic>> {
         check_ids(workspace, Some(id)).map_err(|d| vec![d])?;
         let clean = Value::Object(normalise(attributes)?);
+        self.scope(workspace).map_err(|d| vec![d])?;
         let s = self.s().to_owned();
         let changed = self
             .client
@@ -337,6 +362,7 @@ impl Control {
     /// `PLAT-CUST-001` for an invalid workspace or id; a database diagnostic.
     pub fn profile(&mut self, workspace: &str, id: &str) -> Result<Option<Profile>, Diagnostic> {
         check_ids(workspace, Some(id))?;
+        self.scope(workspace)?;
         let s = self.s().to_owned();
         self.client
             .query_opt(
@@ -361,6 +387,7 @@ impl Control {
     ) -> Result<Page, Diagnostic> {
         check_ids(workspace, None)?;
         let limit = limit.clamp(1, MAX_PAGE);
+        self.scope(workspace)?;
         let s = self.s().to_owned();
         let after = after.unwrap_or("");
         let rows = self
@@ -391,6 +418,7 @@ impl Control {
     /// `PLAT-CUST-001` for an invalid workspace; a database diagnostic.
     pub fn count_profiles(&mut self, workspace: &str) -> Result<i64, Diagnostic> {
         check_ids(workspace, None)?;
+        self.scope(workspace)?;
         let s = self.s().to_owned();
         self.client
             .query_one(
@@ -414,6 +442,7 @@ impl Control {
         count: u64,
     ) -> Result<u64, Diagnostic> {
         check_ids(workspace, None)?;
+        self.scope(workspace)?;
         let s = self.s().to_owned();
         let sql = format!(
             "INSERT INTO {s}.customer_profiles (workspace, profile_id, attributes, synthetic)

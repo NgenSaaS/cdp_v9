@@ -546,4 +546,93 @@ mod database {
         sql(&url, &format!("DROP SCHEMA {schema} CASCADE")).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn personal_data_is_revealed_only_to_admins_with_a_reason_and_on_the_log() {
+        let Some(url) = database() else {
+            return;
+        };
+        let schema = format!("cdp_it_reveal_{}", std::process::id());
+        let idp = provider();
+        let signer = key("k1");
+        idp.keys.lock().unwrap().push(signer.jwk.clone());
+        let app = app(&url, &schema, oidc(&idp, "roles", vec![]), None);
+        let token = |role: &str| {
+            sign(
+                &signer,
+                "k1",
+                &claims(&idp.issuer, &format!("{role}-user"), &[role]),
+            )
+        };
+        let body = r#"{"attributes":{"email":"ada@example.test","city":"London"}}"#;
+        let (status, _) = call(
+            &app,
+            "PUT",
+            "/v1/customers/c1?workspace=acme",
+            body,
+            Some(&token("engineer")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let uri = "/v1/customers/c1?workspace=acme";
+        let reveal = "/v1/customers/c1?workspace=acme&reveal=fraud%20review%20case%2042";
+
+        let (status, masked) = call(&app, "GET", uri, "", Some(&token("viewer"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(masked["attributes"]["email"], "a***@e***.test");
+        assert!(masked.get("revealed").is_none());
+
+        for role in ["viewer", "operator", "engineer"] {
+            let (status, answer) = call(&app, "GET", reveal, "", Some(&token(role))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role}");
+            assert_eq!(answer["diagnostics"][0]["code"], "PLAT-API-403");
+            assert!(!answer.to_string().contains("ada@example"), "{role}");
+        }
+        let (status, _) = call(
+            &app,
+            "GET",
+            "/v1/customers/c1?workspace=acme&reveal=short",
+            "",
+            Some(&token("admin")),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a reason is required"
+        );
+
+        let (status, clear) = call(&app, "GET", reveal, "", Some(&token("admin"))).await;
+        assert_eq!(status, StatusCode::OK, "{clear}");
+        assert_eq!(clear["attributes"]["email"], "ada@example.test");
+        assert_eq!(clear["revealed"], true);
+
+        let (_, log) = call(
+            &app,
+            "GET",
+            "/v1/audit?limit=100",
+            "",
+            Some(&token("admin")),
+        )
+        .await;
+        let entries = log.as_array().unwrap();
+        let has = |actor: &str, outcome: &str, detail: Option<&str>| {
+            entries.iter().any(|e| {
+                e["actor"] == actor
+                    && e["action"] == "customer.reveal"
+                    && e["outcome"] == outcome
+                    && e["resource"] == "acme/c1"
+                    && detail.is_none_or(|d| e["detail"] == d)
+            })
+        };
+        assert!(has("viewer-user", "denied", None));
+        assert!(has("engineer-user", "denied", None));
+        assert!(has("admin-user", "succeeded", Some("fraud review case 42")));
+        assert!(
+            !log.to_string().contains("ada@example"),
+            "the log holds no values"
+        );
+        drop(app);
+        sql(&url, &format!("DROP SCHEMA {schema} CASCADE")).unwrap();
+    }
 }

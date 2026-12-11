@@ -221,6 +221,16 @@ CREATE TABLE {s}.customer_profiles (
     PRIMARY KEY (workspace, profile_id)
 );
 ",
+    // Workspace isolation (E17-2): the database refuses rows outside the
+    // workspace a connection has set, even for the table owner (FORCE). A
+    // connection that sets none sees nothing.
+    r"
+ALTER TABLE {s}.customer_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.customer_profiles FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.customer_profiles
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {
