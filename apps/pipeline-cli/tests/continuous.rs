@@ -139,7 +139,7 @@ fn a_broken_source_stops_at_once_instead_of_retrying_forever() {
         cycles += 1
     })
     .unwrap_err();
-    assert!(!error.is_empty());
+    assert!(error.first().is_some_and(platform_core::Diagnostic::is_error), "{error:?}");
     assert!(cycles <= 10, "{cycles}");
 }
 
