@@ -271,6 +271,7 @@ fn evidence_artifacts(directory: &std::path::Path) -> Vec<Artifact> {
     [
         ("evidence.json", "application/json"),
         ("evidence.html", "text/html; charset=utf-8"),
+        ("plan.json", "application/json"),
     ]
     .into_iter()
     .filter_map(

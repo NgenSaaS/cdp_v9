@@ -369,6 +369,8 @@ sink:
   - the checkpoint before and after, the sink mode and connection security;
   - reconciliation and diagnostics.
 
+  Once the run is planned, the bundle also holds `plan.json`: the IR and physical plan the run executed, which hash to the recorded plan hash. A worker keeps it with the job, so `GET /v1/runs/{id}/artifacts/plan.json` shows what an earlier run did even after the pipeline has changed.
+
   It never contains row values or connection settings.
 - **Performance acceptance:** a CI job loads 10 million CSV rows into PostgreSQL in a release build. It checks that peak memory stays flat when the input grows tenfold, and that the COPY sink is at least five times faster than row-by-row inserts. The figures are in the job summary and the `perf-report` artifact.
 - **Reconciliation:** for a PostgreSQL source, after the commit the run compares the full source with the target. For each key range it checks row counts, column sums and an order-independent hash.
@@ -474,7 +476,7 @@ pipeline-cli pause orders-daily       # resume continues from the next fire time
 - **Leases:** a worker holds a job under a lease (`--lease`, default 60 s) and renews it while the run lasts. If the worker dies, the job is queued again once the lease expires.
 - **Retries:** a failed run is retried with backoff starting at 30 s and doubling, up to an hour. When it runs out of attempts, the job is `failed` with its diagnostic code.
 - **Versions:** every job records the pipeline version it ran.
-- **Runs:** each job keeps its run id, row counts, timings and, when it succeeds, its evidence bundle (`evidence.json`, `evidence.html`) in the control database.
+- **Runs:** each job keeps its run id, row counts, timings and, when it succeeds, its evidence bundle (`evidence.json`, `evidence.html`, `plan.json`) in the control database.
 
 ### Catalog and lineage
 
