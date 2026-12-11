@@ -29,11 +29,14 @@ The console does not run an OIDC login flow: it uses an access token you already
 | --- | --- | --- |
 | Run now, with `name=value` parameters | operator | `run.trigger` |
 | Cancel a queued run | operator | `run.cancel` |
+| Backfill a range (`from`, optional `to`) of an incremental source | operator | `run.trigger` |
 | Pause or resume a schedule | operator | `schedule.pause`, `schedule.resume` |
 
 The buttons are shown to operators and above; the API enforces the role regardless of what the page shows. A viewer sees the same pages without the buttons.
 
-**Not built:** a backfill action. A backfill is a CLI run (`pipeline-cli backfill`) and the control-plane job has no backfill range, so there is nothing for the console to call. Adding one means a job field, a worker change and an API route. **Logs:** a run's logs are not stored in the control database, so the run view shows the evidence and the error the worker recorded, not a log stream.
+A backfill is queued as a run whose range travels with the job (`backfill: {from, to}` in the trigger body). The API checks the range against the current version before queuing, with the same refusals as `pipeline-cli backfill` (`PLAT-BKF-001`/`-002`), and the worker applies it like the CLI does; the run page shows the range. It holds its own lease, so the live schedule keeps running.
+
+**Logs:** a run's logs are not stored in the control database, so the run view shows the evidence and the error the worker recorded, not a log stream.
 
 ## Security
 

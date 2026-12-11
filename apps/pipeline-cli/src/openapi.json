@@ -675,6 +675,16 @@
                     "additionalProperties": {
                       "type": "string"
                     }
+                  },
+                  "backfill": {
+                    "type": "object",
+                    "description": "Run over a range of the incremental cursor instead of from the committed position (as `pipeline-cli backfill`): from is inclusive, to is exclusive and optional. The source must be incremental and a database sink needs keys; otherwise PLAT-BKF-001 or PLAT-BKF-002.",
+                    "required": ["from"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": { "type": "string" },
+                      "to": { "type": "string" }
+                    }
                   }
                 }
               }

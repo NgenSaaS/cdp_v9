@@ -207,11 +207,14 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
             }
         })
     };
+    let mut values = job.parameters.clone();
+    let backfill = crate::Backfill::take_from(&mut values);
     let run = RunOptions {
         job_id: Some(job.id),
+        backfill,
         // The fire time, not the clock: a retry renders the same values.
         parameters: crate::RunParameters {
-            values: job.parameters.clone(),
+            values,
             as_of: Some(job.scheduled_for.naive_utc()),
             // This worker's environment.
             overlay: options.run.parameters.overlay.clone(),
@@ -258,11 +261,25 @@ pub fn check_trigger(
     if values.is_empty() {
         return Ok(());
     }
+    let mut values = values.clone();
+    let backfill = crate::Backfill::take_from(&mut values);
     let current = control.pipeline(pipeline).map_err(|e| vec![e])?;
     let version = control
         .version(pipeline, current.version)
         .map_err(|e| vec![e])?;
-    crate::check_parameters(&version.yaml, values)
+    crate::check_parameters(&version.yaml, &values)?;
+    if let Some(range) = backfill {
+        // The range must be valid for this pipeline now, not fail on a worker.
+        let (mut document, _) = crate::validate_yaml_with_params(
+            &version.yaml,
+            &crate::RunParameters {
+                values,
+                ..crate::RunParameters::default()
+            },
+        )?;
+        range.apply(&mut document).map_err(|d| vec![d])?;
+    }
+    Ok(())
 }
 
 /// The evidence bundle's files, to keep with the job. A file that cannot be
