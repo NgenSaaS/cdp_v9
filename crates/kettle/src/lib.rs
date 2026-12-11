@@ -126,6 +126,23 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
+    /// The Kettle `${NAME}` variables the pipeline still uses.
+    fn parameters(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        let parts = std::iter::once(&self.source)
+            .chain(&self.transformations)
+            .chain(std::iter::once(&self.sink));
+        for part in parts {
+            let text = serde_yaml_ng::to_string(part).unwrap_or_default();
+            for name in expr::parameter_variables(&text) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
+
     fn render(&self) -> String {
         let mut spec = Vec::new();
         let relational = self.transformations.iter().any(|t| {
@@ -143,6 +160,22 @@ impl Draft {
                 spec.push(("schedule", schedule.clone()));
             }
             None => spec.push(("lifecycle", s("one_time"))),
+        }
+        let used = self.parameters();
+        if !used.is_empty() {
+            let declared = used
+                .iter()
+                .map(|name| {
+                    (
+                        name.as_str(),
+                        obj(vec![
+                            ("env", s(name.clone())),
+                            ("description", s(format!("Kettle variable ${{{name}}}"))),
+                        ]),
+                    )
+                })
+                .collect();
+            spec.push(("parameters", obj(declared)));
         }
         spec.push(("source", self.source.clone()));
         if !self.transformations.is_empty() {

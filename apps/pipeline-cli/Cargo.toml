@@ -21,6 +21,7 @@ datafusion = ["dep:executor-datafusion", "planner/datafusion"]
 object-store = ["connectors/object-store"]
 
 [dependencies]
+serde_yaml_ng.workspace = true
 data-batch = { path = "../../crates/data-batch" }
 connectors = { path = "../../crates/connectors" }
 control = { path = "../../crates/control" }
@@ -57,7 +58,6 @@ tower = { version = "0.5", features = ["util"] }
 ring = "0.17"
 jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
 jsonschema = { version = "0.64", default-features = false }
-serde_yaml_ng.workspace = true
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }
 postgres = "0.19"
 

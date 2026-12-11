@@ -145,13 +145,24 @@ impl<'a, 'i> Ctx<'a, 'i> {
     }
 }
 
-/// Flags text that uses Kettle variables, which CDP cannot resolve.
+/// Flags text that uses Kettle variables. A `${NAME}` variable becomes a
+/// run parameter read from the environment variable of the same name, as
+/// Kettle reads it; any other form needs an edit.
 pub(crate) fn no_variables(value: &str, what: &str, log: &mut Log) {
-    let found = variables(value);
-    if !found.is_empty() {
+    let parameters = crate::expr::parameter_variables(value);
+    for name in &parameters {
+        log.warn(format!(
+            "{what} uses variable ${{{name}}}: it is a run parameter read from the {name} environment variable; set it or pass --param {name}=<value>"
+        ));
+    }
+    let others: Vec<String> = variables(value)
+        .into_iter()
+        .filter(|v| !parameters.contains(v))
+        .collect();
+    if !others.is_empty() {
         log.manual(format!(
             "{what} uses variable {}; replace it with its value or a secret",
-            found
+            others
                 .iter()
                 .map(|v| format!("${{{v}}}"))
                 .collect::<Vec<_>>()

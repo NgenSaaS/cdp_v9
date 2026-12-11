@@ -4,6 +4,7 @@
 //! `lifecycle` and data-movement `execution` are separate settings, and an
 //! optional `solution` template pre-fills them. `platform/v1` and `platform/v0`
 //! documents are migrated on load with a warning diagnostic per rewritten field.
+pub mod params;
 pub mod schema;
 pub mod validation;
 use platform_core::{
@@ -296,6 +297,9 @@ pub struct Transformation {
 pub struct PipelineSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solution: Option<Solution>,
+    /// Typed run parameters, used elsewhere in `spec` as `${name}` (E2-6).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, params::ParameterSpec>,
     #[serde(default)]
     pub profile: Profile,
     pub lifecycle: Lifecycle,
@@ -323,6 +327,9 @@ pub struct Pipeline {
     pub kind: String,
     pub metadata: Metadata,
     pub spec: PipelineSpec,
+    /// The values the placeholders were rendered with, built-ins included.
+    #[serde(skip)]
+    pub parameters: BTreeMap<String, String>,
 }
 
 /// Code of the warning emitted for every field rewritten by a migration.
@@ -351,8 +358,21 @@ impl Pipeline {
     /// # Errors
     /// Returns diagnostics when the document is malformed or its version unsupported.
     pub fn load_yaml(input: &str) -> Result<(Self, Vec<Diagnostic>), Vec<Diagnostic>> {
+        Self::load_yaml_with(input, &params::RunParameters::default())
+    }
+
+    /// Parses YAML, rendering its `${...}` placeholders with the run's
+    /// parameters, and also returns migration notes (warnings).
+    ///
+    /// # Errors
+    /// Returns diagnostics when the document is malformed, its version
+    /// unsupported or a parameter missing or invalid.
+    pub fn load_yaml_with(
+        input: &str,
+        run: &params::RunParameters,
+    ) -> Result<(Self, Vec<Diagnostic>), Vec<Diagnostic>> {
         let value: Value = serde_yaml_ng::from_str(input).map_err(|e| vec![parse_error(&e)])?;
-        Self::from_value(value)
+        Self::from_value_with(value, run)
     }
 
     /// Converts a document of any supported version into the current contract,
@@ -360,7 +380,19 @@ impl Pipeline {
     ///
     /// # Errors
     /// Returns diagnostics when the version is unsupported or the shape is invalid.
-    pub fn from_value(mut value: Value) -> Result<(Self, Vec<Diagnostic>), Vec<Diagnostic>> {
+    pub fn from_value(value: Value) -> Result<(Self, Vec<Diagnostic>), Vec<Diagnostic>> {
+        Self::from_value_with(value, &params::RunParameters::default())
+    }
+
+    /// [`Self::from_value`], rendering placeholders with the run's parameters.
+    ///
+    /// # Errors
+    /// Returns diagnostics when the version is unsupported, the shape is
+    /// invalid or a parameter missing or invalid.
+    pub fn from_value_with(
+        mut value: Value,
+        run: &params::RunParameters,
+    ) -> Result<(Self, Vec<Diagnostic>), Vec<Diagnostic>> {
         let version = value
             .get("apiVersion")
             .and_then(Value::as_str)
@@ -387,7 +419,10 @@ impl Pipeline {
             }
         }
         apply_solution_template(&mut value)?;
-        let pipeline = serde_json::from_value(value).map_err(|e| vec![parse_error(&e)])?;
+        let parameters = params::render(&mut value, run)?;
+        let mut pipeline: Self =
+            serde_json::from_value(value).map_err(|e| vec![parse_error(&e)])?;
+        pipeline.parameters = parameters;
         Ok((pipeline, notes))
     }
 

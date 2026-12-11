@@ -110,6 +110,9 @@ pub struct Evidence {
     pub counts: Counts,
     pub executor: String,
     pub plan_hash: String,
+    /// The run parameter values the document was rendered with (E2-6).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, String>,
     pub explain: String,
     pub quality: Vec<RuleReport>,
     pub quarantine: Vec<String>,

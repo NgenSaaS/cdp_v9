@@ -4,8 +4,7 @@ use crate::evidence::{
     Counts, DiagnosticRecord, EVIDENCE_VERSION, Evidence, RangeCheck, Reconciliation,
 };
 use crate::{
-    Planned, RunOptions, RunReport, SourceReader, config_string, count, now_rfc3339, plan_yaml,
-    resume, run_id,
+    Planned, RunOptions, RunReport, SourceReader, config_string, count, now_rfc3339, resume, run_id,
 };
 use connectors::files::ReadStats;
 use data_batch::arrow::record_batch::RecordBatch;
@@ -326,11 +325,14 @@ impl<'a> Quarantine<'a> {
     }
 }
 
+/// The document's name, read without validating it, so a run that fails
+/// (say, for a missing parameter) still files its evidence under the name.
 fn pipeline_name(input: &str) -> String {
-    crate::validate_yaml(input).map_or_else(
-        |_| "invalid-pipeline".into(),
-        |p| p.metadata.name.as_str().to_owned(),
-    )
+    serde_yaml_ng::from_str::<Value>(input)
+        .ok()
+        .and_then(|doc| doc.pointer("/metadata/name")?.as_str().map(str::to_owned))
+        .filter(|name| platform_core::Identifier::parse(name.as_str()).is_ok())
+        .unwrap_or_else(|| "invalid-pipeline".into())
 }
 
 /// Runs a pipeline and writes its evidence bundle, whatever the outcome.
@@ -521,7 +523,10 @@ fn run_inner(
     evidence: &mut Evidence,
 ) -> Result<RunReport, Vec<Diagnostic>> {
     let wrap = |error| vec![error];
-    let mut planned = timed(evidence, "plan", || plan_yaml(input))?;
+    let mut planned = timed(evidence, "plan", || {
+        crate::plan_yaml_with(input, &options.parameters)
+    })?;
+    evidence.parameters.clone_from(&planned.pipeline.parameters);
     evidence.executor = format!("{:?}", planned.plan.executor);
     evidence.plan_hash = planned.plan.hash();
     crate::apply_pushdown(&mut planned);

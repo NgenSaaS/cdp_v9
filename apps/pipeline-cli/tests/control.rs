@@ -345,7 +345,8 @@ fn a_database_from_the_previous_release_migrates_in_place() {
              DROP FUNCTION {schema}.audit_log_append_only();
              DROP TABLE {schema}.artifacts;
              DROP INDEX {schema}.jobs_finished;
-             ALTER TABLE {schema}.jobs DROP COLUMN rows_read, DROP COLUMN bytes_written;
+             ALTER TABLE {schema}.jobs DROP COLUMN rows_read, DROP COLUMN bytes_written,
+                 DROP COLUMN parameters;
              DELETE FROM {schema}.migrations WHERE version > 1;"
         ))
         .unwrap();
@@ -363,6 +364,10 @@ fn a_database_from_the_previous_release_migrates_in_place() {
     let row = control.job(job).unwrap();
     assert_eq!((row.pipeline.as_str(), row.rows_read), ("kept", None));
     assert_eq!(control.artifacts(job).unwrap(), []);
+    assert!(
+        row.parameters.is_empty(),
+        "jobs from before parameters have none"
+    );
     let versions: Vec<i32> = admin
         .query(
             &format!("SELECT version FROM {schema}.migrations ORDER BY version"),
@@ -372,7 +377,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         .iter()
         .map(|r| r.get(0))
         .collect();
-    assert_eq!(versions, [1, 2, 3, 4, 5]);
+    assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);
 }

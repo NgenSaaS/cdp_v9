@@ -1,6 +1,7 @@
 use connectors::files::{CsvBatchReader, JsonBatchReader, ReadStats};
 use data_batch::arrow::record_batch::RecordBatch;
 use pipeline_model::Pipeline;
+pub use pipeline_model::params::RunParameters;
 use platform_core::Diagnostic;
 use serde_json::Value;
 use std::path::Path;
@@ -9,7 +10,16 @@ use std::path::Path;
 pub fn validate_yaml_with_warnings(
     input: &str,
 ) -> Result<(Pipeline, Vec<Diagnostic>), Vec<Diagnostic>> {
-    let (p, mut notes) = Pipeline::load_yaml(input)?;
+    validate_yaml_with_params(input, &RunParameters::default())
+}
+
+/// [`validate_yaml_with_warnings`], rendering `${...}` placeholders with the
+/// run's parameters (E2-6).
+pub fn validate_yaml_with_params(
+    input: &str,
+    parameters: &RunParameters,
+) -> Result<(Pipeline, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let (p, mut notes) = Pipeline::load_yaml_with(input, parameters)?;
     notes.extend(pipeline_model::validation::validate_pipeline_with(
         &p,
         pipeline_model::validation::ValidationOptions::from_env(),
@@ -71,7 +81,12 @@ pub struct Planned {
 /// Validates, compiles to the canonical IR and plans a pipeline (E3-1).
 /// The returned plan is the only thing executors run.
 pub fn plan_yaml(input: &str) -> Result<Planned, Vec<Diagnostic>> {
-    let pipeline = validate_yaml(input)?;
+    plan_yaml_with(input, &RunParameters::default())
+}
+
+/// [`plan_yaml`] with run parameters.
+pub fn plan_yaml_with(input: &str, parameters: &RunParameters) -> Result<Planned, Vec<Diagnostic>> {
+    let pipeline = validate_yaml_with_params(input, parameters)?.0;
     let ir = transformation::ir::compile_pipeline(&pipeline)
         .map_err(|error| vec![Diagnostic::invalid("pipeline", error).with_code("PLAT-PLAN-001")])?;
     let registry = connectors::builtin_registry().map_err(|error| vec![error])?;
@@ -212,7 +227,15 @@ pub fn policy_for(profile: pipeline_model::Profile) -> planner::PlanPolicy {
 /// Compiles and plans without contacting source or sink connectors, and
 /// returns the explain document as JSON: pipeline, plan hash, IR and plan.
 pub fn explain_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
-    let planned = plan_yaml(input)?;
+    explain_yaml_with(input, &RunParameters::default())
+}
+
+/// [`explain_yaml`] with run parameters.
+pub fn explain_yaml_with(
+    input: &str,
+    parameters: &RunParameters,
+) -> Result<String, Vec<Diagnostic>> {
+    let planned = plan_yaml_with(input, parameters)?;
     serde_json::to_string_pretty(&explain::explain_json(&planned))
         .map(|text| platform_core::redact(&text))
         .map_err(|error| vec![Diagnostic::invalid("explain", error.to_string())])
@@ -220,7 +243,29 @@ pub fn explain_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
 
 /// Like [`explain_yaml`], as readable text.
 pub fn explain_text_yaml(input: &str) -> Result<String, Vec<Diagnostic>> {
-    plan_yaml(input).map(|planned| platform_core::redact(&explain::explain_text(&planned)))
+    explain_text_yaml_with(input, &RunParameters::default())
+}
+
+/// [`explain_text_yaml`] with run parameters.
+pub fn explain_text_yaml_with(
+    input: &str,
+    parameters: &RunParameters,
+) -> Result<String, Vec<Diagnostic>> {
+    plan_yaml_with(input, parameters)
+        .map(|planned| platform_core::redact(&explain::explain_text(&planned)))
+}
+
+/// Checks values given for a run (a trigger) against the document's
+/// declared parameters, without running anything.
+pub fn check_parameters(
+    input: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<(), Vec<Diagnostic>> {
+    let parameters = RunParameters {
+        values: values.clone(),
+        as_of: None,
+    };
+    validate_yaml_with_params(input, &parameters).map(|_| ())
 }
 
 /// Reads and transforms input according to the plan, without a sink effect.
@@ -235,7 +280,7 @@ pub fn dry_run_yaml_with(
     input: &str,
     options: &RunOptions,
 ) -> Result<DryRunReport, Vec<Diagnostic>> {
-    let mut planned = plan_yaml(input)?;
+    let mut planned = plan_yaml_with(input, &options.parameters)?;
     apply_pushdown(&mut planned);
     let mut store = options.state.open().map_err(|error| vec![error])?;
     let previous = store
@@ -303,6 +348,8 @@ pub struct RunOptions {
     pub backfill: Option<Backfill>,
     /// The control-plane job this run belongs to, for correlation.
     pub job_id: Option<i64>,
+    /// Values for the document's `${...}` placeholders, and their as-of time.
+    pub parameters: RunParameters,
 }
 
 /// A backfill range over the incremental cursor: `from` inclusive, `to`
@@ -371,6 +418,7 @@ impl Default for RunOptions {
             fail_after_sink: false,
             backfill: None,
             job_id: None,
+            parameters: RunParameters::default(),
         }
     }
 }

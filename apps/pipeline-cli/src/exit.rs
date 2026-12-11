@@ -31,8 +31,9 @@ pub const DATA_REJECTED: i32 = 5;
 /// Another run of this pipeline holds the lease.
 pub const BUSY: i32 = 6;
 
-const INVALID_PREFIXES: [&str; 11] = [
+const INVALID_PREFIXES: [&str; 12] = [
     "PLAT-CONFIG-",
+    "PLAT-PARAM-",
     "PLAT-VALIDATION-",
     "PLAT-PLAN-",
     "PLAT-EXPR-",
@@ -98,6 +99,7 @@ mod tests {
     fn codes_follow_the_failure_class() {
         assert_eq!(failed("PLAT-CONFIG-002"), INVALID);
         assert_eq!(failed("PLAT-SECRET-003"), INVALID);
+        assert_eq!(failed("PLAT-PARAM-002"), INVALID);
         assert_eq!(
             failed("PLAT-OBJ-005"),
             INVALID,

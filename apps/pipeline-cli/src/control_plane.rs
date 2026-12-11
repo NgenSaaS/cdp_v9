@@ -209,6 +209,11 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
     };
     let run = RunOptions {
         job_id: Some(job.id),
+        // The fire time, not the clock: a retry renders the same values.
+        parameters: crate::RunParameters {
+            values: job.parameters.clone(),
+            as_of: Some(job.scheduled_for.naive_utc()),
+        },
         ..options.run.clone()
     };
     tracing::info!(job_id = job.id, pipeline = %job.pipeline, attempt = job.attempt, worker = %options.id, "job claimed");
@@ -236,6 +241,26 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
                 .join("; "),
         },
     }
+}
+
+/// Checks a trigger's parameter values against the pipeline's current
+/// version, so a bad value is refused now rather than failing on a worker.
+///
+/// # Errors
+/// Returns the parameter diagnostics, or why the pipeline cannot be read.
+pub fn check_trigger(
+    control: &mut Control,
+    pipeline: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<(), Vec<platform_core::Diagnostic>> {
+    if values.is_empty() {
+        return Ok(());
+    }
+    let current = control.pipeline(pipeline).map_err(|e| vec![e])?;
+    let version = control
+        .version(pipeline, current.version)
+        .map_err(|e| vec![e])?;
+    crate::check_parameters(&version.yaml, values)
 }
 
 /// The evidence bundle's files, to keep with the job. A file that cannot be

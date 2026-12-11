@@ -292,6 +292,33 @@ pub(crate) fn variables(value: &str) -> Vec<String> {
     out
 }
 
+/// Kettle variables written `${NAME}` whose names can be CDP run
+/// parameters (letters, digits and underscores), in order, without repeats.
+pub(crate) fn parameter_variables(value: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let name = &after[..end];
+        if is_parameter_name(name) && !out.iter().any(|n| n == name) {
+            out.push(name.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    out
+}
+
+pub(crate) fn is_parameter_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// A Kettle file mask (a regular expression) as a glob, where it is one.
 pub(crate) fn mask_to_glob(regex: &str) -> Result<String, String> {
     let body = regex.trim_start_matches('^').trim_end_matches('$');
@@ -356,6 +383,10 @@ mod tests {
         assert_eq!(mask_to_glob("^sales_.*\\.txt$").unwrap(), "sales_*.txt");
         assert!(mask_to_glob("(a|b)\\.csv").is_err());
         assert_eq!(variables("${A}/x/%%B%%"), ["A", "B"]);
+        assert_eq!(
+            parameter_variables("${A}/${Internal.X}/${A}/${_b2}/%%C%%"),
+            ["A", "_b2"]
+        );
     }
 
     #[test]

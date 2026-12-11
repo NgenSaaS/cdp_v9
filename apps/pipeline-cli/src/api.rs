@@ -673,12 +673,37 @@ async fn version(
     ))
 }
 
-async fn trigger(State(state): State<Shared>, Path(name): Path<String>) -> ApiResult {
-    let job = with_control(&state, move |c| {
-        let id = c.trigger(&name, chrono::Utc::now())?;
-        c.job(id)
+/// An optional trigger body: `{"parameters": {"name": "value"}}`.
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TriggerBody {
+    #[serde(default)]
+    parameters: std::collections::BTreeMap<String, String>,
+}
+
+async fn trigger(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    let values = if body.iter().all(u8::is_ascii_whitespace) {
+        TriggerBody::default()
+    } else {
+        serde_json::from_slice::<TriggerBody>(&body).map_err(|e| {
+            Diagnostic::invalid("body", format!("expected {{\"parameters\": {{...}}}}: {e}"))
+                .with_code("PLAT-PARAM-003")
+        })?
+    }
+    .parameters;
+    let checked = with_control(&state, move |c| {
+        if let Err(diagnostics) = crate::control_plane::check_trigger(c, &name, &values) {
+            return Ok(Err(diagnostics));
+        }
+        let id = c.trigger_with(&name, chrono::Utc::now(), &values)?;
+        c.job(id).map(Ok)
     })
     .await?;
+    let job = checked.map_err(ApiError::from)?;
     Ok(with_detail(
         (StatusCode::ACCEPTED, axum::Json(views::job(&job, None))).into_response(),
         format!("job {} v{}", job.id, job.version),

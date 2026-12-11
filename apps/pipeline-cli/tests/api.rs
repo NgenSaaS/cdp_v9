@@ -252,6 +252,20 @@ mod database {
             "no schedule to pause"
         );
 
+        // Parameter values are checked before anything is queued (E2-6).
+        for (body, code) in [
+            (
+                r#"{"parameters": {"from": "2026-11-01"}}"#,
+                "PLAT-PARAM-001",
+            ),
+            (r#"{"params": {}}"#, "PLAT-PARAM-003"),
+        ] {
+            let (status, refused) =
+                call(&app, "POST", "/v1/pipelines/orders/runs", Some(body), None).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+            assert_eq!(refused["diagnostics"][0]["code"], code, "{refused}");
+        }
+
         // Queue a run, and list runs as the CLI does.
         let (status, queued) = call(&app, "POST", "/v1/pipelines/orders/runs", None, None).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{queued}");

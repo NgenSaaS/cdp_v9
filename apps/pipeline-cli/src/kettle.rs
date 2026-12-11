@@ -56,12 +56,15 @@ pub fn convert(paths: &[PathBuf], options: &Options) -> Result<Conversion, Diagn
         })
         .collect::<Result<Vec<_>, _>>()?;
     let check = |yaml: &str| {
+        // Kettle variables become parameters whose values come at run time;
+        // a sample value lets the rest of the document be checked now.
+        let parameters = sample_parameters(yaml);
         // Planning needs the DataFusion executor for relational steps; a
         // build without it can only validate.
-        crate::validate_yaml(yaml)
+        crate::validate_yaml_with_params(yaml, &parameters)
             .and_then(|_| {
                 if cfg!(feature = "datafusion") {
-                    crate::explain_yaml(yaml).map(|_| ())
+                    crate::explain_yaml_with(yaml, &parameters).map(|_| ())
                 } else {
                     Ok(())
                 }
@@ -75,6 +78,25 @@ pub fn convert(paths: &[PathBuf], options: &Options) -> Result<Conversion, Diagn
             })
     };
     Ok(kettle::convert(&inputs, options, &check))
+}
+
+/// A value for each parameter a generated document declares.
+fn sample_parameters(yaml: &str) -> crate::RunParameters {
+    let document: serde_json::Value = serde_yaml_ng::from_str(yaml).unwrap_or_default();
+    let values = document
+        .pointer("/spec/parameters")
+        .and_then(serde_json::Value::as_object)
+        .map(|declared| {
+            declared
+                .keys()
+                .map(|name| (name.clone(), "sample".to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::RunParameters {
+        values,
+        as_of: None,
+    }
 }
 
 /// Writes each pipeline as `<name>.yaml` and the report as

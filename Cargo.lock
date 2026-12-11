@@ -3979,6 +3979,7 @@ dependencies = [
 name = "pipeline-model"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "jsonschema",
  "platform-core",
  "serde",
