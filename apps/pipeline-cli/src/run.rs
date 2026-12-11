@@ -30,6 +30,7 @@ pub(crate) struct Progress {
     pub files: Vec<PathBuf>,
     pub sftp: Option<crate::SftpFiles>,
     pub objects: Option<crate::ObjectFiles>,
+    pub ack: Option<connectors::pg::cdc::Ack>,
 }
 
 /// Where the rows go.
@@ -216,6 +217,7 @@ pub(crate) fn execute(
     progress.files = source.files();
     progress.sftp = source.sftp_files();
     progress.objects = source.object_files();
+    progress.ack = source.ack();
     progress.quality = steps.iter().flat_map(QualityStep::reports).collect();
     result
 }
@@ -825,6 +827,11 @@ fn run_inner(
     };
     timed(evidence, "checkpoint", || store.commit(&lease, &checkpoint)).map_err(wrap)?;
     platform_core::crash_point("after_checkpoint");
+    // Free the source's retained log. If this fails the next run catches up
+    // from the checkpoint, so it is not an error.
+    if let Some(ack) = &progress.ack {
+        let _ = ack.advance();
+    }
     store.release(lease).map_err(wrap)?;
     evidence.committed_checkpoint.clone_from(&position);
     if let Some(directory) = planned

@@ -5,6 +5,7 @@ use data_batch::arrow::record_batch::RecordBatch;
 use platform_core::Diagnostic;
 use postgres::Client;
 use serde_json::Value;
+use std::fmt::Write as _;
 use std::io::Write as _;
 
 /// What the sink did.
@@ -35,8 +36,23 @@ pub struct PostgresSink {
     /// The resolved, quoted target name once connected.
     target: String,
     keys: Vec<String>,
+    /// `deletes: { column, value }`: rows whose column holds the value delete their key.
+    deletes: Option<(String, String)>,
     open: Option<Open>,
     report: SinkReport,
+}
+
+/// A deleted row carries only its key: the other staged columns may be null.
+fn relax_stage(columns: &[(String, String, PgType)]) -> String {
+    let mut sql = String::from("ALTER TABLE cdp_stage ADD COLUMN cdp_op text;");
+    for column in columns.iter().filter(|c| c.1 != "cdp_op") {
+        let _ = write!(
+            sql,
+            " ALTER TABLE cdp_stage ALTER COLUMN {} DROP NOT NULL;",
+            column.1
+        );
+    }
+    sql
 }
 
 const COPY_HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
@@ -93,12 +109,33 @@ impl PostgresSink {
                 "keys apply only to mode upsert",
             ));
         }
+        let deletes = match config.get("deletes").filter(|d| !d.is_null()) {
+            None => None,
+            Some(d) if mode == "upsert" => {
+                let text = |k: &str| d.get(k).and_then(Value::as_str).map(str::to_owned);
+                Some((
+                    text("column").ok_or_else(|| {
+                        Diagnostic::invalid("spec.sink.config.deletes.column", "required")
+                    })?,
+                    text("value").ok_or_else(|| {
+                        Diagnostic::invalid("spec.sink.config.deletes.value", "required")
+                    })?,
+                ))
+            }
+            Some(_) => {
+                return Err(Diagnostic::invalid(
+                    "spec.sink.config.deletes",
+                    "deletes apply only to mode upsert",
+                ));
+            }
+        };
         Ok(Self {
             url,
             config: config.clone(),
             table,
             target: String::new(),
             keys,
+            deletes,
             open: None,
             report: SinkReport {
                 mode: mode.into(),
@@ -118,6 +155,15 @@ impl PostgresSink {
         let mut columns = Vec::new();
         for field in batch.schema().fields() {
             let name = field.name();
+            if self
+                .deletes
+                .as_ref()
+                .is_some_and(|(column, _)| column == name)
+            {
+                // The marker is staged beside the row, not written to the target.
+                columns.push((name.clone(), "cdp_op".into(), PgType::Text));
+                continue;
+            }
             let exact = target.columns.iter().find(|c| c.0 == *name);
             let folded = || {
                 let matches: Vec<_> = target
@@ -176,6 +222,11 @@ impl PostgresSink {
                     target.quoted
                 ))
                 .map_err(|e| db_error("PLAT-PG-002", &e, remediation))?;
+            if self.deletes.is_some() {
+                client
+                    .batch_execute(&relax_stage(&columns))
+                    .map_err(|e| db_error("PLAT-PG-002", &e, remediation))?;
+            }
             "cdp_stage".into()
         };
         let list = columns
@@ -275,6 +326,7 @@ impl PostgresSink {
         let list = open
             .columns
             .iter()
+            .filter(|c| c.1 != "cdp_op")
             .map(|c| c.1.as_str())
             .collect::<Vec<_>>()
             .join(", ");
@@ -321,7 +373,7 @@ impl PostgresSink {
             .columns
             .iter()
             .map(|c| (&c.1, &c.2))
-            .filter(|(c, _)| !quoted_keys.contains(c))
+            .filter(|(c, _)| !quoted_keys.contains(c) && *c != "cdp_op")
             .collect();
         let action = if others.is_empty() {
             "NOTHING".to_owned()
@@ -348,19 +400,48 @@ impl PostgresSink {
                 .join(", ");
             format!("UPDATE SET {set} WHERE ROW({current}) IS DISTINCT FROM ROW({incoming})")
         };
+        let rolled_back = "the transaction was rolled back; fix the cause and rerun";
+        let marker = if self.deletes.is_some() {
+            "cdp_op"
+        } else {
+            "NULL::text"
+        };
+        let mut affected = 0;
+        let mut live = String::new();
+        if let Some((_, value)) = &self.deletes {
+            // The last change of each key decides: a delete removes the row,
+            // anything else upserts it.
+            let on = quoted_keys
+                .iter()
+                .map(|k| format!("t.{k} = l.{k}"))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let delete = format!(
+                "DELETE FROM {target} t USING (SELECT DISTINCT ON ({keys}) {keys}, cdp_op FROM {stage} ORDER BY {keys}, cdp_seq DESC) l
+                 WHERE l.cdp_op = $1 AND {on}",
+                target = self.target,
+                stage = open.copy_into,
+            );
+            affected += open
+                .client
+                .execute(&delete, &[value])
+                .map_err(|e| db_error("PLAT-PG-002", &e, rolled_back))?;
+            live = format!(
+                " WHERE cdp_op IS DISTINCT FROM '{}'",
+                value.replace('\'', "''")
+            );
+        }
         let merge = format!(
             "INSERT INTO {target} AS t ({list})
-             SELECT {list} FROM (SELECT DISTINCT ON ({keys}) {list}, cdp_seq FROM {stage} ORDER BY {keys}, cdp_seq DESC) staged
+             SELECT {list} FROM (SELECT DISTINCT ON ({keys}) {list}, {marker} AS cdp_op, cdp_seq FROM {stage} ORDER BY {keys}, cdp_seq DESC) staged{live}
              ON CONFLICT ({keys}) DO {action}",
             target = self.target,
             stage = open.copy_into,
         );
-        open.client.execute(&merge, &[]).map_err(|e| {
-            db_error(
-                "PLAT-PG-002",
-                &e,
-                "the transaction was rolled back; fix the cause and rerun",
-            )
-        })
+        affected += open
+            .client
+            .execute(&merge, &[])
+            .map_err(|e| db_error("PLAT-PG-002", &e, rolled_back))?;
+        Ok(affected)
     }
 }

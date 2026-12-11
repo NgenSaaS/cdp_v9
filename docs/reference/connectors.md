@@ -169,6 +169,24 @@ Each connector names its conformance tests. Every database connector runs the sh
   - `apps/pipeline-cli/tests/postgres.rs::postgres_source_reads_partitioned_and_incremental`
   - `apps/pipeline-cli/tests/postgres.rs::tls_is_verified_for_remote_hosts`
 
+## `postgresql_cdc`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | one table per pipeline; inserts, updates and deletes as rows with _op; no initial snapshot |
+| cdc | yes | ordering=commit order | TRUNCATE and unsent TOASTed values fail the run; a changed column list ends the run before that transaction |
+| write | no | — | a source only |
+
+- **Configuration schema:** `postgresql_cdc/v1`; secret references: `url`.
+- **State:** the slot advances only after the sink commit and the checkpoint; a crash in between re-delivers, which a keyed sink applies idempotently.
+- **Retries:** caller-managed; an unacknowledged read is delivered again.
+- **Limitations:**
+  - needs wal_level=logical, a role with REPLICATION and a replication slot per pipeline
+  - an unconsumed slot holds back WAL on the source
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/cdc.rs::changes_are_replicated_in_commit_order`
+  - `crates/connectors/src/pg/cdc.rs::decodes_inserts_and_keeps_commits_whole`
+
 ## `sftp`
 
 | Capability | Supported | Parameters | Limitations |

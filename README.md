@@ -267,6 +267,31 @@ sink:
 - **TLS:** remote hosts need encryption with a verified certificate, with an optional `tls_ca_file`. `PLAT-TLS-001` refuses `encrypt=false` or `TrustServerCertificate=true` for a remote host.
 - **Not yet:** explicit values for `IDENTITY` columns, source queries that end in `ORDER BY`, and bulk copy (writes are parameterised multi-row inserts).
 
+### PostgreSQL change data capture
+
+`connector: postgresql_cdc` follows one table through logical replication and applies inserts, updates and deletes to a keyed PostgreSQL sink.
+
+```yaml
+spec:
+  lifecycle: continuous
+  execution: batch
+  poll_interval: 5s
+  state: { checkpoint: true }
+  source:
+    connector: postgresql_cdc
+    config: { url: secret://crm, table: public.orders, slot: cdp_orders, publication: cdp_orders_pub }
+  sink:
+    connector: postgresql
+    config: { url: secret://warehouse, table: orders, keys: [id], deletes: { column: _op, value: delete } }
+```
+
+- **Run it** with `pipeline-cli run-continuous`, or schedule it. Each run reads the committed transactions pending on the slot, in commit order, and never stops inside one.
+- **Rows:** each change is a row of the table's columns plus `_op` (`insert`, `update`, `delete`). A delete carries the key (every column with `REPLICA IDENTITY FULL`); an update that changes the key becomes a delete and an insert. Within a run the last change of each key wins.
+- **Delivery:** the slot advances only after the sink commit and the checkpoint. A crash in between re-delivers the same transactions, which the keyed sink applies again without changing the result.
+- **Fails loudly:** a `TRUNCATE`, or a TOASTed value the server did not send (`ALTER TABLE ... REPLICA IDENTITY FULL` fixes it), stops the run with `PLAT-CDC-003`. A change to the column list ends the run before that transaction; the next run starts with the new columns.
+- **Needs:** `wal_level=logical`, a role with `REPLICATION` (and ownership of the table if the publication is to be created), one slot per pipeline. An unused slot holds back WAL on the source: drop it with `pg_drop_replication_slot` when a pipeline is retired.
+- **Not yet:** an initial snapshot (load the table with a normal `postgresql` pipeline first, then start CDC), and several tables per pipeline.
+
 ### SFTP
 
 `connector: sftp` reads partner file drops and delivers Parquet back.

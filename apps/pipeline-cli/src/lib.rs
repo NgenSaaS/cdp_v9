@@ -462,6 +462,13 @@ impl Default for RunOptions {
 /// committed cursor.
 pub(crate) fn resume(pipeline: &mut Pipeline, previous: Option<&state::store::StoredCheckpoint>) {
     let position = previous.and_then(|c| c.position.clone());
+    if pipeline.spec.source.connector == "postgresql_cdc"
+        && let (Some(position), Some(config)) =
+            (&position, pipeline.spec.source.config.as_object_mut())
+    {
+        // The checkpoint is the truth: the reader moves the slot up to it.
+        config.insert("checkpoint".into(), Value::String(position.clone()));
+    }
     if let (Some(position), Some(incremental)) = (
         position,
         pipeline
@@ -842,6 +849,7 @@ pub enum SourceReader {
     #[cfg(feature = "odbc")]
     Odbc(Box<connectors::odbc_io::OdbcSource>),
     Postgres(Box<connectors::pg::PostgresReader>),
+    Cdc(Box<connectors::pg::cdc::CdcReader>),
 }
 
 impl SourceReader {
@@ -864,6 +872,10 @@ impl SourceReader {
             "postgresql" => {
                 connectors::pg::PostgresReader::open(config_string(source, "url")?, config)
                     .map(|reader| Self::Postgres(Box::new(reader)))
+            }
+            "postgresql_cdc" => {
+                connectors::pg::cdc::CdcReader::open(&config_string(source, "url")?, config)
+                    .map(|reader| Self::Cdc(Box::new(reader)))
             }
             "mysql" => {
                 connectors::mysql_io::MySqlReader::open(&config_string(source, "url")?, config)
@@ -914,6 +926,7 @@ impl SourceReader {
             #[cfg(feature = "odbc")]
             Self::Odbc(reader) => reader.cursor(),
             Self::Api(feed) => feed.staged.cursor.clone(),
+            Self::Cdc(reader) => reader.cursor(),
             Self::Files(_) | Self::Sftp(_) => None,
             #[cfg(feature = "object-store")]
             Self::Objects(_) => None,
@@ -929,6 +942,16 @@ impl SourceReader {
                 urls: objects.fetched.urls.clone(),
                 config: objects.config.clone(),
             }),
+            _ => None,
+        }
+    }
+
+    /// What to acknowledge to the source once the run's output and checkpoint
+    /// are durable (the replication slot of a CDC source).
+    #[must_use]
+    pub fn ack(&self) -> Option<connectors::pg::cdc::Ack> {
+        match self {
+            Self::Cdc(reader) => reader.ack(),
             _ => None,
         }
     }
@@ -976,6 +999,10 @@ impl SourceReader {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
             },
+            Self::Cdc(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
             Self::MySql(reader) => ReadStats {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
@@ -1003,6 +1030,7 @@ impl Iterator for SourceReader {
             Self::Sftp(sftp) => sftp.feed.next(),
             Self::Api(api) => api.feed.next(),
             Self::Postgres(reader) => reader.next(),
+            Self::Cdc(reader) => reader.next(),
             Self::MySql(reader) => reader.next(),
             Self::SqlServer(reader) => reader.next(),
             #[cfg(feature = "odbc")]
