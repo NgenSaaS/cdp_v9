@@ -7,6 +7,25 @@ try { token = sessionStorage.getItem('cdp-token'); } catch (e) { token = null; }
 let role = null;
 let timer = null;
 
+// Theme: a saved choice wins, otherwise follow the operating system.
+(function theme() {
+  const root = document.documentElement;
+  const btn = document.getElementById('theme');
+  let saved = null;
+  try { saved = localStorage.getItem('cdp-theme'); } catch (e) { saved = null; }
+  const system = () => (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  const apply = (t) => {
+    root.dataset.theme = t;
+    if (btn) btn.textContent = t === 'dark' ? 'Light mode' : 'Dark mode';
+  };
+  apply(saved === 'light' || saved === 'dark' ? saved : system());
+  if (btn) btn.addEventListener('click', () => {
+    const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    apply(next);
+    try { localStorage.setItem('cdp-theme', next); } catch (e) { /* private mode: keep for this page only */ }
+  });
+})();
+
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -255,13 +274,13 @@ function planGraph(ir) {
   };
   nodes.forEach((node) => (node.inputs || []).forEach((from) => {
     const a = pos[from], b = pos[node.node_id];
-    if (a && b) svg.append(el('line', { x1: a.x + w, y1: a.y + hgt / 2, x2: b.x, y2: b.y + hgt / 2, stroke: '#8a8a90' }));
+    if (a && b) svg.append(el('line', { x1: a.x + w, y1: a.y + hgt / 2, x2: b.x, y2: b.y + hgt / 2, class: 'edge' }));
   }));
   nodes.forEach((node) => {
     const p = pos[node.node_id];
-    svg.append(el('rect', { x: p.x, y: p.y, width: w, height: hgt, rx: 6, fill: '#fff', stroke: '#8a8a90' }));
+    svg.append(el('rect', { x: p.x, y: p.y, width: w, height: hgt, class: 'node' }));
     svg.append(el('text', { x: p.x + 8, y: p.y + 18, 'font-weight': 600 }, node.operator));
-    svg.append(el('text', { x: p.x + 8, y: p.y + 34, fill: '#6e6e73' }, (node.provenance || []).join(' ').slice(0, 24)));
+    svg.append(el('text', { x: p.x + 8, y: p.y + 34, class: 'sub' }, (node.provenance || []).join(' ').slice(0, 24)));
   });
   return svg;
 }
@@ -365,7 +384,7 @@ function lineageGraph(centre, graph) {
   const box = (x, y, d, strong) => {
     const label = d.name.length > 34 ? '…' + d.name.slice(-33) : d.name;
     const g = el('g', {});
-    g.append(el('rect', { x, y, width: w, height: hgt, rx: 6, fill: strong ? '#eef4ff' : '#fff', stroke: strong ? '#0a58ca' : '#8a8a90' }));
+    g.append(el('rect', { x, y, width: w, height: hgt, class: strong ? 'node strong' : 'node' }));
     g.append(el('text', { x: x + 8, y: y + 21 }, label));
     if (!strong) { g.style.cursor = 'pointer'; g.addEventListener('click', () => { location.hash = '#/datasets/' + d.id; }); }
     return g;
@@ -373,13 +392,13 @@ function lineageGraph(centre, graph) {
   const cy = H / 2 - hgt / 2;
   up.forEach((d, i) => {
     const y = i * (hgt + 14) + 5;
-    svg.append(el('line', { x1: w, y1: y + hgt / 2, x2: w + 60, y2: cy + hgt / 2, stroke: '#8a8a90' }));
+    svg.append(el('line', { x1: w, y1: y + hgt / 2, x2: w + 60, y2: cy + hgt / 2, class: 'edge' }));
     svg.append(box(0, y, d, false));
   });
   svg.append(box(w + 60, cy, byId[centre], true));
   down.forEach((d, i) => {
     const y = i * (hgt + 14) + 5;
-    svg.append(el('line', { x1: 2 * w + 60, y1: cy + hgt / 2, x2: 2 * w + 120, y2: y + hgt / 2, stroke: '#8a8a90' }));
+    svg.append(el('line', { x1: 2 * w + 60, y1: cy + hgt / 2, x2: 2 * w + 120, y2: y + hgt / 2, class: 'edge' }));
     svg.append(box(2 * w + 120, y, d, false));
   });
   return svg;

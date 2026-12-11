@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zorvek Labs CDP · Mock overview</title><link rel="icon" type="image/svg+xml" href="assets/zorvek-mark.svg"><link rel="stylesheet" href="styles.css"></head>
+<body data-page="index" data-crumbs="Workspace|Overview">
+<main id="main"><div class="page">
+<div class="ph"><div><img class="hero-logo" src="assets/zorvek-logo-transparent.svg" alt="Zorvek Labs — Powerful Next-Gen Platforms"><h1>Customer Data Platform</h1><p>Interactive HTML mock-up. All data is illustrative. Nothing here connects to a real system.</p></div><div class="act"><a class="btn pri" href="command-center.html">Open Command Center</a></div></div>
+<div class="grid g3" id="g"></div>
+<div class="pn" style="margin-top:16px"><div class="pn-h"><h3>Try these</h3></div><ul class="feed"><li><span class="kbd">⌘K</span><span>Open the command palette and jump anywhere</span></li><li><span class="kbd">⌘J</span><span>Open the AI assistant, ask a question, then approve or reject its proposed action</span></li><li><span class="kbd">[</span><span>Collapse the sidebar; hover icons for tooltips</span></li><li><span>Narrow the window below 760 px to see the mobile layout (tables become cards)</span></li></ul></div>
+<div class="dim" style="margin-top:16px">Zorvek Labs — Powerful Next-Gen Platforms.</div>
+</div></main>
+<script src="shell.js"></script>
+<script>
+const P=[['command-center.html','Command Center','KPIs, pipeline health, activity feed'],['customer-explorer.html','Customer Explorer','Nested filters over 8.92M profiles, bulk actions'],['customer-360.html','Customer 360','11 sections, interactive identity graph, timeline'],['segment-builder.html','Segment Builder','AND/OR groups, live estimate, SQL view, publish'],['data-sources.html','Data Sources','Source list and 8-step connection wizard'],['pipeline-builder.html','Pipeline Builder','Drag-drop canvas, validation, run, history, versions'],['data-quality.html','Data Quality','Scores, rules, failed records, profiling'],['analytics.html','Analytics','Growth, retention, cohorts, LTV, funnels'],['governance.html','Governance','Lineage, schema registry, classification, policies'],['monitoring.html','Monitoring','Service health, latency, alerts'],['design-system.html','Design System','Tokens and components'],['module.html?m=audiences','Other modules','Shared template for the remaining navigation items']];
+Z.$('#g').innerHTML=P.map(p=>`<a class="pn" href="${p[0]}" style="display:block;text-decoration:none;color:inherit"><div class="pn-b"><h3 style="margin:0 0 6px;color:var(--lime)">${p[1]}</h3><div class="dim">${p[2]}</div></div></a>`).join('');
+</script></body></html>
