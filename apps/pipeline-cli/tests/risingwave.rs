@@ -1,6 +1,6 @@
 //! The `RisingWave` executor (E11-5) against a real `RisingWave` and Kafka
 //! (docker compose `risingwave` and `kafka`).
-#![cfg(feature = "kafka")]
+#![cfg(all(feature = "kafka", feature = "datafusion"))]
 
 use std::process::Command;
 
@@ -335,7 +335,7 @@ fn native_rows(
     case: &str,
     steps: &str,
 ) -> Vec<Vec<String>> {
-    let out = dir.join(format!("{case}.csv"));
+    let out = dir.join(format!("{case}.parquet"));
     let file = dir.join(format!("{case}-native.yaml"));
     std::fs::write(
         &file,
@@ -344,12 +344,13 @@ fn native_rows(
 kind: Pipeline
 metadata: {{ name: native-{case} }}
 spec:
+  profile: standard
   lifecycle: one_time
   source:
     connector: kafka
     config: {{ url: secret://env/CDP_IT_KAFKA_URL, topic: {topic} }}
   transformations:
-{steps}  sink: {{ connector: csv, config: {{ path: '{}' }} }}
+{steps}  sink: {{ connector: parquet, config: {{ path: '{}' }} }}
 ",
             out.display()
         ),
@@ -368,10 +369,25 @@ spec:
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let text = std::fs::read_to_string(&out).unwrap();
-    let mut lines = text.lines();
-    let header: Vec<&str> = lines.next().unwrap().split(',').collect();
-    let mut rows: Vec<Vec<String>> = lines.map(|l| l.split(',').map(cell).collect()).collect();
+    let batches: Vec<_> = connectors::formats::ParquetReader::open(&out, &serde_json::Value::Null)
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!batches.is_empty(), "{case}: the native run wrote nothing");
+    let batch = data_batch::arrow::compute::concat_batches(&batches[0].schema(), &batches).unwrap();
+    let table = datafusion::arrow::util::pretty::pretty_format_batches(&[batch])
+        .unwrap()
+        .to_string();
+    // | a | b | lines between the rules: the first is the header.
+    let mut lines = table.lines().filter(|l| l.starts_with('|')).map(|l| {
+        l.trim_matches('|')
+            .split('|')
+            .map(|c| c.trim().to_owned())
+            .collect::<Vec<_>>()
+    });
+    let header: Vec<String> = lines.next().unwrap();
+    let header: Vec<&str> = header.iter().map(String::as_str).collect();
+    let mut rows: Vec<Vec<String>> = lines.map(|r| r.iter().map(|c| cell(c)).collect()).collect();
     rows.sort();
     let mut order: Vec<usize> = (0..header.len()).collect();
     order.sort_by_key(|&i| header[i]);
