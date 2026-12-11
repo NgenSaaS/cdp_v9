@@ -143,6 +143,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Deploys a streaming pipeline to `RisingWave` (a source, a materialized
+    /// view and optionally a sink) and manages it there.
+    Streaming {
+        /// explain (print the SQL), deploy, status, pause, resume, drop or update.
+        action: StreamingAction,
+        file: std::path::PathBuf,
+        /// `RisingWave`'s address (`postgres://root@host:4566/dev`) or a `secret://` reference.
+        #[arg(long, env = "CDP_RISINGWAVE_URL")]
+        risingwave: Option<String>,
+        /// For update: the definition that is deployed now.
+        #[arg(long)]
+        from: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Registers a pipeline version (and its schedule) in the control database.
     Register {
         file: std::path::PathBuf,
@@ -909,8 +924,68 @@ fn verify_product(path: &std::path::Path, json: bool) {
     }
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum StreamingAction {
+    Explain,
+    Deploy,
+    Status,
+    Pause,
+    Resume,
+    Drop,
+    Update,
+}
+
+fn streaming(
+    action: StreamingAction,
+    file: &std::path::Path,
+    risingwave: Option<&str>,
+    from: Option<&std::path::Path>,
+    json: bool,
+) {
+    use pipeline_cli::streaming::Action;
+    let action = match action {
+        StreamingAction::Explain => Action::Explain,
+        StreamingAction::Deploy => Action::Deploy,
+        StreamingAction::Status => Action::Status,
+        StreamingAction::Pause => Action::Pause,
+        StreamingAction::Resume => Action::Resume,
+        StreamingAction::Drop => Action::Drop,
+        StreamingAction::Update => Action::Update,
+    };
+    let document = read_input(file);
+    let previous = from.map(read_input);
+    match pipeline_cli::streaming::run(action, &document, previous.as_deref(), risingwave) {
+        Ok(outcome) if json => print_json(&pipeline_cli::streaming::as_json(&outcome)),
+        Ok(outcome) => {
+            println!("{} {}", outcome.action, outcome.pipeline);
+            for statement in &outcome.statements {
+                println!("  {statement};");
+            }
+            if let Some(status) = outcome.status {
+                println!(
+                    "state={} source={} view={} sink={} rows={}",
+                    status.state,
+                    status.source,
+                    status.view,
+                    status.sink.map_or_else(|| "-".into(), |s| s.to_string()),
+                    status.rows.map_or_else(|| "-".into(), |r| r.to_string()),
+                );
+            }
+        }
+        Err(diagnostics) if json => fail(diagnostics, true),
+        Err(diagnostics) => print_diagnostics(diagnostics),
+    }
+}
+
 fn file_tools(command: Command) {
     match command {
+        Command::Streaming {
+            action,
+            file,
+            risingwave,
+            from,
+            json,
+        } => streaming(action, &file, risingwave.as_deref(), from.as_deref(), json),
         Command::PublishProduct { file, out, params } => publish_product(&file, &out, &params),
         Command::VerifyProduct { manifest, json } => verify_product(&manifest, json),
         Command::RunContinuous {
@@ -1236,6 +1311,7 @@ fn main() {
             &db,
         ),
         command @ (Command::RunContinuous { .. }
+        | Command::Streaming { .. }
         | Command::GenerateFromMapping { .. }
         | Command::PublishProduct { .. }
         | Command::VerifyProduct { .. }
