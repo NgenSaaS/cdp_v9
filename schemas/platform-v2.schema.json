@@ -1948,6 +1948,83 @@
                 "if": {
                   "properties": {
                     "type": {
+                      "const": "sql"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                "then": {
+                  "description": "A SELECT statement, rewritten into the equivalent steps.",
+                  "properties": {
+                    "query": {
+                      "description": "One SELECT: WHERE, GROUP BY, HAVING, ORDER BY, JOIN.",
+                      "type": "string"
+                    },
+                    "tables": {
+                      "additionalProperties": {
+                        "description": "Another dataset, as { connector, config } like a source.",
+                        "properties": {
+                          "catalog": {
+                            "additionalProperties": false,
+                            "description": "How the dataset appears in the catalog and in lineage.",
+                            "properties": {
+                              "classification": {
+                                "additionalProperties": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                },
+                                "description": "Column to classifications, e.g. { email: [pii] }.",
+                                "type": "object"
+                              },
+                              "description": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "description": "Overrides the derived name, e.g. sales.public.orders.",
+                                "type": "string"
+                              },
+                              "namespace": {
+                                "description": "Overrides the derived namespace, e.g. postgres://warehouse:5432.",
+                                "type": "string"
+                              },
+                              "owner": {
+                                "type": "string"
+                              },
+                              "tags": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "config": {
+                            "type": "object"
+                          },
+                          "connector": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "connector"
+                        ],
+                        "type": "object"
+                      },
+                      "description": "Joined tables by name, each { connector, config }.",
+                      "type": "object"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
                       "const": "lookup"
                     }
                   },
@@ -2353,6 +2430,7 @@
                   "sort",
                   "quality",
                   "join",
+                  "sql",
                   "lookup",
                   "aggregate",
                   "window",

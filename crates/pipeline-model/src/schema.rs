@@ -525,6 +525,20 @@ fn transformations() -> Vec<(&'static str, &'static str, Value)> {
             ]),
         ),
         (
+            "sql",
+            "A SELECT statement, rewritten into the equivalent steps.",
+            props(&[
+                (
+                    "query",
+                    text("One SELECT: WHERE, GROUP BY, HAVING, ORDER BY, JOIN."),
+                ),
+                (
+                    "tables",
+                    json!({ "type": "object", "description": "Joined tables by name, each { connector, config }.", "additionalProperties": reference() }),
+                ),
+            ]),
+        ),
+        (
             "lookup",
             "Add fields by a key unique in another dataset.",
             props(&[
