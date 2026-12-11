@@ -122,6 +122,8 @@ services:
   iceberg-rest:
     profiles: [it]
     image: tabulario/iceberg-rest:1.6.0
+    # Runs as the caller so the client can write data files beside the table's folder.
+    user: "${CDP_IT_USER:-0:0}"
     environment:
       CATALOG_WAREHOUSE: file:///tmp/cdp-iceberg-warehouse
       CATALOG_IO__IMPL: org.apache.iceberg.hadoop.HadoopFileIO
