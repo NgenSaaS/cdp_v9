@@ -92,8 +92,7 @@ jobs:
       # catalog's warehouse is a folder shared with its container.
       - run: pip install --quiet pyiceberg sqlalchemy pyarrow psycopg2-binary
       - run: mkdir -p /tmp/cdp-iceberg-warehouse && chmod 777 /tmp/cdp-iceberg-warehouse
-      - name: Start services
-        run: CDP_IT_USER="$(id -u):$(id -g)" docker compose --profile it up -d --wait
+      - run: docker compose --profile it up -d --wait
       - name: Integration tests
         run: |
           set -a; . infra/it.env; set +a
