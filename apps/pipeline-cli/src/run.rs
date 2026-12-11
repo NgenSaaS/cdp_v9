@@ -426,6 +426,43 @@ fn announce(
     }
 }
 
+/// Writes a finished run's stages, diagnostics and outcome to its log.
+fn log_outcome(
+    options: &RunOptions,
+    evidence: &Evidence,
+    result: &Result<RunReport, Vec<Diagnostic>>,
+) {
+    let Some(log) = &options.log else { return };
+    let line = |level: &str, message: String| (log.0)(level, &message);
+    for span in &evidence.spans {
+        let ms = evidence.timings_ms.get(&span.stage).copied().unwrap_or(0);
+        line("debug", format!("stage {} finished in {ms} ms", span.stage));
+    }
+    for d in &evidence.diagnostics {
+        let level = if d.severity == "error" {
+            "error"
+        } else {
+            "warn"
+        };
+        line(level, format!("{} {}", d.code, d.message));
+    }
+    match result {
+        Ok(report) => line(
+            "info",
+            format!(
+                "run succeeded: {} rows read, {} rows written",
+                report.rows_read, report.rows_written
+            ),
+        ),
+        Err(errors) => {
+            for d in errors {
+                line("error", d.to_string());
+            }
+            line("error", "run failed".into());
+        }
+    }
+}
+
 pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec<Diagnostic>> {
     let run_id = run_id();
     let start_ns = crate::telemetry::now_ns();
@@ -439,8 +476,28 @@ pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec
         ..Evidence::default()
     };
     tracing::info!(run_id = %run_id, pipeline = %evidence.pipeline, job_id = options.job_id, "run started");
+    let line = |level: &str, message: String| {
+        if let Some(log) = &options.log {
+            (log.0)(level, &message);
+        }
+    };
+    line(
+        "info",
+        format!("run {run_id} of {} started", evidence.pipeline),
+    );
+    if let Some(range) = &options.backfill {
+        line(
+            "info",
+            format!(
+                "backfill from {} to {}",
+                range.from,
+                range.to.as_deref().unwrap_or("the end")
+            ),
+        );
+    }
     let result = run_inner(input, options, &run_id, &mut evidence)
         .map_err(|errors| errors.iter().map(Diagnostic::redacted).collect::<Vec<_>>());
+    log_outcome(options, &evidence, &result);
     evidence.finished_at = now_rfc3339();
     evidence.resources.peak_rss_bytes = crate::evidence::Resources::peak_rss_bytes();
     if let (Some(peak), Some(policy)) = (

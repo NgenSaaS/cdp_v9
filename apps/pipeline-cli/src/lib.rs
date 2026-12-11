@@ -370,6 +370,21 @@ impl StateLocation {
     }
 }
 
+/// Receives a run's log lines as they happen: `(level, message)`. Messages
+/// carry no secrets (they are built from names, counts and redacted
+/// diagnostics).
+#[derive(Clone)]
+pub struct RunLog(pub std::sync::Arc<LogFn>);
+
+/// `(level, message)`.
+pub type LogFn = dyn Fn(&str, &str) + Send + Sync;
+
+impl std::fmt::Debug for RunLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RunLog")
+    }
+}
+
 /// How a run is carried out.
 #[derive(Clone, Debug)]
 pub struct RunOptions {
@@ -387,6 +402,8 @@ pub struct RunOptions {
     pub job_id: Option<i64>,
     /// Values for the document's `${...}` placeholders, and their as-of time.
     pub parameters: RunParameters,
+    /// Where the run writes its log lines (the worker keeps them with the job).
+    pub log: Option<RunLog>,
 }
 
 /// A backfill range over the incremental cursor: `from` inclusive, `to`
@@ -476,6 +493,7 @@ impl Default for RunOptions {
             backfill: None,
             job_id: None,
             parameters: RunParameters::default(),
+            log: None,
         }
     }
 }
