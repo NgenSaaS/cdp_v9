@@ -5,7 +5,7 @@
 //! | scraper | read `/metrics` only (Prometheus) |
 //! | viewer | read pipelines, runs and evidence; validate and plan documents |
 //! | operator | as viewer, and queue, cancel, pause and resume runs |
-//! | engineer | as operator, and register pipeline versions and write customer profiles |
+//! | engineer | as operator, and register pipeline versions write customer profiles and manage data sources |
 //! | admin | as engineer, read the audit log and reveal personal data |
 //!
 //! A caller's role comes from a claim of their access token (`roles` by
@@ -80,6 +80,9 @@ pub enum Permission {
     Audit,
     /// Create and change customer profiles.
     CustomerWrite,
+    /// Register, change, test and read the schema of data sources (they
+    /// connect out from the server).
+    SourceManage,
     /// See personal data unmasked (`pii.reveal`); every reveal is audited.
     RevealPii,
 }
@@ -93,7 +96,7 @@ impl Permission {
             Self::Metrics => Some(Role::Scraper),
             Self::Read => Some(Role::Viewer),
             Self::Operate => Some(Role::Operator),
-            Self::Register | Self::CustomerWrite => Some(Role::Engineer),
+            Self::Register | Self::CustomerWrite | Self::SourceManage => Some(Role::Engineer),
             Self::Audit | Self::RevealPii => Some(Role::Admin),
         }
     }

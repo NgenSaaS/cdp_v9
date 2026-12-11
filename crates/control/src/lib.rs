@@ -20,6 +20,8 @@
 //!   touched them, and dataset and column lineage (E7-4, E7-5).
 //! * **Customers:** profiles under the canonical customer model, with
 //!   personal data classified and masked (E16).
+//! * **Sources:** named connector configurations per workspace, holding
+//!   secret references only (E18).
 //! * **Audit:** an append-only, hash-chained log of privileged actions
 //!   (E8-5).
 //!
@@ -33,6 +35,7 @@ pub mod queue;
 pub mod registry;
 pub mod runs;
 pub mod schedule;
+pub mod sources;
 
 use platform_core::Diagnostic;
 use postgres::Client;
@@ -228,6 +231,27 @@ CREATE TABLE {s}.customer_profiles (
 ALTER TABLE {s}.customer_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.customer_profiles FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.customer_profiles
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Data sources (E18-1): named connector configurations per workspace.
+    r"
+CREATE TABLE {s}.data_sources (
+    workspace text NOT NULL,
+    name text NOT NULL,
+    connector text NOT NULL,
+    config jsonb NOT NULL,
+    description text,
+    owner text,
+    paused boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    last_test jsonb,
+    PRIMARY KEY (workspace, name)
+);
+ALTER TABLE {s}.data_sources ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.data_sources FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.data_sources
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",

@@ -47,6 +47,16 @@ pub fn validate_pipeline(p: &Pipeline) -> Vec<Diagnostic> {
     validate_pipeline_with(p, ValidationOptions::default())
 }
 
+/// Checks a connector configuration for inline credentials and malformed
+/// `secret://` references, as pipeline validation does. `path` prefixes the
+/// diagnostics' paths.
+#[must_use]
+pub fn validate_config_secrets(config: &Value, path: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    validate_secrets(config, path, ValidationOptions::default(), &mut out);
+    out
+}
+
 #[must_use]
 pub fn validate_pipeline_with(p: &Pipeline, options: ValidationOptions) -> Vec<Diagnostic> {
     let mut out = Vec::new();

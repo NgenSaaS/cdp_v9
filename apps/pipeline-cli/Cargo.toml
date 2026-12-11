@@ -31,6 +31,7 @@ serde_yaml_ng.workspace = true
 data-batch = { path = "../../crates/data-batch" }
 connectors = { path = "../../crates/connectors" }
 control = { path = "../../crates/control" }
+postgres = "0.19"
 kettle = { path = "../../crates/kettle" }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 executor-native = { path = "../../crates/executor-native" }
@@ -66,7 +67,6 @@ ring = "0.17"
 jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
 jsonschema = { version = "0.64", default-features = false }
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }
-postgres = "0.19"
 # Raw Debezium-shaped messages for the NATS and Kafka source tests.
 rskafka = { version = "0.6", default-features = false }
 async-nats = { version = "0.53", default-features = false, features = ["ring", "jetstream"] }
