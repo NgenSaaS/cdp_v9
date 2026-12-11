@@ -1035,7 +1035,7 @@
     "/v1/runs/{id}/artifacts/{artifact}": {
       "get": {
         "operationId": "getArtifact",
-        "summary": "An artifact a run kept: evidence.json or evidence.html",
+        "summary": "An artifact a run kept: evidence.json, evidence.html or plan.json",
         "responses": {
           "200": {
             "description": "The artifact, with its media type.",
