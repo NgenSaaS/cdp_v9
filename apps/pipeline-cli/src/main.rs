@@ -125,6 +125,24 @@ enum Command {
         #[command(flatten)]
         params: ParamArgs,
     },
+    /// Runs a pipeline and writes a data-product manifest: the document, the
+    /// pinned input files, the output's digest and the quality result.
+    PublishProduct {
+        file: std::path::PathBuf,
+        /// Manifest file to write.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[command(flatten)]
+        params: ParamArgs,
+    },
+    /// Checks a manifest: the inputs are the pinned ones, and running the
+    /// recorded document again gives the same output.
+    VerifyProduct {
+        manifest: std::path::PathBuf,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Registers a pipeline version (and its schedule) in the control database.
     Register {
         file: std::path::PathBuf,
@@ -839,8 +857,62 @@ fn run_continuous(
     }
 }
 
+fn publish_product(file: &std::path::Path, out: &std::path::Path, params: &ParamArgs) {
+    let document = read_input(file);
+    let parameters = params.parse(false);
+    let options = pipeline_cli::RunOptions::default();
+    match pipeline_cli::product::publish(&document, &options, &parameters) {
+        Ok(manifest) => {
+            let text = serde_json::to_string_pretty(&manifest).unwrap_or_default();
+            if let Err(error) = std::fs::write(out, text + "\n") {
+                fail(
+                    vec![platform_core::Diagnostic::invalid("out", error.to_string())],
+                    false,
+                );
+            }
+            println!(
+                "published {} ({} rows, sha256 {}) to {}",
+                manifest.product,
+                manifest.output.rows,
+                manifest.output.sha256,
+                out.display()
+            );
+        }
+        Err(diagnostics) => print_diagnostics(diagnostics),
+    }
+}
+
+fn verify_product(path: &std::path::Path, json: bool) {
+    let manifest: pipeline_cli::product::Manifest = std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+        .unwrap_or_else(|error| {
+            fail(
+                vec![
+                    platform_core::Diagnostic::invalid("manifest", error)
+                        .with_code("PLAT-PRODUCT-006"),
+                ],
+                json,
+            )
+        });
+    let scratch = std::env::temp_dir().join(format!("cdp-verify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let result = pipeline_cli::product::verify(&manifest, &scratch);
+    let _ = std::fs::remove_dir_all(&scratch);
+    match result {
+        Ok(verified) if json => print_json(&serde_json::to_value(&verified).unwrap_or_default()),
+        Ok(verified) => println!(
+            "verified {}: {} rows regenerate to sha256 {} ({} input files unchanged)",
+            verified.product, verified.rows, verified.sha256, verified.inputs_checked
+        ),
+        Err(diagnostics) => fail(diagnostics, json),
+    }
+}
+
 fn file_tools(command: Command) {
     match command {
+        Command::PublishProduct { file, out, params } => publish_product(&file, &out, &params),
+        Command::VerifyProduct { manifest, json } => verify_product(&manifest, json),
         Command::RunContinuous {
             file,
             max_cycles,
@@ -1165,6 +1237,8 @@ fn main() {
         ),
         command @ (Command::RunContinuous { .. }
         | Command::GenerateFromMapping { .. }
+        | Command::PublishProduct { .. }
+        | Command::VerifyProduct { .. }
         | Command::AssessKettle { .. }) => file_tools(command),
         Command::ConvertKettle {
             paths,

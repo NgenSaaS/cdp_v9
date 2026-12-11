@@ -158,6 +158,7 @@ pub mod lineage;
 pub mod mapping;
 pub mod metrics;
 pub mod openlineage;
+pub mod product;
 mod run;
 pub mod telemetry;
 pub mod templates;
