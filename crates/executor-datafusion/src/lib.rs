@@ -195,9 +195,13 @@ fn context(dir: &SpoolDir, memory: usize) -> Result<SessionContext, Diagnostic> 
         .build_arc()
         .map_err(|e| df_error("runtime", &e))?;
     let config = SessionConfig::new().with_batch_size(8192);
-    // Each sorting partition reserves memory for its merge; keep the total
-    // well inside the pool so a small pool still spills instead of failing.
-    let partitions = config.target_partitions().max(1);
+    // Every partition holds buffers that cannot spill (the sort's merge, the
+    // aggregate's hash table headers), so a small pool is shared by fewer
+    // partitions: one per 16 MiB, never more than the machine offers. A
+    // 4-core runner with a 32 MiB pool otherwise runs out of memory in the
+    // merge instead of spilling.
+    let partitions = config.target_partitions().min((memory >> 24).max(1)).max(1);
+    let config = config.with_target_partitions(partitions);
     let reservation = (memory / (4 * partitions)).clamp(256 << 10, 10 << 20);
     Ok(SessionContext::new_with_config_rt(
         config.with_sort_spill_reservation_bytes(reservation),
