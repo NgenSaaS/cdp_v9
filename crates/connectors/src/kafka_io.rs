@@ -22,14 +22,179 @@ fn runtime() -> Result<tokio::runtime::Runtime, Diagnostic> {
         .map_err(|e| problem("PLAT-KAFKA-002", "kafka", e.to_string()))
 }
 
-async fn connect(url: &str) -> Result<Client, Diagnostic> {
-    let brokers: Vec<String> = url
-        .trim_start_matches("kafka://")
+fn brokers(url: &str) -> Vec<String> {
+    url.trim_start_matches("kafka://")
         .split(',')
         .map(|b| b.trim().to_owned())
         .filter(|b| !b.is_empty())
-        .collect();
-    ClientBuilder::new(brokers)
+        .collect()
+}
+
+/// How the client secures its connection to the brokers.
+///
+/// TLS is verified by default for any broker that is not on this machine;
+/// plaintext to a remote broker needs `tls: false` together with
+/// `CDP_ALLOW_INSECURE_TLS=1` (the same switch as for `PostgreSQL`). SASL
+/// credentials never travel over plaintext to a remote broker.
+#[derive(Clone)]
+pub struct Security {
+    tls: bool,
+    ca_file: Option<String>,
+    sasl: Option<Sasl>,
+}
+
+#[derive(Clone)]
+struct Sasl {
+    mechanism: String,
+    username: String,
+    password: String,
+}
+
+impl std::fmt::Debug for Security {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Security")
+            .field("tls", &self.tls)
+            .field("ca_file", &self.ca_file)
+            .field("sasl", &self.sasl.as_ref().map(|s| s.mechanism.clone()))
+            .finish()
+    }
+}
+
+fn is_local(broker: &str) -> bool {
+    let host = broker
+        .rsplit_once(':')
+        .map_or(broker, |(host, _)| host)
+        .trim_matches(['[', ']']);
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
+impl Security {
+    /// Reads `tls`, `tls_ca_file` and `sasl: { mechanism, username, password }`.
+    ///
+    /// # Errors
+    /// `PLAT-KAFKA-001` for a malformed setting, `PLAT-TLS-001` for plaintext
+    /// to a remote broker (or SASL over it) without the override.
+    pub fn parse(config: &Value, url: &str, side: &str) -> Result<Self, Diagnostic> {
+        let at = |key: &str| format!("spec.{side}.config.{key}");
+        let bad = |key: &str, message: &str| problem("PLAT-KAFKA-001", &at(key), message);
+        let all_local = brokers(url).iter().all(|b| is_local(b));
+        let tls = match config.get("tls") {
+            None => !all_local,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => return Err(bad("tls", "use true or false")),
+        };
+        let ca_file = text(config, "tls_ca_file");
+        if ca_file.is_some() && !tls {
+            return Err(bad("tls_ca_file", "a CA file needs tls: true"));
+        }
+        let sasl = match config.get("sasl") {
+            None | Some(Value::Null) => None,
+            Some(sasl) => {
+                let field = |key: &str| {
+                    text(sasl, key)
+                        .filter(|v| !v.is_empty())
+                        .ok_or_else(|| bad("sasl", &format!("sasl needs {key}")))
+                };
+                let mechanism = field("mechanism")?.to_ascii_lowercase();
+                if !["plain", "scram-sha-256", "scram-sha-512"].contains(&mechanism.as_str()) {
+                    return Err(bad(
+                        "sasl",
+                        "mechanism is plain, scram-sha-256 or scram-sha-512",
+                    ));
+                }
+                Some(Sasl {
+                    mechanism,
+                    username: field("username")?,
+                    password: field("password")?,
+                })
+            }
+        };
+        let insecure = std::env::var("CDP_ALLOW_INSECURE_TLS").as_deref() == Ok("1");
+        if !tls && !all_local && !insecure {
+            return Err(problem(
+                "PLAT-TLS-001",
+                &at("tls"),
+                "plaintext Kafka to a remote broker is not allowed; remove tls: false, or set CDP_ALLOW_INSECURE_TLS=1 for development only",
+            ));
+        }
+        if sasl.is_some() && !tls && !all_local {
+            return Err(problem(
+                "PLAT-TLS-001",
+                &at("sasl"),
+                "SASL credentials are not sent over plaintext to a remote broker; use tls: true",
+            ));
+        }
+        Ok(Self { tls, ca_file, sasl })
+    }
+
+    fn tls_config(&self) -> Result<Arc<rustls::ClientConfig>, Diagnostic> {
+        let mut roots = rustls::RootCertStore::empty();
+        if let Some(path) = &self.ca_file {
+            let pem = std::fs::read(path).map_err(|e| {
+                problem(
+                    "PLAT-KAFKA-004",
+                    "tls_ca_file",
+                    format!("cannot read {path}: {e}"),
+                )
+            })?;
+            let certificates = rustls_pemfile_certs(&pem)?;
+            let (added, _) = roots.add_parsable_certificates(certificates);
+            if added == 0 {
+                return Err(problem(
+                    "PLAT-KAFKA-004",
+                    "tls_ca_file",
+                    format!("{path} holds no certificate"),
+                ));
+            }
+        } else {
+            let loaded = rustls_native_certs::load_native_certs();
+            roots.add_parsable_certificates(loaded.certs);
+        }
+        // The ring provider rskafka itself builds on. Its default set lacks
+        // post-quantum key exchange, which brokers do not offer yet.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| problem("PLAT-KAFKA-004", "tls", e.to_string()))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(Arc::new(config))
+    }
+}
+
+/// The certificates in a PEM file.
+fn rustls_pemfile_certs(
+    pem: &[u8],
+) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, Diagnostic> {
+    use rustls::pki_types::pem::PemObject;
+    rustls::pki_types::CertificateDer::pem_slice_iter(pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| {
+            problem(
+                "PLAT-KAFKA-004",
+                "tls_ca_file",
+                format!("not a PEM certificate file: {e}"),
+            )
+        })
+}
+
+async fn connect(url: &str, security: &Security) -> Result<Client, Diagnostic> {
+    let mut builder = ClientBuilder::new(brokers(url));
+    if security.tls {
+        builder = builder.tls_config(security.tls_config()?);
+    }
+    if let Some(sasl) = &security.sasl {
+        let credentials =
+            rskafka::client::Credentials::new(sasl.username.clone(), sasl.password.clone());
+        let config = match sasl.mechanism.as_str() {
+            "plain" => rskafka::client::SaslConfig::Plain(credentials),
+            "scram-sha-256" => rskafka::client::SaslConfig::ScramSha256(credentials),
+            _ => rskafka::client::SaslConfig::ScramSha512(credentials),
+        };
+        builder = builder.sasl_config(config);
+    }
+    builder
         .build()
         .await
         .map_err(|e| problem("PLAT-KAFKA-002", "kafka", format!("cannot connect: {e}")))
@@ -88,6 +253,7 @@ pub struct KafkaSinkConfig {
     pub partition: i32,
     pub key: Option<String>,
     pub create_topic: bool,
+    pub security: Security,
 }
 
 impl KafkaSinkConfig {
@@ -104,9 +270,11 @@ impl KafkaSinkConfig {
         if text(config, "format").is_some_and(|f| f != "json") {
             return Err(bad("format", "the Kafka sink writes json only"));
         }
+        let url = text(config, "url")
+            .ok_or_else(|| bad("url", "give the brokers as url (host:9092[,host:9092])"))?;
+        let security = Security::parse(config, &url, "sink")?;
         Ok(Self {
-            url: text(config, "url")
-                .ok_or_else(|| bad("url", "give the brokers as url (host:9092[,host:9092])"))?,
+            url,
             topic: text(config, "topic").ok_or_else(|| bad("topic", "give the topic"))?,
             partition: i32::try_from(config.get("partition").and_then(Value::as_i64).unwrap_or(0))
                 .ok()
@@ -117,6 +285,7 @@ impl KafkaSinkConfig {
                 .get("create_topic")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            security,
         })
     }
 }
@@ -184,7 +353,7 @@ impl KafkaSink {
             let target = if let Some(target) = existing {
                 target
             } else {
-                let client = connect(&config.url).await?;
+                let client = connect(&config.url, &config.security).await?;
                 Arc::new(
                     partition(
                         &client,
@@ -240,6 +409,7 @@ pub struct KafkaSourceConfig {
     pub wait_ms: i32,
     pub format: Format,
     pub metadata: bool,
+    pub security: Security,
 }
 
 impl KafkaSourceConfig {
@@ -267,9 +437,11 @@ impl KafkaSourceConfig {
                 "max_messages and batch_size must be above zero",
             ));
         }
+        let url = text(config, "url")
+            .ok_or_else(|| bad("url", "give the brokers as url (host:9092[,host:9092])"))?;
+        let security = Security::parse(config, &url, "source")?;
         Ok(Self {
-            url: text(config, "url")
-                .ok_or_else(|| bad("url", "give the brokers as url (host:9092[,host:9092])"))?,
+            url,
             topic: text(config, "topic").ok_or_else(|| bad("topic", "give the topic"))?,
             partition: i32::try_from(config.get("partition").and_then(Value::as_i64).unwrap_or(0))
                 .ok()
@@ -292,6 +464,7 @@ impl KafkaSourceConfig {
                 .get("include_metadata")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            security,
         })
     }
 }
@@ -344,7 +517,7 @@ impl Iterator for KafkaReader {
 }
 
 async fn read(config: &KafkaSourceConfig) -> Result<(Vec<Row>, Option<i64>), Diagnostic> {
-    let client = connect(&config.url).await?;
+    let client = connect(&config.url, &config.security).await?;
     let target = partition(&client, &config.topic, config.partition, false).await?;
     let fail =
         |e: rskafka::client::error::Error| problem("PLAT-KAFKA-002", "source", e.to_string());
@@ -398,4 +571,96 @@ async fn read(config: &KafkaSourceConfig) -> Result<(Vec<Row>, Option<i64>), Dia
         }
     }
     Ok((rows, last))
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse(config: &Value) -> Result<Security, Diagnostic> {
+        let url = config["url"].as_str().unwrap().to_owned();
+        Security::parse(config, &url, "sink")
+    }
+
+    #[test]
+    fn tls_is_required_for_remote_brokers_and_off_for_this_machine() {
+        assert!(!parse(&json!({"url": "localhost:9092"})).unwrap().tls);
+        assert!(
+            !parse(&json!({"url": "127.0.0.1:9092,[::1]:9093"}))
+                .unwrap()
+                .tls
+        );
+        assert!(
+            parse(&json!({"url": "broker.example.org:9093"}))
+                .unwrap()
+                .tls
+        );
+        assert!(
+            parse(&json!({"url": "localhost:9092,broker:9092"}))
+                .unwrap()
+                .tls
+        );
+        let refused = parse(&json!({"url": "broker.example.org:9092", "tls": false})).unwrap_err();
+        assert_eq!(refused.code, "PLAT-TLS-001");
+    }
+
+    #[test]
+    fn sasl_needs_a_known_mechanism_and_credentials_and_never_travels_in_plaintext() {
+        let ok = parse(&json!({"url": "b.example.org:9093", "sasl":
+            {"mechanism": "SCRAM-SHA-512", "username": "u", "password": "p"}}))
+        .unwrap();
+        assert_eq!(ok.sasl.as_ref().unwrap().mechanism, "scram-sha-512");
+        for sasl in [
+            json!({"mechanism": "gssapi", "username": "u", "password": "p"}),
+            json!({"mechanism": "plain", "username": "u"}),
+            json!({"username": "u", "password": "p"}),
+        ] {
+            let error = parse(&json!({"url": "localhost:9093", "sasl": sasl})).unwrap_err();
+            assert_eq!(error.code, "PLAT-KAFKA-001");
+        }
+        // Local plaintext with SASL is allowed (a development broker); a CA
+        // file without TLS is a mistake.
+        assert!(
+            parse(&json!({"url": "localhost:9092", "sasl":
+                {"mechanism": "plain", "username": "u", "password": "p"}}))
+            .is_ok()
+        );
+        assert_eq!(
+            parse(&json!({"url": "localhost:9092", "tls_ca_file": "/x.pem"}))
+                .unwrap_err()
+                .code,
+            "PLAT-KAFKA-001"
+        );
+    }
+
+    #[test]
+    fn the_debug_form_never_shows_credentials() {
+        let security = parse(&json!({"url": "b.example.org:9093", "sasl":
+            {"mechanism": "plain", "username": "alice", "password": "hunter2"}}))
+        .unwrap();
+        let shown = format!("{security:?}");
+        assert!(
+            !shown.contains("hunter2") && !shown.contains("alice"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_ca_file_must_hold_a_certificate() {
+        let dir = std::env::temp_dir().join(format!("cdp-kafka-ca-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("empty.pem");
+        std::fs::write(&file, "not a certificate").unwrap();
+        let security = parse(&json!({"url": "b.example.org:9093",
+            "tls_ca_file": file.to_str().unwrap()}))
+        .unwrap();
+        let error = security.tls_config().unwrap_err();
+        assert_eq!(error.code, "PLAT-KAFKA-004");
+        let missing = parse(&json!({"url": "b.example.org:9093", "tls_ca_file": "/no/such.pem"}))
+            .unwrap()
+            .tls_config()
+            .unwrap_err();
+        assert_eq!(missing.code, "PLAT-KAFKA-004");
+    }
 }

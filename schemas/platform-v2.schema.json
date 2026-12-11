@@ -269,6 +269,41 @@
                         "minimum": 0,
                         "type": "integer"
                       },
+                      "sasl": {
+                        "description": "SASL credentials. Give username and password as secret:// references.",
+                        "properties": {
+                          "mechanism": {
+                            "description": "The SASL mechanism.",
+                            "enum": [
+                              "plain",
+                              "scram-sha-256",
+                              "scram-sha-512"
+                            ]
+                          },
+                          "password": {
+                            "description": "The password. Use a secret:// reference; inline credentials are refused.",
+                            "type": "string"
+                          },
+                          "username": {
+                            "description": "The user. Use a secret:// reference; inline credentials are refused.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "mechanism",
+                          "username",
+                          "password"
+                        ],
+                        "type": "object"
+                      },
+                      "tls": {
+                        "description": "Use TLS. Default: yes for any broker not on this machine; plaintext to a remote broker also needs CDP_ALLOW_INSECURE_TLS=1.",
+                        "type": "boolean"
+                      },
+                      "tls_ca_file": {
+                        "description": "A PEM file of CA certificates to trust instead of the system roots.",
+                        "type": "string"
+                      },
                       "topic": {
                         "description": "The topic to publish to.",
                         "type": "string"
@@ -1459,12 +1494,47 @@
                         "minimum": 0,
                         "type": "integer"
                       },
+                      "sasl": {
+                        "description": "SASL credentials. Give username and password as secret:// references.",
+                        "properties": {
+                          "mechanism": {
+                            "description": "The SASL mechanism.",
+                            "enum": [
+                              "plain",
+                              "scram-sha-256",
+                              "scram-sha-512"
+                            ]
+                          },
+                          "password": {
+                            "description": "The password. Use a secret:// reference; inline credentials are refused.",
+                            "type": "string"
+                          },
+                          "username": {
+                            "description": "The user. Use a secret:// reference; inline credentials are refused.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "mechanism",
+                          "username",
+                          "password"
+                        ],
+                        "type": "object"
+                      },
                       "start": {
                         "description": "On a first run: from the earliest record (default), or only what arrives later.",
                         "enum": [
                           "first",
                           "new"
                         ]
+                      },
+                      "tls": {
+                        "description": "Use TLS. Default: yes for any broker not on this machine; plaintext to a remote broker also needs CDP_ALLOW_INSECURE_TLS=1.",
+                        "type": "boolean"
+                      },
+                      "tls_ca_file": {
+                        "description": "A PEM file of CA certificates to trust instead of the system roots.",
+                        "type": "string"
                       },
                       "topic": {
                         "description": "The topic to read.",
