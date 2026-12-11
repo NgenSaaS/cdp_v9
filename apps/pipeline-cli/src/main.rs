@@ -109,6 +109,22 @@ enum Command {
         #[arg(long)]
         out: std::path::PathBuf,
     },
+    /// Runs a `lifecycle: continuous` pipeline: one incremental run every
+    /// `poll_interval`, until SIGTERM or Ctrl-C. The run in flight finishes.
+    RunContinuous {
+        file: std::path::PathBuf,
+        /// Stop after this many runs.
+        #[arg(long)]
+        max_cycles: Option<u64>,
+        /// Failed runs in a row before giving up (default 10).
+        #[arg(long, default_value_t = 10)]
+        max_failures: u32,
+        /// Print each run as a JSON line.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        params: ParamArgs,
+    },
     /// Registers a pipeline version (and its schedule) in the control database.
     Register {
         file: std::path::PathBuf,
@@ -782,6 +798,67 @@ fn generate_from_mapping(workbook: &std::path::Path, out: &std::path::Path) {
     }
 }
 
+fn run_continuous(
+    file: &std::path::Path,
+    max_cycles: Option<u64>,
+    max_failures: u32,
+    json: bool,
+    params: &ParamArgs,
+) {
+    let mut options = pipeline_cli::continuous::ContinuousOptions {
+        max_cycles,
+        max_failures,
+        ..pipeline_cli::continuous::ContinuousOptions::default()
+    };
+    options.run.parameters = params.parse(json);
+    // The first SIGTERM or Ctrl-C lets the run in flight finish, then exits.
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        if let Err(error) = signal_hook::flag::register(signal, options.stop.clone()) {
+            eprintln!("warning: cannot handle signal {signal}: {error}");
+        }
+    }
+    let result = pipeline_cli::continuous::run_continuous(&read_input(file), &options, |cycle| {
+        if json {
+            println!("{}", serde_json::to_string(cycle).unwrap_or_default());
+        } else if let Some(error) = &cycle.error {
+            eprintln!("run {} failed: {error}", cycle.number);
+        } else {
+            println!(
+                "run {}: {} rows read, {} written in {} ms",
+                cycle.number, cycle.rows_read, cycle.rows_written, cycle.millis
+            );
+        }
+    });
+    match result {
+        Ok(report) if json => print_json(&serde_json::to_value(&report).unwrap_or_default()),
+        Ok(report) => println!(
+            "stopped after {} runs ({} failed), {} rows written",
+            report.cycles, report.failed_cycles, report.rows_written
+        ),
+        Err(diagnostics) => print_diagnostics(diagnostics),
+    }
+}
+
+fn file_tools(command: Command) {
+    match command {
+        Command::RunContinuous {
+            file,
+            max_cycles,
+            max_failures,
+            json,
+            params,
+        } => run_continuous(&file, max_cycles, max_failures, json, &params),
+        Command::GenerateFromMapping { workbook, out } => generate_from_mapping(&workbook, &out),
+        Command::AssessKettle {
+            paths,
+            out,
+            timezone,
+            hours_per_point,
+        } => assess_kettle(&paths, &out, &timezone, hours_per_point),
+        _ => {}
+    }
+}
+
 fn print_run(result: Result<pipeline_cli::RunReport, Vec<platform_core::Diagnostic>>, json: bool) {
     if json {
         match &result {
@@ -1086,13 +1163,9 @@ fn main() {
             oidc_issuer.map(|issuer| (issuer, oidc_audience, oidc_roles_claim, oidc_role_map)),
             &db,
         ),
-        Command::AssessKettle {
-            paths,
-            out,
-            timezone,
-            hours_per_point,
-        } => assess_kettle(&paths, &out, &timezone, hours_per_point),
-        Command::GenerateFromMapping { workbook, out } => generate_from_mapping(&workbook, &out),
+        command @ (Command::RunContinuous { .. }
+        | Command::GenerateFromMapping { .. }
+        | Command::AssessKettle { .. }) => file_tools(command),
         Command::ConvertKettle {
             paths,
             out,
