@@ -300,6 +300,62 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "nats"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "create_stream": {
+                        "description": "Create the stream when it does not exist. Default false.",
+                        "type": "boolean"
+                      },
+                      "format": {
+                        "description": "One JSON object per row.",
+                        "enum": [
+                          "json"
+                        ]
+                      },
+                      "message_id": {
+                        "description": "A column whose value is the message id; the stream then drops a repeat inside its duplicate window, so a rerun is idempotent. Default: run id and row number.",
+                        "type": "string"
+                      },
+                      "stream": {
+                        "description": "The JetStream stream that captures the subject.",
+                        "type": "string"
+                      },
+                      "subject": {
+                        "description": "The subject to publish to; no wildcards.",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Authentication token. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The server, nats://host:4222. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "subject",
+                      "stream"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "odbc"
                   }
                 },
@@ -729,6 +785,7 @@
               "enum": [
                 "iceberg",
                 "mysql",
+                "nats",
                 "odbc",
                 "parquet",
                 "postgresql",

@@ -121,6 +121,21 @@ Each connector names its conformance tests. Every database connector runs the sh
   - `apps/pipeline-cli/tests/contract.rs::contract_mysql`
   - `apps/pipeline-cli/tests/mysql.rs::mysql_types_incremental_upsert_and_replace`
 
+## `nats`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | no | — | a sink only for now; a JetStream source is not built |
+| write | yes | — | one JSON message per row; every message is acknowledged by the stream before the run completes; at least once: a rerun repeats messages unless `message_id` names a key column and the stream's duplicate window covers the rerun; built with --features nats |
+
+- **Configuration schema:** `nats/v1`; secret references: `url`, `token`.
+- **State:** messages are in the stream once acknowledged; a run that stops midway leaves the messages already published.
+- **Retries:** caller-managed; a failed publish stops the run.
+- **Limitations:**
+  - messages published before a failure are not withdrawn
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/nats_sink.rs::every_row_is_a_message_and_a_key_makes_a_rerun_idempotent`
+
 ## `odbc`
 
 | Capability | Supported | Parameters | Limitations |

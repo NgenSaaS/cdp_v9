@@ -16,6 +16,9 @@ pub mod iceberg_io;
 pub mod json;
 pub mod mysql;
 pub mod mysql_io;
+pub mod nats;
+#[cfg(feature = "nats")]
+pub mod nats_io;
 #[cfg(feature = "object-store")]
 pub mod object_io;
 pub mod odbc;
@@ -49,6 +52,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(mysql::MySqlConnector))?;
     registry.register(Arc::new(sqlserver::SqlServerConnector))?;
     registry.register(Arc::new(iceberg::IcebergConnector))?;
+    registry.register(Arc::new(nats::NatsConnector))?;
     registry.register(Arc::new(odbc::OdbcConnector))?;
     registry.register(Arc::new(sftp::SftpConnector))?;
     registry.register(Arc::new(api_source::ApiConnector))?;

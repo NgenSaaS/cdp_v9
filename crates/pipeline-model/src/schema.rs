@@ -405,6 +405,18 @@ fn sinks() -> Map<String, Value> {
             ]) })),
         ]), "required": ["url", "table"] }),
     );
+    out.insert(
+        "nats".into(),
+        json!({ "type": "object", "properties": props(&[
+            ("url", secret("The server, nats://host:4222.")),
+            ("token", secret("Authentication token.")),
+            ("subject", text("The subject to publish to; no wildcards.")),
+            ("stream", text("The JetStream stream that captures the subject.")),
+            ("create_stream", json!({ "type": "boolean", "description": "Create the stream when it does not exist. Default false." })),
+            ("message_id", text("A column whose value is the message id; the stream then drops a repeat inside its duplicate window, so a rerun is idempotent. Default: run id and row number.")),
+            ("format", choice(&["json"], "One JSON object per row.")),
+        ]), "required": ["url", "subject", "stream"] }),
+    );
     out
 }
 
