@@ -72,6 +72,24 @@ Each connector names its conformance tests. Every database connector runs the sh
   - `crates/connectors/src/formats.rs::fixed_width_layouts_trim_and_malformed_lines`
   - `apps/pipeline-cli/tests/file_feeds.rs::excel_to_parquet_and_fixed_width_to_postgres`
 
+## `iceberg`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | no | — | a sink only |
+| write | yes | — | append only; a run's rows arrive in one snapshot; built with --features iceberg |
+| storage_format | yes | format=iceberg, version=2 | readable by PyIceberg, Spark, Trino and DuckDB |
+| x-schema-evolution | yes | — | new columns are added as optional; a retyped column stops the run |
+
+- **Configuration schema:** `iceberg/v1`; secret references: `url`, `token`.
+- **State:** the table changes only at commit, in one snapshot; a run that stops earlier leaves it untouched.
+- **Retries:** caller-managed; the snapshot commit is not retried.
+- **Limitations:**
+  - a run that fails after the commit and before its checkpoint writes its rows again on the retry (append mode)
+  - data files written by a run that fails during the commit are left in the table's data directory
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/iceberg_sink.rs::rows_arrive_in_one_snapshot_and_new_columns_are_added`
+
 ## `json`
 
 | Capability | Supported | Parameters | Limitations |

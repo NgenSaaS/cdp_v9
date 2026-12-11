@@ -115,3 +115,20 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
+
+  # An Iceberg REST catalog whose warehouse is a folder shared with the test
+  # process (the same path inside and outside), so the data files the sink
+  # writes are where the catalog says the table is.
+  iceberg-rest:
+    profiles: [it]
+    image: tabulario/iceberg-rest:1.6.0
+    environment:
+      CATALOG_WAREHOUSE: file:///tmp/cdp-iceberg-warehouse
+      CATALOG_IO__IMPL: org.apache.iceberg.hadoop.HadoopFileIO
+    volumes: ["/tmp/cdp-iceberg-warehouse:/tmp/cdp-iceberg-warehouse"]
+    ports: ["58181:8181"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8181/v1/config || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40

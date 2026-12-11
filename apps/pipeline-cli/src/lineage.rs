@@ -128,6 +128,17 @@ fn file_id(connector: &str, config: &Value) -> (String, String) {
             _ => ("api".into(), "endpoint".into()),
         };
     }
+    if connector == "iceberg" {
+        // The catalog's name, never its URI (which may hold credentials).
+        let catalog = config
+            .get("catalog")
+            .and_then(|c| text(c, "name"))
+            .unwrap_or("cdp");
+        return (
+            format!("iceberg://{catalog}"),
+            text(config, "table").unwrap_or("unknown").to_owned(),
+        );
+    }
     if connector == "sftp" {
         let host = text(config, "host").unwrap_or("unknown");
         let port = config.get("port").and_then(Value::as_u64).unwrap_or(22);

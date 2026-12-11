@@ -11,8 +11,23 @@ publish.workspace = true
 odbc = ["dep:arrow-odbc"]
 # Object storage for the file connectors: S3 and MinIO, Azure, GCS.
 object-store = ["dep:object_store"]
+# Apache Iceberg sink (REST and SQL catalogs; local and S3 storage).
+iceberg = [
+  "dep:iceberg", "dep:iceberg-catalog-sql", "dep:iceberg-catalog-rest",
+  "dep:iceberg-storage-opendal", "dep:sqlx", "dep:parquet-58",
+  "dep:arrow-array-58", "dep:arrow-schema-58",
+]
 
 [dependencies]
+iceberg = { version = "0.11", optional = true }
+iceberg-catalog-sql = { version = "0.11", optional = true }
+iceberg-catalog-rest = { version = "0.11", optional = true }
+iceberg-storage-opendal = { version = "0.11", optional = true }
+sqlx = { version = "0.8", optional = true, default-features = false, features = ["sqlite", "postgres", "any", "runtime-tokio", "tls-native-tls"] }
+# The iceberg crate is built on Arrow 58; the platform is on 60.
+parquet-58 = { package = "parquet", version = "58", optional = true, default-features = false, features = ["arrow", "snap", "zstd", "flate2"] }
+arrow-array-58 = { package = "arrow-array", version = "58", optional = true }
+arrow-schema-58 = { package = "arrow-schema", version = "58", optional = true }
 arrow-odbc = { version = "27.1", optional = true }
 platform-core = { path = "../platform-core" }
 csv = "1.3"
