@@ -223,7 +223,7 @@ async function runView(id) {
     parts.push(h('h2', {}, 'evidence.json'));
     parts.push(h('pre', {}, JSON.stringify(evidence, null, 2)));
   }
-  view.replaceChildren(...parts);
+  view.replaceChildren(...parts.filter(Boolean));
   if (['queued', 'running', 'retrying'].includes(run.state)) timer = setTimeout(route, 3000);
 }
 
@@ -333,7 +333,7 @@ async function pipelineView(name) {
   parts.push(table(['Version', 'Registered', 'Hash'], (p.versions || []).map((v) => ({ cells: ['v' + v.version, when(v.registered_at), v.hash.slice(0, 16)] }))));
   parts.push(h('h2', {}, 'Document'));
   parts.push(h('pre', {}, doc.yaml));
-  view.replaceChildren(...parts);
+  view.replaceChildren(...parts.filter(Boolean));
 }
 
 // --- datasets and lineage ---------------------------------------------------
