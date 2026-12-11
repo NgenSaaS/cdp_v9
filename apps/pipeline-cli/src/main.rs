@@ -295,6 +295,17 @@ enum Command {
         /// (default: values are role names).
         #[arg(long, env = "CDP_OIDC_ROLE_MAP", default_value = "")]
         oidc_role_map: String,
+        /// The client id registered at the issuer for the console's browser
+        /// sign-in (authorization code with PKCE). Its redirect URI is
+        /// `<console address>/console`. Unset: the console takes a pasted token.
+        #[arg(long, env = "CDP_OIDC_CLIENT_ID")]
+        oidc_client_id: Option<String>,
+        /// The client secret, for a confidential client (kept on the server).
+        #[arg(long, env = "CDP_OIDC_CLIENT_SECRET", hide_env_values = true)]
+        oidc_client_secret: Option<String>,
+        /// Scopes the console asks for.
+        #[arg(long, env = "CDP_OIDC_SCOPE", default_value = "openid profile")]
+        oidc_scope: String,
         #[command(flatten)]
         db: DbArgs,
     },
@@ -1191,11 +1202,13 @@ fn set_enabled(db: &DbArgs, pipeline: &str, enable: bool) {
     }
 }
 
-/// `pipeline serve`: OIDC is `(issuer, audience, roles claim, role map)`.
+/// `pipeline serve`: OIDC is `(issuer, audience, roles claim, role map)`; `login`
+/// enables the console's browser sign-in.
 fn serve(
     listen: std::net::SocketAddr,
     (token, metrics_token): (Option<String>, Option<String>),
     oidc: Option<(String, String, String, String)>,
+    login: Option<pipeline_cli::auth::LoginClient>,
     db: &DbArgs,
 ) {
     let oidc = oidc.filter(|(issuer, ..)| !issuer.is_empty()).map(
@@ -1208,10 +1221,14 @@ fn serve(
                 roles_claim,
                 role_map,
             };
-            std::sync::Arc::new(
-                pipeline_cli::auth::Oidc::discover(config)
-                    .unwrap_or_else(|e| print_diagnostics(vec![e])),
-            )
+            let mut oidc = pipeline_cli::auth::Oidc::discover(config)
+                .unwrap_or_else(|e| print_diagnostics(vec![e]));
+            if let Some(login) = login {
+                oidc = oidc
+                    .with_login(login)
+                    .unwrap_or_else(|e| print_diagnostics(vec![e]));
+            }
+            std::sync::Arc::new(oidc)
         },
     );
     let options = pipeline_cli::api::ApiOptions {
@@ -1287,6 +1304,37 @@ fn run(
     );
 }
 
+/// `serve` with its flags.
+fn serve_command(command: Command) {
+    let Command::Serve {
+        listen,
+        token,
+        metrics_token,
+        oidc_issuer,
+        oidc_audience,
+        oidc_roles_claim,
+        oidc_role_map,
+        oidc_client_id,
+        oidc_client_secret,
+        oidc_scope,
+        db,
+    } = command
+    else {
+        return;
+    };
+    serve(
+        listen,
+        (token, metrics_token),
+        oidc_issuer.map(|issuer| (issuer, oidc_audience, oidc_roles_claim, oidc_role_map)),
+        oidc_client_id.map(|client_id| pipeline_cli::auth::LoginClient {
+            client_id,
+            client_secret: oidc_client_secret.filter(|s| !s.is_empty()),
+            scope: oidc_scope,
+        }),
+        &db,
+    );
+}
+
 fn main() {
     let cli = Cli::parse();
     pipeline_cli::telemetry::init_logging(matches!(
@@ -1295,21 +1343,7 @@ fn main() {
     ));
     match cli.command {
         Command::Validate { file, json, params } => validate(&file, json, &params.parse(json)),
-        Command::Serve {
-            listen,
-            token,
-            metrics_token,
-            oidc_issuer,
-            oidc_audience,
-            oidc_roles_claim,
-            oidc_role_map,
-            db,
-        } => serve(
-            listen,
-            (token, metrics_token),
-            oidc_issuer.map(|issuer| (issuer, oidc_audience, oidc_roles_claim, oidc_role_map)),
-            &db,
-        ),
+        command @ Command::Serve { .. } => serve_command(command),
         command @ (Command::RunContinuous { .. }
         | Command::Streaming { .. }
         | Command::GenerateFromMapping { .. }

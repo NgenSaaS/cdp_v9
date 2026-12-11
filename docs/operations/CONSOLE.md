@@ -11,7 +11,9 @@ pipeline-cli serve --listen 127.0.0.1:8080 ...
 
 On a server with a token or OIDC configured, the page asks for a bearer token (the shared `CDP_API_TOKEN` or an OIDC access token). It is kept in `sessionStorage`, so it lasts for the tab and goes when the tab closes. A server on loopback with no authentication opens without a prompt. A refused token returns you to the sign-in form.
 
-The console does not run an OIDC login flow: it uses an access token you already hold. A browser sign-in flow would need a client registration at the identity provider and is not built.
+**Browser sign-in (OIDC).** With `--oidc-client-id` (`CDP_OIDC_CLIENT_ID`) the sign-in form also offers "Sign in with your organisation account": the authorization-code flow with PKCE (S256) and a `state` check. Register the client at your identity provider with the redirect URI `<console address>/console` (for example `https://cdp.example.org/console`), and let it issue access tokens for the audience the server expects (`--oidc-audience`) with the role claim `--oidc-roles-claim` reads. The server trades the code for the token (`POST /console/oidc/token`), so the page makes no cross-origin call to the provider and a confidential client keeps `--oidc-client-secret` (`CDP_OIDC_CLIENT_SECRET`) on the server; a public client leaves it unset. The token is kept like a pasted one (tab-only `sessionStorage`) and the code is removed from the address bar. Scopes default to `openid profile` (`--oidc-scope`). There is no refresh token handling: when the access token expires the API refuses it and the page returns to sign-in.
+
+Tested against a local identity provider (`cargo test -p pipeline-cli --test oidc_login`, and `scripts/oidc-console-smoke.py` drives the real page in Chrome). Not tested against a particular product (Keycloak, Entra ID, Okta and the like): their token endpoints, audience and role claims differ in setup, so expect to adjust `--oidc-audience` and `--oidc-roles-claim` for yours.
 
 ## What it shows
 

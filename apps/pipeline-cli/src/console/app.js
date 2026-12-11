@@ -51,7 +51,56 @@ function forget() {
 }
 function signOut() { forget(); route(); }
 
-function login(message) {
+// --- browser sign-in (authorization code with PKCE) -------------------------
+
+const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const randomText = (bytes) => b64url(crypto.getRandomValues(new Uint8Array(bytes)));
+
+async function oidcInfo() {
+  try {
+    const r = await fetch('/console/oidc');
+    if (!r.ok) return null;
+    const info = await r.json();
+    return info.enabled ? info : null;
+  } catch (e) { return null; }
+}
+
+async function beginSignIn(info) {
+  const verifier = randomText(48);
+  const state = randomText(24);
+  try { sessionStorage.setItem('cdp-oidc', JSON.stringify({ verifier, state })); } catch (e) { throw new Error('this browser will not keep the sign-in state'); }
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+  const query = new URLSearchParams({
+    response_type: 'code', client_id: info.client_id, redirect_uri: location.origin + '/console',
+    scope: info.scope, state, code_challenge: challenge, code_challenge_method: 'S256',
+  });
+  const base = info.authorization_endpoint;
+  location.assign(base + (base.includes('?') ? '&' : '?') + query.toString());
+}
+
+// On the way back from the provider: checks the state, trades the code for a
+// token through the server, and keeps the token like a pasted one. Returns an
+// error message, or null.
+async function finishSignIn() {
+  const query = new URLSearchParams(location.search);
+  if (!query.has('code') && !query.has('error')) return null;
+  history.replaceState(null, '', location.pathname + location.hash);
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem('cdp-oidc')); sessionStorage.removeItem('cdp-oidc'); } catch (e) { saved = null; }
+  if (query.has('error')) return 'The identity provider refused the sign-in: ' + query.get('error') + (query.get('error_description') ? ' (' + query.get('error_description') + ')' : '');
+  if (!saved || saved.state !== query.get('state')) return 'The sign-in did not match this browser tab. Start again.';
+  try {
+    const response = await fetch('/console/oidc/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: query.get('code'), code_verifier: saved.verifier, redirect_uri: location.origin + '/console' }) });
+    const body = await response.json();
+    if (!response.ok) return (body.diagnostics || [{ message: 'sign-in failed' }]).map((d) => d.message).join('\n');
+    token = body.access_token;
+    try { sessionStorage.setItem('cdp-token', token); } catch (e) { /* ignore */ }
+    return null;
+  } catch (e) { return 'Sign-in failed: ' + e.message; }
+}
+
+async function login(message) {
+  const info = await oidcInfo();
   const input = h('input', { type: 'password', placeholder: 'API token or OIDC access token', autocomplete: 'off' });
   const go = () => {
     token = input.value.trim();
@@ -61,9 +110,10 @@ function login(message) {
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   view.replaceChildren(h('div', { class: 'login' },
     h('h1', {}, 'Sign in'),
-    h('p', { class: 'mute' }, 'Paste a bearer token. It is kept for this tab only.'),
     message ? h('div', { class: 'error' }, message) : null,
-    input, h('div', { class: 'row' }, h('button', { class: 'primary', onclick: go }, 'Sign in'))));
+    info ? h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => beginSignIn(info).catch((e) => login(e.message)) }, 'Sign in with your organisation account')) : null,
+    h('p', { class: 'mute' }, info ? 'Or paste a bearer token. It is kept for this tab only.' : 'Paste a bearer token. It is kept for this tab only.'),
+    input, h('div', { class: 'row' }, h('button', { class: info ? '' : 'primary', onclick: go }, 'Sign in with token'))));
   input.focus();
 }
 
@@ -381,6 +431,8 @@ async function open() {
 }
 
 async function start() {
+  const problem = await finishSignIn();
+  if (problem) return login(problem);
   try {
     const me = await get('/v1/me');
     role = me.role;

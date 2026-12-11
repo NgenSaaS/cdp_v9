@@ -394,6 +394,15 @@ mod database {
             };
             let (status, _) = call(&app, &method, &uri, body, None).await;
             if route.permission == pipeline_cli::auth::Permission::Public {
+                if method == "POST" {
+                    // The sign-in code exchange needs a body; it only has to
+                    // be reachable without a token.
+                    assert!(
+                        status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
+                        "{method} {uri} is public"
+                    );
+                    continue;
+                }
                 assert_eq!(status, StatusCode::OK, "{method} {uri} is public");
                 continue;
             }

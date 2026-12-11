@@ -56,9 +56,11 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 23] = [
+pub const ROUTES: [Route; 25] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
+    route("get", "/console/oidc", Permission::Public, None),
+    route("post", "/console/oidc/token", Permission::Public, None),
     route("get", "/metrics", Permission::Metrics, None),
     route("get", "/v1/openapi.json", Permission::Read, None),
     route("get", "/v1/me", Permission::Read, None),
@@ -329,6 +331,8 @@ pub fn router(options: &ApiOptions) -> Router {
             "/console/app.css",
             get(|| async { console("text/css; charset=utf-8", CONSOLE_CSS) }),
         )
+        .route("/console/oidc", get(console_oidc))
+        .route("/console/oidc/token", post(console_oidc_token))
         .fallback(|| async {
             ApiError::from(
                 Diagnostic::invalid("path", "no such route; see /v1/openapi.json")
@@ -852,6 +856,67 @@ async fn run_logs(
         "next": next,
         "done": finished && i64::try_from(lines.len()).is_ok_and(|n| n < limit),
     })))
+}
+
+/// What the console needs to start a browser sign-in. Public: it holds the
+/// provider's authorization endpoint and the client id, which a browser is
+/// sent to anyway.
+async fn console_oidc(State(state): State<Shared>) -> ApiResult {
+    Ok(ok(
+        match state.oidc.as_ref().and_then(|o| o.login_start()) {
+            Some((authorization_endpoint, client_id, scope)) => serde_json::json!({
+                "enabled": true,
+                "authorization_endpoint": authorization_endpoint,
+                "client_id": client_id,
+                "scope": scope,
+            }),
+            None => serde_json::json!({ "enabled": false }),
+        },
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExchangeBody {
+    code: String,
+    code_verifier: String,
+    redirect_uri: String,
+}
+
+/// Trades the sign-in code for an access token, so the browser needs no
+/// cross-origin call to the provider and a confidential client keeps its
+/// secret here. The provider checks the code, the PKCE verifier and that the
+/// redirect URI is one registered for the client; this route only forwards
+/// them, and accepts a redirect that ends in `/console`.
+async fn console_oidc_token(
+    State(state): State<Shared>,
+    axum::Json(body): axum::Json<ExchangeBody>,
+) -> ApiResult {
+    let oidc = state.oidc.clone().filter(|o| o.login_start().is_some());
+    let Some(oidc) = oidc else {
+        return Err(
+            Diagnostic::invalid("oidc", "browser sign-in is not configured")
+                .with_code("PLAT-API-404")
+                .into(),
+        );
+    };
+    let path_ok = body
+        .redirect_uri
+        .split(['?', '#'])
+        .next()
+        .is_some_and(|u| u.ends_with("/console"));
+    if !path_ok || body.code.len() > 4096 || body.code_verifier.len() > 256 {
+        return Err(Diagnostic::invalid("body", "not a console sign-in")
+            .with_code("PLAT-API-400")
+            .into());
+    }
+    let (token, expires_in) =
+        blocking(move || Ok(oidc.exchange(&body.code, &body.code_verifier, &body.redirect_uri)))
+            .await?
+            .map_err(ApiError::from)?;
+    Ok(ok(
+        serde_json::json!({ "access_token": token, "expires_in": expires_in }),
+    ))
 }
 
 const CONSOLE_HTML: &str = include_str!("console/index.html");
