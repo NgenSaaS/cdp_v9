@@ -463,11 +463,12 @@ impl Default for RunOptions {
 /// committed cursor.
 pub(crate) fn resume(pipeline: &mut Pipeline, previous: Option<&state::store::StoredCheckpoint>) {
     let position = previous.and_then(|c| c.position.clone());
-    if pipeline.spec.source.connector == "postgresql_cdc"
+    if ["postgresql_cdc", "nats"].contains(&pipeline.spec.source.connector.as_str())
         && let (Some(position), Some(config)) =
             (&position, pipeline.spec.source.config.as_object_mut())
     {
-        // The checkpoint is the truth: the reader moves the slot up to it.
+        // The checkpoint is the truth: the reader moves the slot, or the
+        // consumer, up to it.
         config.insert("checkpoint".into(), Value::String(position.clone()));
     }
     if let (Some(position), Some(incremental)) = (
@@ -851,6 +852,8 @@ pub enum SourceReader {
     Odbc(Box<connectors::odbc_io::OdbcSource>),
     Postgres(Box<connectors::pg::PostgresReader>),
     Cdc(Box<connectors::pg::cdc::CdcReader>),
+    #[cfg(feature = "nats")]
+    Nats(Box<connectors::nats_io::NatsReader>),
 }
 
 impl SourceReader {
@@ -877,6 +880,31 @@ impl SourceReader {
             "postgresql_cdc" => {
                 connectors::pg::cdc::CdcReader::open(&config_string(source, "url")?, config)
                     .map(|reader| Self::Cdc(Box::new(reader)))
+            }
+            "nats" => {
+                #[cfg(feature = "nats")]
+                {
+                    let mut config = config.clone();
+                    for key in ["url", "token"] {
+                        if source.config.get(key).is_some() {
+                            let value = config_string(source, key)?;
+                            if let Some(object) = config.as_object_mut() {
+                                object.insert(key.into(), Value::String(value));
+                            }
+                        }
+                    }
+                    connectors::nats_io::NatsReader::open(&config)
+                        .map(|reader| Self::Nats(Box::new(reader)))
+                }
+                #[cfg(not(feature = "nats"))]
+                {
+                    Err(Diagnostic::invalid(
+                        "spec.source.connector",
+                        "this build has no NATS support",
+                    )
+                    .with_code("PLAT-NATS-006")
+                    .with_remediation("build pipeline-cli with --features nats"))
+                }
             }
             "mysql" => {
                 connectors::mysql_io::MySqlReader::open(&config_string(source, "url")?, config)
@@ -928,6 +956,8 @@ impl SourceReader {
             Self::Odbc(reader) => reader.cursor(),
             Self::Api(feed) => feed.staged.cursor.clone(),
             Self::Cdc(reader) => reader.cursor(),
+            #[cfg(feature = "nats")]
+            Self::Nats(reader) => reader.cursor(),
             Self::Files(_) | Self::Sftp(_) => None,
             #[cfg(feature = "object-store")]
             Self::Objects(_) => None,
@@ -1004,6 +1034,11 @@ impl SourceReader {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
             },
+            #[cfg(feature = "nats")]
+            Self::Nats(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
             Self::MySql(reader) => ReadStats {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
@@ -1032,6 +1067,8 @@ impl Iterator for SourceReader {
             Self::Api(api) => api.feed.next(),
             Self::Postgres(reader) => reader.next(),
             Self::Cdc(reader) => reader.next(),
+            #[cfg(feature = "nats")]
+            Self::Nats(reader) => reader.next(),
             Self::MySql(reader) => reader.next(),
             Self::SqlServer(reader) => reader.next(),
             #[cfg(feature = "odbc")]

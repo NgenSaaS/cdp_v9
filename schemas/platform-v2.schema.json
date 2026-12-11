@@ -1455,6 +1455,73 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "nats"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Rows per batch. Default 8192.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "include_metadata": {
+                        "description": "Add _stream_sequence and _subject columns.",
+                        "type": "boolean"
+                      },
+                      "max_messages": {
+                        "description": "Most messages per run. Default 10000.",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "start": {
+                        "description": "On a first run: from the start of the stream (default), or only what arrives later.",
+                        "enum": [
+                          "first",
+                          "new"
+                        ]
+                      },
+                      "stream": {
+                        "description": "The JetStream stream to read.",
+                        "type": "string"
+                      },
+                      "subject": {
+                        "description": "Only messages on this subject; wildcards allowed.",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Authentication token. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The server, nats://host:4222. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "wait_ms": {
+                        "description": "How long to wait for messages that are not there yet. Default 2000.",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "stream"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "odbc"
                   }
                 },
@@ -1986,6 +2053,7 @@
                 "fixed_width",
                 "json",
                 "mysql",
+                "nats",
                 "odbc",
                 "parquet",
                 "postgresql",

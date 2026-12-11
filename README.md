@@ -365,7 +365,24 @@ sink:
     create_stream: false          # true creates the stream when missing
 ```
 
-Delivery is at least once. Every message carries a `Nats-Msg-Id`; with `message_id` set to a key column the stream drops a repeat inside its duplicate window, so rerunning the same rows adds nothing. Without it the id is the run id and row number, which only protects a retried publish within one run. Messages published before a failure stay in the stream. A JetStream source is not built yet.
+Delivery is at least once. Every message carries a `Nats-Msg-Id`; with `message_id` set to a key column the stream drops a repeat inside its duplicate window, so rerunning the same rows adds nothing. Without it the id is the run id and row number, which only protects a retried publish within one run. Messages published before a failure stay in the stream. 
+### NATS JetStream source
+
+`connector: nats` as a source reads the JSON objects of a stream, one row per message. Each run reads from the last stream sequence a completed run delivered, so a message is delivered to a completed run once. The offset is the platform's own checkpoint: the run's consumer is throwaway and acknowledges nothing, so a run that fails before its checkpoint reads the same messages again.
+
+```yaml
+source:
+  connector: nats
+  config:
+    url: secret://nats-url
+    stream: ORDERS
+    subject: orders.>            # optional filter
+    start: first                 # first run: from the start (default) or new
+    max_messages: 10000          # per run
+    include_metadata: false      # true adds _stream_sequence and _subject
+```
+
+A message that is not a JSON object stops the run (`PLAT-NATS-008`). If the stream's retention removed messages after the checkpoint, the run stops with `PLAT-NATS-007` instead of skipping them silently. Run it on a schedule or with `run-continuous`. Build with `--features nats`. Kafka is not built yet.
 
 ### Capabilities and limitations of every connector
 

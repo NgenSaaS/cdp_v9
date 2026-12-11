@@ -331,7 +331,22 @@ fn sources() -> Map<String, Value> {
     out.insert("sftp".into(), sftp);
     out.insert("api".into(), api_source());
     out.insert("postgresql_cdc".into(), cdc_source());
+    out.insert("nats".into(), nats_source());
     out
+}
+
+fn nats_source() -> Value {
+    json!({ "type": "object", "properties": props(&[
+            ("url", secret("The server, nats://host:4222.")),
+            ("token", secret("Authentication token.")),
+            ("stream", text("The JetStream stream to read.")),
+            ("subject", text("Only messages on this subject; wildcards allowed.")),
+            ("start", choice(&["first", "new"], "On a first run: from the start of the stream (default), or only what arrives later.")),
+            ("max_messages", json!({ "type": "integer", "minimum": 1, "description": "Most messages per run. Default 10000." })),
+            ("batch_size", json!({ "type": "integer", "minimum": 1, "description": "Rows per batch. Default 8192." })),
+            ("wait_ms", json!({ "type": "integer", "minimum": 0, "description": "How long to wait for messages that are not there yet. Default 2000." })),
+            ("include_metadata", json!({ "type": "boolean", "description": "Add _stream_sequence and _subject columns." })),
+        ]), "required": ["url", "stream"] })
 }
 
 fn sinks() -> Map<String, Value> {
