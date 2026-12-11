@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 29 of 602 points (6 stories done, 3 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 42 of 602 points (8 stories done, 4 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -191,9 +191,9 @@ Register, test and manage the systems customer data comes from.
 
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
-| E18-1 | Source registry: named source configs (type, secret references, owner) in the control database; CRUD API | 8 | M1 | No credential value stored or returned, only secret:// references |  |
-| E18-2 | Connection test API: secret resolves, TLS, authentication, read permission; stable diagnostic codes | 5 | M1 | Each failure maps to one remediation message |  |
-| E18-3 | Schema discovery API through the connector contract, with masked samples | 8 | M1 | Works for PostgreSQL, MySQL, SQL Server, CSV/SFTP |  |
+| E18-1 | Source registry: named source configs (type, secret references, owner) in the control database; CRUD API | 8 | M1 | No credential value stored or returned, only secret:// references | done: data_sources table (RLS), PUT/GET/DELETE /v1/sources, inline credentials refused (PLAT-SECRET-001/002), source.* audited |
+| E18-2 | Connection test API: secret resolves, TLS, authentication, read permission; stable diagnostic codes | 5 | M1 | Each failure maps to one remediation message | done: POST /v1/sources/{name}/test: secrets, connect, read; stable codes PLAT-DSRC-102/103, PLAT-PG-001; PostgreSQL and file sources; other connectors answer PLAT-DSRC-100 |
+| E18-3 | Schema discovery API through the connector contract, with masked samples | 8 | M1 | Works for PostgreSQL, MySQL, SQL Server, CSV/SFTP | partial: GET /v1/sources/{name}/schema for PostgreSQL; no samples yet; MySQL, SQL Server, CSV/SFTP not yet |
 | E18-4 | Console: sources list with filters, status and detail drawer | 5 | M1 | Matches the approved mock-up; data from the registry |  |
 | E18-5 | Console: eight-step connection wizard (type, credentials by reference, test, schema, mapping, sync, validate, review) | 13 | M2 | A new source can be created end to end without the CLI |  |
 | E18-6 | Source health: last sync, freshness, failure reasons derived from runs | 5 | M2 | Failed run shows its reason on the source |  |

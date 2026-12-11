@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 29] = [
+pub const ROUTES: [Route; 35] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -117,6 +117,32 @@ pub const ROUTES: [Route; 29] = [
     route("get", "/v1/datasets", Permission::Read, None),
     route("get", "/v1/datasets/{id}", Permission::Read, None),
     route("get", "/v1/datasets/{id}/lineage", Permission::Read, None),
+    route("get", "/v1/sources", Permission::Read, None),
+    route("get", "/v1/sources/{name}", Permission::Read, None),
+    route(
+        "put",
+        "/v1/sources/{name}",
+        Permission::SourceManage,
+        Some("source.write"),
+    ),
+    route(
+        "delete",
+        "/v1/sources/{name}",
+        Permission::SourceManage,
+        Some("source.delete"),
+    ),
+    route(
+        "post",
+        "/v1/sources/{name}/test",
+        Permission::SourceManage,
+        Some("source.test"),
+    ),
+    route(
+        "get",
+        "/v1/sources/{name}/schema",
+        Permission::SourceManage,
+        Some("source.discover"),
+    ),
     route("get", "/v1/customer-model", Permission::Read, None),
     route("get", "/v1/customers", Permission::Read, None),
     route("get", "/v1/customers/{id}", Permission::Read, None),
@@ -325,6 +351,13 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/datasets", get(datasets))
         .route("/v1/datasets/{id}", get(dataset))
         .route("/v1/datasets/{id}/lineage", get(lineage))
+        .route("/v1/sources", get(sources))
+        .route(
+            "/v1/sources/{name}",
+            get(source).put(put_source).delete(delete_source),
+        )
+        .route("/v1/sources/{name}/test", post(test_source))
+        .route("/v1/sources/{name}/schema", get(source_schema))
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -766,6 +799,159 @@ async fn put_customer(
         profile_response(status, &profile),
         format!("{}/{} v{}", profile.workspace, profile.id, profile.version),
     ))
+}
+
+#[derive(serde::Deserialize)]
+struct SourceParams {
+    workspace: Option<String>,
+    /// Schema discovery: only this database schema.
+    schema: Option<String>,
+}
+
+fn no_source(name: &str) -> ApiError {
+    Diagnostic::invalid("source", format!("no source '{name}'"))
+        .with_code("PLAT-CTL-003")
+        .into()
+}
+
+async fn sources(State(state): State<Shared>, Query(params): Query<SourceParams>) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let list = with_control(&state, move |c| c.sources(&workspace)).await?;
+    Ok(ok(list
+        .iter()
+        .map(control::sources::Source::view)
+        .collect()))
+}
+
+async fn source(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.source(&workspace, &name)
+    })
+    .await?;
+    found.map(|s| ok(s.view())).ok_or_else(|| no_source(&name))
+}
+
+async fn put_source(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let bad = |message: String| {
+        ApiError::from(Diagnostic::invalid("source", message).with_code("PLAT-DSRC-001"))
+    };
+    let document: Value =
+        serde_json::from_str(&body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
+    let text = |key: &str| document.get(key).and_then(Value::as_str).map(str::to_owned);
+    let input = control::sources::SourceInput {
+        connector: text("connector").ok_or_else(|| bad("the body needs a connector".to_owned()))?,
+        config: document.get("config").cloned().unwrap_or(Value::Null),
+        description: text("description"),
+        owner: text("owner"),
+    };
+    let workspace = workspace(params.workspace);
+    let state2 = state.clone();
+    let (saved, created) = blocking({
+        let name = name.clone();
+        move || {
+            state2
+                .pool
+                .with(|c| Ok(c.put_source(&workspace, &name, &input)))
+                .map_err(ApiError::from)?
+                .map_err(ApiError::from)
+        }
+    })
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok(with_detail(
+        (status, axum::Json(saved.view())).into_response(),
+        format!("{}/{} ({})", saved.workspace, saved.name, saved.connector),
+    ))
+}
+
+async fn delete_source(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let removed = with_control(&state, {
+        let name = name.clone();
+        move |c| c.delete_source(&workspace, &name)
+    })
+    .await?;
+    if !removed {
+        return Err(no_source(&name));
+    }
+    Ok(with_detail(ok(json!({ "deleted": name })), detail))
+}
+
+async fn test_source(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let state2 = state.clone();
+    let (result, detail) = blocking({
+        let name = name.clone();
+        move || {
+            let source = state2
+                .pool
+                .with(|c| c.source(&workspace, &name))
+                .map_err(ApiError::from)?
+                .ok_or_else(|| no_source(&name))?;
+            let result =
+                crate::sources::test(&source, &connectors::secrets::PlatformSecrets::from_env());
+            state2
+                .pool
+                .with(|c| c.record_source_test(&workspace, &name, &result))
+                .map_err(ApiError::from)?;
+            let outcome = if result["ok"] == true { "ok" } else { "failed" };
+            Ok((result, format!("{workspace}/{name}: {outcome}")))
+        }
+    })
+    .await?;
+    Ok(with_detail(ok(result), detail))
+}
+
+async fn source_schema(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let state2 = state.clone();
+    let schema = params.schema;
+    let (found, detail) = blocking({
+        let name = name.clone();
+        move || {
+            let source = state2
+                .pool
+                .with(|c| c.source(&workspace, &name))
+                .map_err(ApiError::from)?
+                .ok_or_else(|| no_source(&name))?;
+            let found = crate::sources::discover(
+                &source,
+                schema.as_deref(),
+                &connectors::secrets::PlatformSecrets::from_env(),
+            )?;
+            Ok((found, format!("{workspace}/{name}")))
+        }
+    })
+    .await?;
+    Ok(with_detail(ok(found), detail))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {

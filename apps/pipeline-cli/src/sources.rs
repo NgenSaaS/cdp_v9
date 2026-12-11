@@ -1,0 +1,245 @@
+//! Testing and reading the schema of a registered source (E18-2, E18-3).
+//!
+//! A test runs named checks in order and stops at the first failure, so the
+//! answer says what to fix: `secrets` (every `secret://` reference
+//! resolves), `connect` (reachable and authenticated, under the TLS policy)
+//! and `read` (the account can read). Each failure carries a stable code and
+//! a remediation; nothing a secret resolved to is ever returned.
+//!
+//! `PostgreSQL` sources are tested and discovered; file sources are checked
+//! for their path. Other connectors answer `PLAT-DSRC-100` until theirs is
+//! written.
+use connectors::secrets::PlatformSecrets;
+use control::sources::Source;
+use platform_core::{Diagnostic, SecretProvider, SecretReference};
+use serde_json::{Map, Value, json};
+use std::time::Instant;
+
+/// The most tables a schema listing returns.
+const MAX_TABLES: usize = 500;
+
+fn check(name: &str, outcome: Result<String, Diagnostic>) -> (Value, bool) {
+    match outcome {
+        Ok(note) => (json!({ "name": name, "ok": true, "note": note }), true),
+        Err(d) => (
+            json!({
+                "name": name,
+                "ok": false,
+                "code": d.code,
+                "message": platform_core::redact(&d.message),
+                "remediation": d.remediation,
+            }),
+            false,
+        ),
+    }
+}
+
+fn failure(code: &str, message: impl Into<String>, remediation: &str) -> Diagnostic {
+    Diagnostic::invalid("source", message)
+        .with_code(code)
+        .with_remediation(remediation)
+}
+
+/// Resolves `key` of the configuration: a `secret://` reference through the
+/// deployment's providers, anything else as written.
+fn config_text(config: &Value, key: &str, secrets: &PlatformSecrets) -> Result<String, Diagnostic> {
+    let raw = config.get(key).and_then(Value::as_str).ok_or_else(|| {
+        failure(
+            "PLAT-DSRC-101",
+            format!("config.{key} is missing"),
+            "add it to the source's configuration",
+        )
+    })?;
+    match SecretReference::parse_uri(raw) {
+        Some(reference) => secrets
+            .resolve(&reference?)
+            .map(|v| v.expose_for_connector().to_owned()),
+        None => Ok(raw.to_owned()),
+    }
+}
+
+/// Every `secret://` reference in the configuration must resolve.
+fn resolve_all(config: &Value, secrets: &PlatformSecrets) -> Result<String, Diagnostic> {
+    let mut count = 0;
+    if let Some(map) = config.as_object() {
+        for (key, value) in map {
+            let Some(text) = value.as_str() else { continue };
+            if let Some(reference) = SecretReference::parse_uri(text) {
+                secrets.resolve(&reference?).map_err(|d| {
+                    failure(
+                        "PLAT-DSRC-102",
+                        format!("config.{key}: {}", d.message),
+                        "create the secret, or fix the reference and the provider settings",
+                    )
+                })?;
+                count += 1;
+            }
+        }
+    }
+    Ok(format!("{count} secret reference(s) resolved"))
+}
+
+/// Runs the connection test for `source`.
+#[must_use]
+pub fn test(source: &Source, secrets: &PlatformSecrets) -> Value {
+    let started = Instant::now();
+    let mut checks = Vec::new();
+    let mut ok = true;
+    let mut run = |name: &str, outcome: Result<String, Diagnostic>| {
+        if ok {
+            let (doc, passed) = check(name, outcome);
+            ok = passed;
+            checks.push(doc);
+        }
+    };
+    run("secrets", resolve_all(&source.config, secrets));
+    match source.connector.as_str() {
+        "postgresql" => {
+            let mut client = None;
+            run(
+                "connect",
+                config_text(&source.config, "url", secrets).and_then(|url| {
+                    let (c, tls) = connectors::pg::connect(&url, &source.config)?;
+                    client = Some(c);
+                    Ok(format!("connected, TLS policy: {tls:?}"))
+                }),
+            );
+            run(
+                "read",
+                match client.as_mut() {
+                    Some(client) => read_check(client, &source.config),
+                    None => Ok(String::new()),
+                },
+            );
+        }
+        "csv" | "json" | "parquet" => run(
+            "read",
+            config_text(&source.config, "path", secrets).and_then(|path| {
+                std::fs::metadata(&path)
+                    .map(|m| format!("{} bytes", m.len()))
+                    .map_err(|e| {
+                        failure(
+                            "PLAT-DSRC-103",
+                            format!("cannot read the path: {}", e.kind()),
+                            "check the path and the worker's permissions",
+                        )
+                    })
+            }),
+        ),
+        other => run(
+            "support",
+            Err(failure(
+                "PLAT-DSRC-100",
+                format!("a connection test is not available for '{other}' yet"),
+                "check it by running its pipeline with --dry-run",
+            )),
+        ),
+    }
+    json!({
+        "at": chrono::Utc::now(),
+        "ok": ok,
+        "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "checks": checks,
+    })
+}
+
+fn read_check(client: &mut postgres::Client, config: &Value) -> Result<String, Diagnostic> {
+    let denied = |e: &postgres::Error| {
+        failure(
+            "PLAT-DSRC-103",
+            e.as_db_error()
+                .map_or_else(|| e.to_string(), |d| d.message().to_owned()),
+            "grant the account SELECT on what the source reads",
+        )
+    };
+    client
+        .query_one("SELECT count(*) FROM information_schema.tables", &[])
+        .map_err(|e| denied(&e))?;
+    let Some(table) = config.get("table").and_then(Value::as_str) else {
+        return Ok("catalog readable (no table configured)".to_owned());
+    };
+    client
+        .simple_query(&format!(
+            "SELECT 1 FROM {} LIMIT 0",
+            table
+                .split('.')
+                .map(connectors::pg::quote)
+                .collect::<Vec<_>>()
+                .join(".")
+        ))
+        .map_err(|e| denied(&e))?;
+    Ok(format!("table {table} readable"))
+}
+
+/// Lists the tables and columns the source's account can see.
+///
+/// # Errors
+/// `PLAT-DSRC-100` for a connector without discovery; the connection
+/// diagnostics otherwise.
+pub fn discover(
+    source: &Source,
+    schema: Option<&str>,
+    secrets: &PlatformSecrets,
+) -> Result<Value, Diagnostic> {
+    if source.connector != "postgresql" {
+        return Err(failure(
+            "PLAT-DSRC-100",
+            format!(
+                "schema discovery is not available for '{}' yet",
+                source.connector
+            ),
+            "describe the schema in the pipeline's mapping instead",
+        ));
+    }
+    let url = config_text(&source.config, "url", secrets)?;
+    let (mut client, _) = connectors::pg::connect(&url, &source.config)?;
+    let filter = schema.unwrap_or("");
+    let rows = client
+        .query(
+            "SELECT c.table_schema, c.table_name, t.table_type, c.column_name, c.data_type, c.is_nullable
+             FROM information_schema.columns c
+             JOIN information_schema.tables t
+               ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+             WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema')
+               AND ($1 = '' OR c.table_schema = $1)
+             ORDER BY c.table_schema, c.table_name, c.ordinal_position",
+            &[&filter],
+        )
+        .map_err(|e| {
+            failure(
+                "PLAT-DSRC-103",
+                e.as_db_error().map_or_else(|| e.to_string(), |d| d.message().to_owned()),
+                "grant the account access to the catalog",
+            )
+        })?;
+    let mut tables: Vec<Map<String, Value>> = Vec::new();
+    let mut truncated = false;
+    for row in &rows {
+        let (schema, table): (String, String) = (row.get(0), row.get(1));
+        let fresh = tables
+            .last()
+            .is_none_or(|t| t["schema"] != schema || t["table"] != table);
+        if fresh {
+            if tables.len() == MAX_TABLES {
+                truncated = true;
+                break;
+            }
+            let kind: String = row.get(2);
+            let mut t = Map::new();
+            t.insert("schema".into(), json!(schema));
+            t.insert("table".into(), json!(table));
+            t.insert("type".into(), json!(kind.to_lowercase()));
+            t.insert("columns".into(), json!([]));
+            tables.push(t);
+        }
+        let nullable: String = row.get(5);
+        if let Some(Value::Array(columns)) = tables.last_mut().and_then(|t| t.get_mut("columns")) {
+            columns.push(json!({
+                "name": row.get::<_, String>(3),
+                "type": row.get::<_, String>(4),
+                "nullable": nullable == "YES",
+            }));
+        }
+    }
+    Ok(json!({ "tables": tables, "truncated": truncated }))
+}
