@@ -34,6 +34,15 @@ fn io_error(path: &Path, error: &std::io::Error) -> Diagnostic {
 /// # Errors
 /// Returns a diagnostic when a file cannot be read.
 pub fn convert(paths: &[PathBuf], options: &Options) -> Result<Conversion, Diagnostic> {
+    let inputs = read_inputs(paths)?;
+    Ok(convert_inputs(&inputs, options))
+}
+
+/// Reads the .ktr and .kjb files under `paths`.
+///
+/// # Errors
+/// Returns a diagnostic when nothing is found or a file cannot be read.
+pub fn read_inputs(paths: &[PathBuf]) -> Result<Vec<kettle::Input>, Diagnostic> {
     let mut files = Vec::new();
     for path in paths {
         collect(path, &mut files).map_err(|e| io_error(path, &e))?;
@@ -55,6 +64,13 @@ pub fn convert(paths: &[PathBuf], options: &Options) -> Result<Conversion, Diagn
                 .map_err(|e| io_error(&path, &e))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    Ok(inputs)
+}
+
+/// Converts files already read; each generated pipeline is checked by
+/// planning it.
+#[must_use]
+pub fn convert_inputs(inputs: &[kettle::Input], options: &Options) -> Conversion {
     let check = |yaml: &str| {
         // Kettle variables become parameters whose values come at run time;
         // a sample value lets the rest of the document be checked now.
@@ -77,7 +93,48 @@ pub fn convert(paths: &[PathBuf], options: &Options) -> Result<Conversion, Diagn
                     .collect()
             })
     };
-    Ok(kettle::convert(&inputs, options, &check))
+    kettle::convert(inputs, options, &check)
+}
+
+/// Assesses the estate under `paths`, converting it first so each file's
+/// status and remaining manual edits count towards its score.
+///
+/// # Errors
+/// Returns a diagnostic when nothing is found or a file cannot be read.
+pub fn assess(
+    paths: &[PathBuf],
+    options: &kettle::assess::Options,
+    timezone: &str,
+) -> Result<kettle::assess::Assessment, Diagnostic> {
+    let inputs = read_inputs(paths)?;
+    let conversion = convert_inputs(
+        &inputs,
+        &Options {
+            timezone: timezone.to_owned(),
+        },
+    );
+    Ok(kettle::assess::assess(&inputs, options, Some(&conversion)))
+}
+
+/// Writes `assessment.md`, `assessment.json` and `assessment.csv` into `out`.
+///
+/// # Errors
+/// Returns a diagnostic when a file cannot be written.
+pub fn write_assessment(
+    assessment: &kettle::assess::Assessment,
+    out: &Path,
+) -> Result<(), Diagnostic> {
+    std::fs::create_dir_all(out).map_err(|e| io_error(out, &e))?;
+    let write = |name: &str, text: &str| {
+        let path = out.join(name);
+        std::fs::write(&path, text).map_err(|e| io_error(&path, &e))
+    };
+    write("assessment.md", &kettle::assess::markdown(assessment))?;
+    write(
+        "assessment.json",
+        &serde_json::to_string_pretty(assessment).unwrap_or_default(),
+    )?;
+    write("assessment.csv", &kettle::assess::csv(assessment))
 }
 
 /// A value for each parameter a generated document declares.

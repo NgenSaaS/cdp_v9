@@ -1,5 +1,39 @@
 # Migrating from Pentaho Kettle (PDI)
 
+## Size the estate first
+
+`pipeline-cli assess-kettle` inventories an estate and scores every file, so the migration can be planned before anything is converted. It reads the files only; passwords are never read and no pipelines are written.
+
+```sh
+pipeline-cli assess-kettle /srv/kettle/repository --out assessment/ --hours-per-point 0.5
+# 58 files: 31 low, 18 medium, 7 high, 2 very high; 1240 points, about 620 hours
+```
+
+`--out` gets three files:
+- `assessment.md`: the summary for the project plan: totals, files by size, the most complex files, every step and job-entry type in use, database connections, and the files that use variables;
+- `assessment.json`: everything, for tooling;
+- `assessment.csv`: one row per file, for a spreadsheet.
+
+**How a file is scored.** Each step or job entry adds points by how hard it is to reproduce, and the extras below add more:
+
+| What | Points |
+| --- | --- |
+| A step `convert-kettle` handles | 1 (2 for calculators, mappers and insert/update; 3 for lookups, joins and grouping) |
+| Script or Java steps (`ScriptValueMod`, `UserDefinedJavaClass`, …) | 8 each: the logic has to be rewritten |
+| External calls (shell, web service, mail, SQL execution) | 5 each |
+| A step the converter does not know | 6 each |
+| Job entries | 0 for the START, transformation and success entries; 4 for shell, SQL, mail and file entries; 6 for evaluations; 5 if unknown |
+| A branch (a step with more than one output) | 2 per extra output |
+| A conditional job hop | 2 each |
+| A Kettle variable | 2 each |
+| A database connection | 3 each |
+| Long SQL | 1 per 400 characters, up to 6 per step |
+| A manual edit left after conversion | 2 each |
+
+Size is **low** below 15 points, **medium** below 40, **high** below 100 and **very high** above that. Effort is points × `--hours-per-point` (default 0.5). That figure is only a starting point: convert a few low and medium files, see how long they really take, and set it from that. The report also names the connections to create as secrets and the variables that become run parameters.
+
+## Convert
+
 `pipeline-cli convert-kettle` turns Kettle transformations (`.ktr`) and jobs (`.kjb`) into CDP pipelines, plus a report of what still needs an engineer.
 
 ```sh

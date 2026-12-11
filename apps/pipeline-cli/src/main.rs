@@ -85,6 +85,22 @@ enum Command {
         #[arg(long, default_value = "UTC")]
         timezone: String,
     },
+    /// Sizes a Kettle estate: inventory, complexity scores and effort. Nothing
+    /// is converted on disk; passwords are never read.
+    AssessKettle {
+        /// Files or directories (searched recursively).
+        #[arg(required = true)]
+        paths: Vec<std::path::PathBuf>,
+        /// Directory for assessment.md, .json and .csv.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Time zone the Kettle server ran schedules in.
+        #[arg(long, default_value = "UTC")]
+        timezone: String,
+        /// Hours of work per complexity point; calibrate on the first files migrated.
+        #[arg(long, default_value_t = 0.5)]
+        hours_per_point: f64,
+    },
     /// Registers a pipeline version (and its schedule) in the control database.
     Register {
         file: std::path::PathBuf,
@@ -544,6 +560,34 @@ fn convert_kettle(paths: &[std::path::PathBuf], out: &std::path::Path, timezone:
     }
 }
 
+fn assess_kettle(
+    paths: &[std::path::PathBuf],
+    out: &std::path::Path,
+    timezone: &str,
+    hours_per_point: f64,
+) {
+    let options = kettle::assess::Options { hours_per_point };
+    let assessed = pipeline_cli::kettle::assess(paths, &options, timezone)
+        .and_then(|a| pipeline_cli::kettle::write_assessment(&a, out).map(|()| a));
+    match assessed {
+        Ok(a) => {
+            let band = |name: &str| a.by_band.get(name).copied().unwrap_or(0);
+            println!(
+                "{} files: {} low, {} medium, {} high, {} very high; {} points, about {:.0} hours",
+                a.files.len(),
+                band("low"),
+                band("medium"),
+                band("high"),
+                band("very high"),
+                a.total_score,
+                a.total_hours
+            );
+            println!("wrote assessment.md, .json and .csv to {}", out.display());
+        }
+        Err(error) => print_diagnostics(vec![error]),
+    }
+}
+
 fn print_run(result: Result<pipeline_cli::RunReport, Vec<platform_core::Diagnostic>>, json: bool) {
     if json {
         match &result {
@@ -828,6 +872,12 @@ fn main() {
             oidc_issuer.map(|issuer| (issuer, oidc_audience, oidc_roles_claim, oidc_role_map)),
             &db,
         ),
+        Command::AssessKettle {
+            paths,
+            out,
+            timezone,
+            hours_per_point,
+        } => assess_kettle(&paths, &out, &timezone, hours_per_point),
         Command::ConvertKettle {
             paths,
             out,

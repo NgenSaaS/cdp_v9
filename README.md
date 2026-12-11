@@ -463,8 +463,11 @@ The API validates and plans documents, registers pipelines, queues and cancels r
 ### Migrating from Kettle
 
 ```sh
+pipeline-cli assess-kettle /srv/kettle --out assessment/    # size the estate first
 pipeline-cli convert-kettle /srv/kettle --out migrated/ --timezone Asia/Kolkata
 ```
+
+`assess-kettle` inventories every file, scores its complexity and estimates the effort, writing `assessment.md`, `.json` and `.csv`. It reads files only, and never passwords.
 
 This converts Kettle transformations and jobs into pipelines.
 - It covers 24 Kettle step types, the most common ones.
