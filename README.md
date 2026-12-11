@@ -350,6 +350,23 @@ source:
 
 [`docs/reference/odbc.md`](docs/reference/odbc.md) has the type map for Oracle, Db2 and HANA, the driver set-up and the TLS rules.
 
+### NATS JetStream sink
+
+`connector: nats` publishes one JSON message per row to a JetStream stream and waits for the stream to acknowledge every one. Build with `--features nats`.
+
+```yaml
+sink:
+  connector: nats
+  config:
+    url: secret://nats-url        # nats://host:4222
+    stream: ORDERS                # must capture the subject
+    subject: orders.rows          # no wildcards
+    message_id: order_id          # optional: a column used as the message id
+    create_stream: false          # true creates the stream when missing
+```
+
+Delivery is at least once. Every message carries a `Nats-Msg-Id`; with `message_id` set to a key column the stream drops a repeat inside its duplicate window, so rerunning the same rows adds nothing. Without it the id is the run id and row number, which only protects a retried publish within one run. Messages published before a failure stay in the stream. A JetStream source is not built yet.
+
 ### Capabilities and limitations of every connector
 
 [`docs/reference/connectors.md`](docs/reference/connectors.md) lists what each connector supports, its limitations and the tests that prove it. It is generated from the connector registry and checked by a test. Every database connector also passes the shared contract suite in `apps/pipeline-cli/tests/contract.rs`.

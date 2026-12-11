@@ -128,6 +128,17 @@ fn file_id(connector: &str, config: &Value) -> (String, String) {
             _ => ("api".into(), "endpoint".into()),
         };
     }
+    if connector == "nats" {
+        // The server's address is not part of the name: it may hold credentials.
+        return (
+            "nats://jetstream".into(),
+            format!(
+                "{}/{}",
+                text(config, "stream").unwrap_or("unknown"),
+                text(config, "subject").unwrap_or("unknown")
+            ),
+        );
+    }
     if connector == "iceberg" {
         // The catalog's name, never its URI (which may hold credentials).
         let catalog = config

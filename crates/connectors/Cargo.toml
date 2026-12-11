@@ -18,7 +18,11 @@ iceberg = [
   "dep:arrow-array-58", "dep:arrow-schema-58",
 ]
 
+# NATS JetStream sink.
+nats = ["dep:async-nats"]
+
 [dependencies]
+async-nats = { version = "0.53", optional = true, default-features = false, features = ["ring", "jetstream", "server_2_10", "server_2_11"] }
 iceberg = { version = "0.11", optional = true }
 iceberg-catalog-sql = { version = "0.11", optional = true }
 iceberg-catalog-rest = { version = "0.11", optional = true }
