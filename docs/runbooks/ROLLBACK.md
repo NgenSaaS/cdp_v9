@@ -11,7 +11,7 @@ The usual case is a rollback that leaves the database as it is.
 3. **Keep the database.** Migrations so far only add tables and columns, and older versions read the columns they know by name. The previous version therefore runs against the upgraded control database; it sees the newer migrations as already applied and leaves them alone.
 4. **Check.** Run `/readyz`, then trigger one run per critical pipeline.
 
-Test the rollback on the test environment before relying on it in production: E10-6 adds automated N-1 tests.
+This path is tested on every change (E10-6): `scripts/upgrade-rollback-test.sh <previous-cli> <current-cli>` has the previous release create the control database and run a job, the current release migrate it in place and run more, the previous release run against the upgraded database again, and the current release finish, verifying the audit hash chain at each step. CI runs it with the base of the pull request as the previous release. Run it yourself against your own control database server, with the release you are leaving and the one you are installing, before relying on a rollback in production.
 
 ## Database restore
 
