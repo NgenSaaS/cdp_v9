@@ -534,6 +534,8 @@ fn run_inner(
     evidence.document_hash = Some(crate::document_hash(input));
     evidence.executor = format!("{:?}", planned.plan.executor);
     evidence.plan_hash = planned.plan.hash();
+    // Kept as planned, before run-time settings touch the source config.
+    evidence.plan = Some(crate::explain::explain_json(&planned));
     crate::apply_pushdown(&mut planned);
     let policy = planned.pipeline.spec.profile.memory_policy();
     apply_memory_policy(&mut planned.pipeline.spec.source.config, policy);
