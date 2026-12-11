@@ -530,6 +530,10 @@ pipeline-cli pause orders-daily       # resume continues from the next fire time
 
 Runs record the datasets they read and write, and which input columns each output column came from. Worker runs feed a catalog in the control database (`pipeline-cli catalog`, `GET /v1/datasets`). It covers owners, classification, schemas, run history and lineage. With `CDP_OPENLINEAGE_URL` set, runs also send OpenLineage events to Marquez or another backend. Owners and classification are declared under `catalog:` on an endpoint; see [docs/operations/CATALOG.md](docs/operations/CATALOG.md).
 
+### Data products
+
+`pipeline-cli publish-product pipeline.yaml --out product.json` runs a pipeline and writes a manifest (document, pinned input digests, output digest, quality result); `verify-product product.json` regenerates the dataset and proves it is identical. See [docs/operations/DATA_PRODUCTS.md](docs/operations/DATA_PRODUCTS.md).
+
 ### REST API
 
 ```sh
