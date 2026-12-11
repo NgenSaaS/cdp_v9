@@ -134,7 +134,9 @@ STATUS = {
     "E16-5": ("done", "pii attributes masked in every response; no reveal path yet"),
     "E16-6": ("partial", "GET list/one, PUT one, ETag, cursor paging done; batch write not yet"),
     "E16-7": ("done", "control::customers::synthetic; 32k profiles/s load"),
-    "E17-3": ("partial", "CustomerWrite permission (engineer) added; pii.reveal, segment.publish, export not yet"),
+    "E17-2": ("done", "row-level security FORCEd on customer_profiles; raw-connection test shows no leak; every store call sets its workspace"),
+    "E17-3": ("partial", "customer write (engineer) and pii reveal (admin) done; segment.publish and export not yet"),
+    "E17-4": ("done", "admin-only reveal with a reason of 8+ characters; denied attempts and reveals are audited; no value in the log"),
 }
 
 def totals():

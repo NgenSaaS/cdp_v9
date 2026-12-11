@@ -587,6 +587,8 @@ struct CustomerParams {
     workspace: Option<String>,
     limit: Option<i64>,
     after: Option<String>,
+    /// The reason for seeing personal data unmasked (admin only, audited).
+    reveal: Option<String>,
 }
 
 fn workspace(param: Option<String>) -> String {
@@ -635,11 +637,43 @@ fn profile_response(status: StatusCode, profile: &control::customers::Profile) -
 
 async fn customer(
     State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
     Query(params): Query<CustomerParams>,
     headers: HeaderMap,
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
+    let reveal = params.reveal.map(|r| r.trim().to_owned());
+    let resource = format!("{workspace}/{id}");
+    if reveal.is_some() && !principal.role.allows(Permission::RevealPii) {
+        record(
+            &state,
+            audit_entry(
+                Some(&principal),
+                "customer.reveal",
+                &resource,
+                AuditOutcome::Denied,
+                None,
+            ),
+        )
+        .await?;
+        return Err(Diagnostic::invalid(
+            "authorization",
+            "revealing personal data needs the admin role",
+        )
+        .with_code("PLAT-API-403")
+        .into());
+    }
+    if let Some(reason) = &reveal
+        && reason.chars().count() < 8
+    {
+        return Err(Diagnostic::invalid(
+            "reveal",
+            "give the reason for seeing personal data (at least 8 characters)",
+        )
+        .with_code("PLAT-CUST-001")
+        .into());
+    }
     let found = with_control(&state, {
         let id = id.clone();
         move |c| c.profile(&workspace, &id)
@@ -652,6 +686,27 @@ async fn customer(
                 .into(),
         );
     };
+    if let Some(reason) = reveal {
+        // The reveal is on the log before any clear value leaves.
+        let detail: String = reason.chars().take(200).collect();
+        record(
+            &state,
+            audit_entry(
+                Some(&principal),
+                "customer.reveal",
+                &resource,
+                AuditOutcome::Succeeded,
+                Some(detail),
+            ),
+        )
+        .await?;
+        let mut response = ok(profile.view_revealed());
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        return Ok(response);
+    }
     let current = etag(profile.version);
     if headers
         .get(header::IF_NONE_MATCH)

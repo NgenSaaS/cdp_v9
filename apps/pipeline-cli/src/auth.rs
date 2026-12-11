@@ -6,7 +6,7 @@
 //! | viewer | read pipelines, runs and evidence; validate and plan documents |
 //! | operator | as viewer, and queue, cancel, pause and resume runs |
 //! | engineer | as operator, and register pipeline versions and write customer profiles |
-//! | admin | as engineer, and read the audit log |
+//! | admin | as engineer, read the audit log and reveal personal data |
 //!
 //! A caller's role comes from a claim of their access token (`roles` by
 //! default; a dotted path such as `realm_access.roles` for Keycloak),
@@ -80,6 +80,8 @@ pub enum Permission {
     Audit,
     /// Create and change customer profiles.
     CustomerWrite,
+    /// See personal data unmasked (`pii.reveal`); every reveal is audited.
+    RevealPii,
 }
 
 impl Permission {
@@ -92,7 +94,7 @@ impl Permission {
             Self::Read => Some(Role::Viewer),
             Self::Operate => Some(Role::Operator),
             Self::Register | Self::CustomerWrite => Some(Role::Engineer),
-            Self::Audit => Some(Role::Admin),
+            Self::Audit | Self::RevealPii => Some(Role::Admin),
         }
     }
 }
