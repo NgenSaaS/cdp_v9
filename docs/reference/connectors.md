@@ -4,6 +4,24 @@ This page is generated from the connector registry (`connectors::reference::page
 
 Each connector names its conformance tests. Every database connector runs the shared contract suite (`apps/pipeline-cli/tests/contract.rs`), which covers the round trip, atomic failure, incremental resume, replace and the TLS refusal. A test in `connectors` checks that every named test exists.
 
+## `api`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | GET endpoints returning JSON records; page, offset, cursor and link paging |
+| incremental_read | yes | cursor=largest value of the column | the endpoint must filter by a query parameter; the cursor is the largest value of the column seen |
+| write | no | — | no API sink: write Parquet or a database |
+
+- **Configuration schema:** `api/v1`; secret references: `url`, `auth.value`, `auth.token`, `auth.password`, `auth.client_secret`.
+- **State:** the cursor is the largest value of the incremental column; it commits after the sink.
+- **Retries:** 429 waits for Retry-After; 5xx and network errors back off, up to four retries.
+- **Limitations:**
+  - credentials are sent only over https or to a loopback address
+  - every page is staged on local disk before the run reads it
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/api_source.rs::an_api_feed_pages_authenticates_and_resumes`
+  - `crates/connectors/src/api_io.rs::credentials_need_https`
+
 ## `csv`
 
 | Capability | Supported | Parameters | Limitations |

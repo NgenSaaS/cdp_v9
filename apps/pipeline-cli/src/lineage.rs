@@ -115,6 +115,19 @@ fn file_id(connector: &str, config: &Value) -> (String, String) {
     let path = text(config, "path")
         .or_else(|| text(config, "remote_path"))
         .unwrap_or_default();
+    if connector == "api" {
+        let url = text(config, "url").unwrap_or_default();
+        return match url
+            .split_once("://")
+            .map(|(scheme, rest)| (scheme, rest.split_once('/')))
+        {
+            Some((scheme, Some((host, path)))) => (
+                format!("{scheme}://{host}"),
+                format!("/{}", path.split('?').next().unwrap_or_default()),
+            ),
+            _ => ("api".into(), "endpoint".into()),
+        };
+    }
     if connector == "sftp" {
         let host = text(config, "host").unwrap_or("unknown");
         let port = config.get("port").and_then(Value::as_u64).unwrap_or(22);

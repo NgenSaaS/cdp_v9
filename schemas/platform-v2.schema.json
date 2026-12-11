@@ -676,6 +676,222 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "api"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "auth": {
+                        "description": "api_key (in, name, value), bearer (token), basic (username, password) or oauth2 (token_url, client_id, client_secret, scope).",
+                        "properties": {
+                          "client_id": {
+                            "description": "OAuth2 client id.",
+                            "type": "string"
+                          },
+                          "client_secret": {
+                            "description": "OAuth2 client secret. Use a secret:// reference; inline credentials are refused.",
+                            "type": "string"
+                          },
+                          "in": {
+                            "description": "Where an API key goes (default header).",
+                            "enum": [
+                              "header",
+                              "query"
+                            ]
+                          },
+                          "name": {
+                            "description": "API key header or parameter name.",
+                            "type": "string"
+                          },
+                          "password": {
+                            "description": "Basic auth password. Use a secret:// reference; inline credentials are refused.",
+                            "type": "string"
+                          },
+                          "scope": {
+                            "description": "OAuth2 scope.",
+                            "type": "string"
+                          },
+                          "token": {
+                            "description": "Bearer token. Use a secret:// reference; inline credentials are refused.",
+                            "type": "string"
+                          },
+                          "token_url": {
+                            "description": "OAuth2 token endpoint.",
+                            "type": "string"
+                          },
+                          "type": {
+                            "description": "How to authenticate.",
+                            "enum": [
+                              "api_key",
+                              "bearer",
+                              "basic",
+                              "oauth2"
+                            ]
+                          },
+                          "username": {
+                            "description": "Basic auth user.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "API key. Use a secret:// reference; inline credentials are refused.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      "batch_size": {
+                        "description": "Records per batch (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "headers": {
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "description": "Extra request headers.",
+                        "type": "object"
+                      },
+                      "incremental": {
+                        "description": "Read only records past the committed cursor.",
+                        "properties": {
+                          "after": {
+                            "description": "Start after this value instead of the committed cursor."
+                          },
+                          "column": {
+                            "description": "Record field that increases; its largest value is the cursor.",
+                            "type": "string"
+                          },
+                          "from": {
+                            "description": "Backfill range start; set by pipeline-cli backfill."
+                          },
+                          "lookback": {
+                            "description": "Re-read a window before the cursor: a number, or '10 minutes'."
+                          },
+                          "param": {
+                            "description": "Query parameter that takes the cursor.",
+                            "type": "string"
+                          },
+                          "to": {
+                            "description": "Backfill range end; set by pipeline-cli backfill."
+                          },
+                          "to_param": {
+                            "description": "Query parameter that takes the end of a backfill range.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "column",
+                          "param"
+                        ],
+                        "type": "object"
+                      },
+                      "max_pages": {
+                        "description": "Stop with an error after this many pages (default 10000).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "pagination": {
+                        "description": "How to reach the next page.",
+                        "properties": {
+                          "next": {
+                            "description": "Response field holding the next cursor or URL (cursor, link); link paging also follows a Link header.",
+                            "type": "string"
+                          },
+                          "param": {
+                            "description": "Query parameter for the page number, offset or cursor.",
+                            "type": "string"
+                          },
+                          "size": {
+                            "description": "Records per page (default 100).",
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "size_param": {
+                            "description": "Query parameter for the page size.",
+                            "type": "string"
+                          },
+                          "start": {
+                            "description": "First page number (page paging, default 1).",
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "type": {
+                            "description": "Paging style.",
+                            "enum": [
+                              "page",
+                              "offset",
+                              "cursor",
+                              "link"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "type"
+                        ],
+                        "type": "object"
+                      },
+                      "params": {
+                        "description": "Fixed query parameters.",
+                        "type": "object"
+                      },
+                      "rate_limit": {
+                        "properties": {
+                          "requests_per_second": {
+                            "exclusiveMinimum": 0,
+                            "type": "number"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "records": {
+                        "description": "Dot path to the array of records (default: the response itself).",
+                        "type": "string"
+                      },
+                      "retry": {
+                        "properties": {
+                          "attempts": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "max_wait_seconds": {
+                            "description": "Longest wait between retries (default 60).",
+                            "minimum": 1,
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "timeout_seconds": {
+                        "description": "Per-request timeout (default 30).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "url": {
+                        "description": "Endpoint URL (https, or a loopback address). Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "csv"
                   }
                 },
@@ -1563,6 +1779,7 @@
             "connector": {
               "description": "source connector.",
               "enum": [
+                "api",
                 "csv",
                 "excel",
                 "fixed_width",

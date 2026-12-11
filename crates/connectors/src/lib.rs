@@ -1,5 +1,7 @@
 //! Connector contract, registry and built-in connector declarations.
 pub mod api;
+pub mod api_io;
+pub mod api_source;
 pub mod cloud_secrets;
 pub mod csv;
 pub mod dataset;
@@ -43,6 +45,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(sqlserver::SqlServerConnector))?;
     registry.register(Arc::new(odbc::OdbcConnector))?;
     registry.register(Arc::new(sftp::SftpConnector))?;
+    registry.register(Arc::new(api_source::ApiConnector))?;
     registry.register(Arc::new(parquet::ParquetConnector))?;
     registry.register(Arc::new(file_connectors::ExcelConnector))?;
     registry.register(Arc::new(file_connectors::FixedWidthConnector))?;
