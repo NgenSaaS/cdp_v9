@@ -222,7 +222,7 @@
                         "type": "string"
                       },
                       "url": {
-                        "description": "The catalog's URI: a REST endpoint, or a sqlite: or postgres:// URL for a sql catalog. Use a secret:// reference; inline credentials are refused.",
+                        "description": "The catalog's URI: a REST endpoint, or a postgres:// URL for a sql catalog. Use a secret:// reference; inline credentials are refused.",
                         "type": "string"
                       }
                     },

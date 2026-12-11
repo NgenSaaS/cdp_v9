@@ -9,11 +9,28 @@ fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cdp-iceberg-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("wh")).unwrap();
-    std::fs::File::create(dir.join("catalog.db")).unwrap();
     dir
 }
 
-fn pipeline(dir: &Path) -> PathBuf {
+/// The integration database, which also holds the SQL catalog.
+fn database() -> Option<String> {
+    let url = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty());
+    if url.is_none() {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+    }
+    url
+}
+
+fn namespace(name: &str) -> String {
+    format!("{name}{}", std::process::id())
+}
+
+fn pipeline(dir: &Path, namespace: &str) -> PathBuf {
     let path = dir.join("p.yaml");
     std::fs::write(
         &path,
@@ -27,8 +44,8 @@ spec:
   sink:
     connector: iceberg
     config:
-      url: 'sqlite:{d}/catalog.db'
-      table: sales.orders
+      url: secret://env/CDP_IT_PG_URL
+      table: {namespace}.orders
       catalog: {{ type: sql, name: lake, warehouse: 'file://{d}/wh' }}
 ",
             d = dir.display()
@@ -55,11 +72,12 @@ fn text(output: &std::process::Output) -> String {
     )
 }
 
-/// Reads the table with `PyIceberg`: (rows, column names, snapshot count), or
-/// None when `PyIceberg` is not installed.
-fn read_back(dir: &Path) -> Option<serde_json::Value> {
+/// Reads the table with `PyIceberg`: rows, column names and snapshot count,
+/// or None when `PyIceberg` is not installed.
+fn read_back(dir: &Path, url: &str, namespace: &str) -> Option<serde_json::Value> {
     let script = format!(
-        "import json\nfrom pyiceberg.catalog.sql import SqlCatalog\nc = SqlCatalog('lake', uri='sqlite:///{d}/catalog.db', warehouse='file://{d}/wh')\nt = c.load_table('sales.orders')\nrows = t.scan().to_arrow().to_pylist()\nprint(json.dumps({{'rows': rows, 'columns': [f.name for f in t.schema().fields], 'snapshots': len(t.snapshots())}}))\n",
+        "import json\nfrom pyiceberg.catalog.sql import SqlCatalog\nc = SqlCatalog('lake', uri='{uri}', warehouse='file://{d}/wh')\nt = c.load_table('{namespace}.orders')\nrows = t.scan().to_arrow().to_pylist()\nprint(json.dumps({{'rows': rows, 'columns': [f.name for f in t.schema().fields], 'snapshots': len(t.snapshots())}}))\n",
+        uri = url.replacen("postgres://", "postgresql+psycopg2://", 1),
         d = dir.display()
     );
     let out = Command::new("python3")
@@ -79,15 +97,17 @@ fn read_back(dir: &Path) -> Option<serde_json::Value> {
 
 #[test]
 fn rows_arrive_in_one_snapshot_and_new_columns_are_added() {
+    let Some(url) = database() else { return };
     let dir = scratch("evolve");
-    let file = pipeline(&dir);
+    let ns = namespace("evolve");
+    let file = pipeline(&dir, &ns);
     std::fs::write(dir.join("in.csv"), "id,name\n1,ada\n2,grace\n3,edsger\n").unwrap();
     let first = run(&dir, &file);
     assert!(first.status.success(), "{}", text(&first));
-    let Some(table) = read_back(&dir) else {
+    let Some(table) = read_back(&dir, &url, &ns) else {
         assert!(
             std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
-            "PyIceberg is required: pip install pyiceberg sqlalchemy pyarrow"
+            "PyIceberg is required: pip install pyiceberg sqlalchemy pyarrow psycopg2-binary"
         );
         eprintln!("skipping the read-back: PyIceberg is not installed");
         return;
@@ -104,7 +124,7 @@ fn rows_arrive_in_one_snapshot_and_new_columns_are_added() {
     .unwrap();
     let second = run(&dir, &file);
     assert!(second.status.success(), "{}", text(&second));
-    let table = read_back(&dir).unwrap();
+    let table = read_back(&dir, &url, &ns).unwrap();
     assert_eq!(table["snapshots"], 2, "{table}");
     assert_eq!(table["columns"], serde_json::json!(["id", "name", "team"]));
     let rows = table["rows"].as_array().unwrap();
@@ -122,73 +142,21 @@ fn rows_arrive_in_one_snapshot_and_new_columns_are_added() {
 #[test]
 fn a_bad_configuration_is_refused_before_anything_is_written() {
     let dir = scratch("config");
-    let file = pipeline(&dir);
+    let file = pipeline(&dir, "ns");
     std::fs::write(dir.join("in.csv"), "id\n1\n").unwrap();
     let broken = std::fs::read_to_string(&file)
         .unwrap()
-        .replace("table: sales.orders", "table: orders");
+        .replace("table: ns.orders", "table: orders");
     std::fs::write(&file, broken).unwrap();
-    let output = run(&dir, &file);
-    assert!(!output.status.success());
-    assert!(text(&output).contains("PLAT-ICE-001"), "{}", text(&output));
-}
-
-/// The same table with the catalog in `PostgreSQL` (the shared, production-shaped
-/// catalog), when the integration database is available.
-#[test]
-fn a_postgresql_catalog_holds_the_table() {
-    let Some(url) = std::env::var("CDP_IT_PG_URL")
-        .ok()
-        .filter(|u| !u.is_empty())
-    else {
-        assert!(
-            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
-            "CDP_IT_PG_URL is required"
-        );
-        return;
-    };
-    let dir = scratch("pgcatalog");
-    let file = pipeline(&dir);
-    let yaml = std::fs::read_to_string(&file)
-        .unwrap()
-        .replace(
-            &format!("url: 'sqlite:{}/catalog.db'", dir.display()),
-            "url: 'secret://env/CDP_IT_PG_URL'",
-        )
-        .replace(
-            "table: sales.orders",
-            &format!("table: ice{}.orders", std::process::id()),
-        );
-    std::fs::write(&file, yaml).unwrap();
-    std::fs::write(dir.join("in.csv"), "id,name\n1,ada\n2,grace\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pipeline-cli"))
         .args(["run", file.to_str().unwrap()])
-        .env("CDP_ALLOW_INSECURE_TLS", "1")
+        .env("CDP_IT_PG_URL", "postgres://u@localhost/none")
         .env("CDP_STATE_DIR", dir.join("state"))
         .env("CDP_EVIDENCE_DIR", dir.join("evidence"))
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", text(&output));
-    let script = format!(
-        "import json\nfrom pyiceberg.catalog.sql import SqlCatalog\nc = SqlCatalog('lake', uri='{}', warehouse='file://{}/wh')\nt = c.load_table('ice{}.orders')\nprint(json.dumps(len(t.scan().to_arrow().to_pylist())))\n",
-        url.replacen("postgres://", "postgresql+psycopg2://", 1),
-        dir.display(),
-        std::process::id()
-    );
-    let read = Command::new("python3")
-        .args(["-c", &script])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&read.stderr);
-    if stderr.contains("No module named") {
-        assert!(
-            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
-            "{stderr}"
-        );
-        return;
-    }
-    assert!(read.status.success(), "{stderr}");
-    assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "2");
+    assert!(!output.status.success());
+    assert!(text(&output).contains("PLAT-ICE-001"), "{}", text(&output));
 }
 
 /// A REST catalog (docker compose `iceberg-rest`), read back through the same

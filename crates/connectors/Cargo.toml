@@ -23,7 +23,8 @@ iceberg = { version = "0.11", optional = true }
 iceberg-catalog-sql = { version = "0.11", optional = true }
 iceberg-catalog-rest = { version = "0.11", optional = true }
 iceberg-storage-opendal = { version = "0.11", optional = true }
-sqlx = { version = "0.8", optional = true, default-features = false, features = ["sqlite", "postgres", "any", "runtime-tokio", "tls-native-tls"] }
+sqlx = { version = "0.8", optional = true, default-features = false, features = ["postgres", "any", "runtime-tokio", "tls-native-tls"] }
+# No sqlite feature: sqlx-sqlite pins libsqlite3-sys 0.30, which RUSTSEC-2026-0459 flags.
 # The iceberg crate is built on Arrow 58; the platform is on 60.
 parquet-58 = { package = "parquet", version = "58", optional = true, default-features = false, features = ["arrow", "snap", "zstd", "flate2"] }
 arrow-array-58 = { package = "arrow-array", version = "58", optional = true }

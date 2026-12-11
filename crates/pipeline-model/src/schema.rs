@@ -393,7 +393,7 @@ fn sinks() -> Map<String, Value> {
     out.insert(
         "iceberg".into(),
         json!({ "type": "object", "properties": props(&[
-            ("url", secret("The catalog's URI: a REST endpoint, or a sqlite: or postgres:// URL for a sql catalog.")),
+            ("url", secret("The catalog's URI: a REST endpoint, or a postgres:// URL for a sql catalog.")),
             ("token", secret("Bearer token for a REST catalog.")),
             ("table", text("namespace.table; the namespace is created and the table made from the first run's columns.")),
             ("mode", choice(&["append"], "Only append; a run's rows arrive in one snapshot.")),

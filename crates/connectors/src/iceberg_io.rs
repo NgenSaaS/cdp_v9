@@ -5,8 +5,8 @@
 //! Iceberg data files and added in **one snapshot**: a reader sees all of the
 //! run's rows or none. A run that fails earlier leaves the table untouched.
 //!
-//! - **Catalogs:** `sql` (`SQLite` or `PostgreSQL`; the catalog tables are the
-//!   ones `PyIceberg` and Spark's JDBC catalog use) and `rest` (Polaris,
+//! - **Catalogs:** `sql` (`PostgreSQL`; the catalog tables are the ones
+//!   `PyIceberg` and Spark's JDBC catalog use) and `rest` (Polaris,
 //!   Nessie, Unity, Tabular-compatible servers, `tabulario/iceberg-rest`).
 //! - **Storage:** local files (`file://`) and S3-compatible stores.
 //! - **Schema:** the table is created from the first run's columns. A later
@@ -58,7 +58,7 @@ fn ice(error: &iceberg::Error) -> Diagnostic {
 pub struct IcebergConfig {
     pub catalog_type: String,
     pub catalog_name: String,
-    /// The catalog's URI: a REST endpoint, or a `SQLite` or `PostgreSQL` URL.
+    /// The catalog's URI: a REST endpoint, or a `PostgreSQL` URL.
     pub uri: String,
     pub warehouse: Option<String>,
     pub namespace: NamespaceIdent,
@@ -235,12 +235,17 @@ async fn catalog(config: &IcebergConfig) -> Result<Arc<dyn Catalog>, Diagnostic>
     let name = config.catalog_name.clone();
     if config.catalog_type == "sql" {
         use iceberg_catalog_sql::{SQL_CATALOG_PROP_BIND_STYLE, SqlBindStyle, SqlCatalogBuilder};
-        let style = if config.uri.starts_with("postgres") {
-            SqlBindStyle::DollarNumeric
-        } else {
-            SqlBindStyle::QMark
-        };
-        props.insert(SQL_CATALOG_PROP_BIND_STYLE.into(), style.to_string());
+        if !config.uri.starts_with("postgres") {
+            return Err(problem(
+                "PLAT-ICE-001",
+                "spec.sink.config.url",
+                "a sql catalog is a postgres:// URL (SQLite is not built in)",
+            ));
+        }
+        props.insert(
+            SQL_CATALOG_PROP_BIND_STYLE.into(),
+            SqlBindStyle::DollarNumeric.to_string(),
+        );
         let catalog = SqlCatalogBuilder::default()
             .with_storage_factory(storage)
             .load(name, props)
