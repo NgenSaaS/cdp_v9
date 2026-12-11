@@ -4,6 +4,8 @@
 services:
   postgres:
     image: postgres:17-alpine
+    # Logical decoding for the change-data-capture suite (E11-2).
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=10"]
     environment:
       POSTGRES_USER: platform
       POSTGRES_PASSWORD: platform

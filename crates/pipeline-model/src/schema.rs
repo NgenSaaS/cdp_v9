@@ -149,6 +149,18 @@ fn drift() -> Value {
     )
 }
 
+fn deletes() -> Value {
+    json!({
+        "type": "object",
+        "description": "With keys: a row whose column holds the value deletes its key (change data capture).",
+        "properties": props(&[
+            ("column", text("Column that marks the change (a CDC source's _op).")),
+            ("value", text("Value that means delete.")),
+        ]),
+        "required": ["column", "value"]
+    })
+}
+
 fn database_sink(modes: &[&str], extra: &[(&str, Value)]) -> Value {
     let mut pairs = vec![
         ("url", secret("Connection URL.")),
@@ -213,6 +225,18 @@ fn api_source() -> Value {
         ("timeout_seconds", number("Per-request timeout (default 30).")),
         ("batch_size", number("Records per batch (default 8192).")),
     ]), "required": ["url"] })
+}
+
+fn cdc_source() -> Value {
+    json!({ "type": "object", "properties": props(&[
+        ("url", secret("Connection URL (a role with REPLICATION).")),
+        ("table", text("Table to follow: schema.table (default schema public).")),
+        ("slot", text("Logical replication slot, one per pipeline.")),
+        ("publication", text("Publication that contains the table.")),
+        ("create", json!({ "type": "boolean", "description": "Create the slot and publication when missing (default true)." })),
+        ("max_changes", number("Read at least this many changes, then stop at the next transaction boundary (default 10,000).")),
+        ("batch_size", number("Changes per batch (default 8192).")),
+    ]), "required": ["url", "table", "slot", "publication"] })
 }
 
 fn sources() -> Map<String, Value> {
@@ -306,6 +330,7 @@ fn sources() -> Map<String, Value> {
     );
     out.insert("sftp".into(), sftp);
     out.insert("api".into(), api_source());
+    out.insert("postgresql_cdc".into(), cdc_source());
     out
 }
 
@@ -326,7 +351,7 @@ fn sinks() -> Map<String, Value> {
         "postgresql".into(),
         database_sink(
             &["append", "upsert", "replace"],
-            &[("reconcile", reconcile)],
+            &[("reconcile", reconcile), ("deletes", deletes())],
         ),
     );
     out.insert(

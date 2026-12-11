@@ -54,8 +54,10 @@ impl Drop for Scratch {
 }
 
 fn pipeline(csv: &str, table: &str, keys: &str) -> String {
+    // Tests run in parallel and share a state directory: one lease per table.
+    let name = table.replace('_', "-");
     format!(
-        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: it-load }}\nspec:\n  solution: one-time-ingestion\n  source:\n    connector: csv\n    config: {{ path: '{csv}' }}\n  transformations:\n    - {{ type: filter, field: status, value: ACTIVE }}\n    - type: project\n      mapping: {{ id: id, name: name }}\n  sink:\n    connector: postgresql\n    config: {{ url: 'secret://env/CDP_IT_PG_URL', table: {table}, mode: upsert, keys: [{keys}] }}\n"
+        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: it-load-{name} }}\nspec:\n  solution: one-time-ingestion\n  source:\n    connector: csv\n    config: {{ path: '{csv}' }}\n  transformations:\n    - {{ type: filter, field: status, value: ACTIVE }}\n    - type: project\n      mapping: {{ id: id, name: name }}\n  sink:\n    connector: postgresql\n    config: {{ url: 'secret://env/CDP_IT_PG_URL', table: {table}, mode: upsert, keys: [{keys}] }}\n"
     )
 }
 

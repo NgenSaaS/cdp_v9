@@ -21,6 +21,7 @@ pub mod odbc_io;
 pub mod parquet;
 pub mod pg;
 pub mod postgres;
+pub mod postgres_cdc;
 pub mod reference;
 pub mod registry;
 pub mod secrets;
@@ -41,6 +42,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(csv::CsvConnector))?;
     registry.register(Arc::new(json::JsonConnector))?;
     registry.register(Arc::new(postgres::PostgresConnector))?;
+    registry.register(Arc::new(postgres_cdc::PostgresCdcConnector))?;
     registry.register(Arc::new(mysql::MySqlConnector))?;
     registry.register(Arc::new(sqlserver::SqlServerConnector))?;
     registry.register(Arc::new(odbc::OdbcConnector))?;

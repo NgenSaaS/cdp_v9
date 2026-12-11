@@ -12,6 +12,7 @@
 //!   optionally incrementally (`incremental.column` > `incremental.after`)
 //!   and in parallel partitions over an integer column, all partitions
 //!   reading one exported snapshot.
+pub mod cdc;
 pub mod codec;
 pub mod reconcile;
 pub mod sink;

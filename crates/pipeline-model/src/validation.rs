@@ -397,13 +397,14 @@ fn validate_lean_runtime(p: &Pipeline, options: ValidationOptions, out: &mut Vec
             | "odbc"
             | "sftp"
             | "api"
+            | "postgresql_cdc"
             | "excel"
             | "parquet"
             | "fixed_width"
     ) {
         out.push(Diagnostic::invalid(
             "spec.source.connector",
-            "lean runtime supports csv, json, excel, parquet, fixed_width, postgresql, mysql, sqlserver, odbc, sftp or api sources",
+            "lean runtime supports csv, json, excel, parquet, fixed_width, postgresql, mysql, sqlserver, odbc, sftp, api or postgresql_cdc sources",
         ));
     }
     if !matches!(
