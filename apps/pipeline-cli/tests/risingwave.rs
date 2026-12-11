@@ -441,7 +441,7 @@ spec:
         for _ in 0..60 {
             let columns: Vec<String> = client
                 .query(
-                    "SELECT name FROM rw_catalog.rw_columns c JOIN rw_catalog.rw_relations r ON c.relation_id = r.id WHERE r.name = $1 AND NOT c.is_hidden ORDER BY name",
+                    "SELECT c.name FROM rw_catalog.rw_columns c JOIN rw_catalog.rw_relations r ON c.relation_id = r.id WHERE r.name = $1 AND NOT c.is_hidden ORDER BY c.name",
                     &[&view],
                 )
                 .unwrap()
