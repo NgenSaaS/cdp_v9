@@ -194,11 +194,24 @@ async fn connect(url: &str, security: &Security) -> Result<Client, Diagnostic> {
         };
         builder = builder.sasl_config(config);
     }
-    builder
-        .build()
+    // A listener that never answers (plaintext sent to a TLS port, say) must
+    // not hold the run for ever.
+    tokio::time::timeout(CONNECT_TIMEOUT, builder.build())
         .await
+        .map_err(|_| {
+            problem(
+                "PLAT-KAFKA-002",
+                "kafka",
+                format!(
+                    "cannot connect: no answer within {} s (is the TLS setting right for this port?)",
+                    CONNECT_TIMEOUT.as_secs()
+                ),
+            )
+        })?
         .map_err(|e| problem("PLAT-KAFKA-002", "kafka", format!("cannot connect: {e}")))
 }
+
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 async fn partition(
     client: &Client,
