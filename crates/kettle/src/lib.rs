@@ -13,6 +13,7 @@
 //! - **Credentials:** database connections become `secret://kettle-<name>`
 //!   references. Kettle passwords are never read.
 
+pub mod assess;
 mod calc;
 mod expr;
 mod job;

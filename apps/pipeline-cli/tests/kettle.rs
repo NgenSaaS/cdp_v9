@@ -62,6 +62,53 @@ fn converts_the_estate_and_writes_the_report() {
     let _ = std::fs::remove_dir_all(out);
 }
 
+#[test]
+fn assesses_the_estate_without_converting_it() {
+    let out = std::env::temp_dir().join(format!("cdp-kettle-assess-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let output = Command::new(env!("CARGO_BIN_EXE_pipeline-cli"))
+        .args(["assess-kettle", "--hours-per-point", "1", "--out"])
+        .arg(&out)
+        .arg(estate())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary = String::from_utf8(output.stdout).unwrap();
+    assert!(summary.starts_with("5 files: "), "{summary}");
+    for file in ["assessment.md", "assessment.json", "assessment.csv"] {
+        assert!(out.join(file).exists(), "{file}");
+    }
+    assert!(
+        !out.join("load-orders.yaml").exists(),
+        "an assessment writes no pipelines"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("assessment.json")).unwrap())
+            .unwrap();
+    assert_eq!(json["files"].as_array().unwrap().len(), 5);
+    assert_eq!(json["hours_per_point"], 1.0);
+    let (hours, score) = (
+        json["total_hours"].as_f64().unwrap(),
+        json["total_score"].as_f64().unwrap(),
+    );
+    assert!(
+        (hours - score).abs() < 1e-9,
+        "{hours} hours for {score} points"
+    );
+    let scoring = json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["file"].as_str().unwrap().ends_with("legacy_scoring.ktr"))
+        .unwrap();
+    assert_eq!(scoring["conversion"], "needs_edits");
+    let _ = std::fs::remove_dir_all(out);
+}
+
 #[cfg(feature = "it")]
 #[test]
 fn converted_pipelines_run_against_postgresql() {
