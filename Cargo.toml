@@ -10,6 +10,7 @@ members = [
   "crates/executor-api",
   "crates/executor-native",
   "crates/executor-datafusion",
+  "crates/executor-risingwave",
   "crates/control",
   "crates/kettle",
   "crates/state",

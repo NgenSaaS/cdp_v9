@@ -34,6 +34,7 @@ control = { path = "../../crates/control" }
 kettle = { path = "../../crates/kettle" }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 executor-native = { path = "../../crates/executor-native" }
+executor-risingwave = { path = "../../crates/executor-risingwave" }
 executor-datafusion = { path = "../../crates/executor-datafusion", optional = true }
 planner = { path = "../../crates/planner" }
 pipeline-model = { path = "../../crates/pipeline-model" }

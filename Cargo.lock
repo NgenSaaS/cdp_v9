@@ -2691,6 +2691,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "executor-risingwave"
+version = "0.1.0"
+dependencies = [
+ "connectors",
+ "pipeline-model",
+ "platform-core",
+ "postgres",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "expect-test"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5321,6 +5333,7 @@ dependencies = [
  "datafusion",
  "executor-datafusion",
  "executor-native",
+ "executor-risingwave",
  "jsonschema",
  "jsonwebtoken",
  "kettle",

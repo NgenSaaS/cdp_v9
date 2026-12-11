@@ -658,3 +658,49 @@ Releases are signed multi-arch images on `ghcr.io/ngensaas/cdp`, cut by pushing 
 | `apps/pipeline-cli` | Runner library and the `pipeline` CLI |
 
 `scripts/check-deps.py` enforces the allowed dependency direction in CI.
+
+## Streaming on RisingWave
+
+`pipeline-cli streaming <action> pipeline.yaml --risingwave <url>` runs a continuous
+pipeline inside [RisingWave](https://risingwave.com) instead of the batch executors:
+the platform compiles the document to a `CREATE SOURCE`, a `CREATE MATERIALIZED VIEW`
+and optionally a `CREATE SINK`, and RisingWave keeps them current as messages arrive.
+
+Actions: `explain` (print the SQL, connect to nothing), `deploy`, `status`, `pause`,
+`resume`, `update --from old.yaml` (drop and redeploy; the view is rebuilt from the topic)
+and `drop`. The address is `--risingwave` or `CDP_RISINGWAVE_URL`, and may be a
+`secret://` reference.
+
+```yaml
+spec:
+  lifecycle: continuous
+  state: { checkpoint: true }
+  execution: streaming
+  source:
+    connector: kafka
+    config:
+      url: broker:9092            # as RisingWave reaches it
+      topic: orders
+      columns: { id: bigint, status: varchar, amount: double precision }
+  transformations:
+    - type: aggregate
+      group_by: [status]
+      measures: [{ name: orders, function: count }]
+  sink: { connector: kafka, config: { url: broker:9092, topic: order_counts } }
+```
+
+Objects are named `cdp_<pipeline>_src`, `_mv` and `_sink`. Errors: `PLAT-RW-001` (a name,
+type or setting that cannot be used in SQL), `PLAT-RW-002` (not supported by this
+executor), `PLAT-RW-003` (RisingWave unreachable or refused a statement).
+
+Limits, stated plainly:
+
+- Supported: a Kafka source with declared `columns`; `filter`, `project`, `derive`, `cast`
+  and `aggregate` (count, sum, avg, min, max). No joins, windows or lookups; those stay on
+  the DataFusion executor. A source or sink other than Kafka is refused, except that a
+  `parquet` sink means "keep the view only".
+- An aggregate is written to Kafka as an upsert keyed by `group_by`, so it needs one.
+- `update` rebuilds the view's state from the topic; it does not migrate it.
+- Tested against RisingWave v2.8.5 only in CI (`docker compose --profile it`), not locally,
+  and not against other versions. Golden comparison with the native executor (E11-6) is not
+  done yet.

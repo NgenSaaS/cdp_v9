@@ -160,6 +160,7 @@ pub mod metrics;
 pub mod openlineage;
 pub mod product;
 mod run;
+pub mod streaming;
 pub mod telemetry;
 pub mod templates;
 pub mod views;
