@@ -266,6 +266,44 @@ mod database {
             assert_eq!(refused["diagnostics"][0]["code"], code, "{refused}");
         }
 
+        // A backfill range is checked against the pipeline before it is queued.
+        for (body, code) in [
+            (
+                r#"{"backfill": {"from": "2026-11-01"}}"#,
+                "PLAT-BKF-001", // orders reads a CSV file: nothing to range over
+            ),
+            (r#"{"backfill": {"from": " "}}"#, "PLAT-BKF-003"),
+            (r#"{"backfill": {"to": "2026-12-01"}}"#, "PLAT-PARAM-003"),
+        ] {
+            let (status, refused) =
+                call(&app, "POST", "/v1/pipelines/orders/runs", Some(body), None).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+            assert_eq!(refused["diagnostics"][0]["code"], code, "{refused}");
+        }
+        let incremental = format!(
+            "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: ledger }}\nspec:\n  lifecycle: one_time\n  source: {{ connector: postgresql, config: {{ url: 'postgres://u@localhost/db', table: ledger, incremental: {{ column: updated_at }} }} }}\n  sink: {{ connector: parquet, config: {{ path: '{}/ledger.parquet' }} }}\n",
+            dir.display()
+        );
+        let (status, body) = call(&app, "POST", "/v1/pipelines", Some(&incremental), None).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let (status, queued) = call(
+            &app,
+            "POST",
+            "/v1/pipelines/ledger/runs",
+            Some(r#"{"backfill": {"from": "2026-11-01", "to": "2026-12-01"}}"#),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+        assert_eq!(
+            queued["backfill"],
+            serde_json::json!({"from": "2026-11-01", "to": "2026-12-01"})
+        );
+        assert!(
+            queued.get("parameters").is_none(),
+            "the range is not shown as a parameter: {queued}"
+        );
+
         // Queue a run, and list runs as the CLI does.
         let (status, queued) = call(&app, "POST", "/v1/pipelines/orders/runs", None, None).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{queued}");

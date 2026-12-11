@@ -687,12 +687,23 @@ async fn version(
     ))
 }
 
-/// An optional trigger body: `{"parameters": {"name": "value"}}`.
+/// An optional trigger body: `{"parameters": {"name": "value"}}`, and for a
+/// backfill `"backfill": {"from": "...", "to": "..."}`.
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TriggerBody {
     #[serde(default)]
     parameters: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    backfill: Option<BackfillBody>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackfillBody {
+    from: String,
+    #[serde(default)]
+    to: Option<String>,
 }
 
 async fn trigger(
@@ -700,15 +711,34 @@ async fn trigger(
     Path(name): Path<String>,
     body: axum::body::Bytes,
 ) -> ApiResult {
-    let values = if body.iter().all(u8::is_ascii_whitespace) {
+    let body = if body.iter().all(u8::is_ascii_whitespace) {
         TriggerBody::default()
     } else {
         serde_json::from_slice::<TriggerBody>(&body).map_err(|e| {
-            Diagnostic::invalid("body", format!("expected {{\"parameters\": {{...}}}}: {e}"))
-                .with_code("PLAT-PARAM-003")
+            Diagnostic::invalid(
+                "body",
+                format!(
+                    "expected {{\"parameters\": {{...}}, \"backfill\": {{\"from\": ...}}}}: {e}"
+                ),
+            )
+            .with_code("PLAT-PARAM-003")
         })?
+    };
+    let mut values = body.parameters;
+    if let Some(range) = body.backfill {
+        if range.from.trim().is_empty() {
+            return Err(
+                Diagnostic::invalid("backfill.from", "give the start of the range")
+                    .with_code("PLAT-BKF-003")
+                    .into(),
+            );
+        }
+        crate::Backfill {
+            from: range.from,
+            to: range.to.filter(|to| !to.trim().is_empty()),
+        }
+        .put_into(&mut values);
     }
-    .parameters;
     let checked = with_control(&state, move |c| {
         if let Err(diagnostics) = crate::control_plane::check_trigger(c, &name, &values) {
             return Ok(Err(diagnostics));

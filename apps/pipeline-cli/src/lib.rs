@@ -397,7 +397,27 @@ pub struct Backfill {
     pub to: Option<String>,
 }
 
+/// Job parameter keys that carry a backfill range. The `@` keeps them apart
+/// from pipeline parameters, whose names cannot contain it.
+pub const BACKFILL_FROM: &str = "@backfill.from";
+/// See [`BACKFILL_FROM`].
+pub const BACKFILL_TO: &str = "@backfill.to";
+
 impl Backfill {
+    /// Moves a backfill range out of a job's parameter values.
+    pub fn take_from(values: &mut std::collections::BTreeMap<String, String>) -> Option<Self> {
+        let to = values.remove(BACKFILL_TO);
+        values.remove(BACKFILL_FROM).map(|from| Self { from, to })
+    }
+
+    /// Stores the range in a job's parameter values.
+    pub fn put_into(&self, values: &mut std::collections::BTreeMap<String, String>) {
+        values.insert(BACKFILL_FROM.into(), self.from.clone());
+        if let Some(to) = &self.to {
+            values.insert(BACKFILL_TO.into(), to.clone());
+        }
+    }
+
     /// Points the source at the range instead of the live cursor.
     ///
     /// # Errors

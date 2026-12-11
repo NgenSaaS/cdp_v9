@@ -129,6 +129,7 @@ async function runView(id) {
       h('dt', {}, 'Finished'), h('dd', {}, when(run.finished_at)),
       h('dt', {}, 'Rows read / written'), h('dd', {}, n(run.rows_read) + ' / ' + n(run.rows_written)),
       h('dt', {}, 'Run id'), h('dd', {}, run.run_id || ''),
+      run.backfill ? [h('dt', {}, 'Backfill'), h('dd', {}, run.backfill.from + ' to ' + (run.backfill.to || 'the end'))] : null,
       run.parameters ? [h('dt', {}, 'Parameters'), h('dd', {}, Object.entries(run.parameters).map(([k, v]) => k + '=' + v).join(', '))] : null),
   ];
   if (evidence) {
@@ -214,6 +215,8 @@ async function pipelineView(name) {
       h('dt', {}, 'Hash'), h('dd', {}, p.hash),
       h('dt', {}, 'Schedule'), h('dd', {}, p.schedule ? p.schedule.cron + ' ' + p.schedule.timezone + (p.schedule.enabled ? '' : ' (paused)') : 'none')),
   ];
+  const rangeFrom = h('input', { type: 'text', placeholder: 'from (inclusive)' });
+  const rangeTo = h('input', { type: 'text', placeholder: 'to (exclusive, optional)' });
   if (can('operator')) {
     parts.push(h('h2', {}, 'Actions'));
     parts.push(h('div', { class: 'row' }, params));
@@ -231,6 +234,21 @@ async function pipelineView(name) {
       p.schedule ? (p.schedule.enabled
         ? act('Pause schedule', () => post('/v1/pipelines/' + encodeURIComponent(name) + '/pause'))
         : act('Resume schedule', () => post('/v1/pipelines/' + encodeURIComponent(name) + '/resume'))) : null));
+  }
+  if (can('operator')) {
+    parts.push(h('h3', {}, 'Backfill'));
+    parts.push(h('p', { class: 'mute' }, 'Reloads a range of the incremental cursor without moving the live position. The source must be incremental and a database sink needs keys.'));
+    parts.push(h('div', { class: 'row' }, rangeFrom, rangeTo,
+      h('button', { onclick: async (e) => {
+        e.target.disabled = true;
+        try {
+          if (!rangeFrom.value.trim()) throw new Error('give the start of the range');
+          const backfill = { from: rangeFrom.value.trim() };
+          if (rangeTo.value.trim()) backfill.to = rangeTo.value.trim();
+          const job = await post('/v1/pipelines/' + encodeURIComponent(name) + '/runs', JSON.stringify({ backfill }));
+          location.hash = '#/run/' + job.id;
+        } catch (err) { showError(err); e.target.disabled = false; }
+      } }, 'Backfill')));
   }
   parts.push(h('h2', {}, 'Plan'));
   if (plan) {

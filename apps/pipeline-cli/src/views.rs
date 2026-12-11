@@ -126,8 +126,12 @@ pub fn job(j: &JobRow, artifacts: Option<&[ArtifactRow]>) -> Value {
         "started_at": j.started_at.map(|t| t.to_rfc3339()),
         "finished_at": j.finished_at.map(|t| t.to_rfc3339()),
     });
-    if !j.parameters.is_empty() {
-        value["parameters"] = json!(j.parameters);
+    let mut parameters = j.parameters.clone();
+    if let Some(range) = crate::Backfill::take_from(&mut parameters) {
+        value["backfill"] = json!({ "from": range.from, "to": range.to });
+    }
+    if !parameters.is_empty() {
+        value["parameters"] = json!(parameters);
     }
     if let Some(artifacts) = artifacts {
         value["artifacts"] = artifacts
