@@ -313,6 +313,20 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/datasets/{id}", get(dataset))
         .route("/v1/datasets/{id}/lineage", get(lineage))
         .route_layer(middleware::from_fn_with_state(state.clone(), guard))
+        // The console's own files: no data, so no token; every call the page
+        // makes to /v1 carries the signed-in user's.
+        .route(
+            "/console",
+            get(|| async { console("text/html; charset=utf-8", CONSOLE_HTML) }),
+        )
+        .route(
+            "/console/app.js",
+            get(|| async { console("text/javascript; charset=utf-8", CONSOLE_JS) }),
+        )
+        .route(
+            "/console/app.css",
+            get(|| async { console("text/css; charset=utf-8", CONSOLE_CSS) }),
+        )
         .fallback(|| async {
             ApiError::from(
                 Diagnostic::invalid("path", "no such route; see /v1/openapi.json")
@@ -768,6 +782,30 @@ async fn artifact(State(state): State<Shared>, Path((id, name)): Path<(i64, Stri
         artifact.content,
     )
         .into_response())
+}
+
+const CONSOLE_HTML: &str = include_str!("console/index.html");
+const CONSOLE_JS: &str = include_str!("console/app.js");
+const CONSOLE_CSS: &str = include_str!("console/app.css");
+
+/// A console file. Scripts may come only from this origin; evidence pages
+/// are shown in a sandboxed frame from a blob made by the console.
+fn console(media_type: &'static str, body: &'static str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, media_type),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+                 connect-src 'self'; frame-src blob:; img-src 'self' data:; base-uri 'none'; \
+                 form-action 'none'; frame-ancestors 'none'",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 /// Serves the API on `listen` until interrupted.
