@@ -3,23 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Data platform console</title>
 <meta name="color-scheme" content="dark light">
+<title>Zorvek Labs · Data platform console</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/console/app.css">
 </head>
 <body>
-<header>
-  <strong class="brand">zorvek <span>Labs</span></strong>
-  <nav id="nav">
-    <a href="#/runs">Runs</a>
-    <a href="#/pipelines">Pipelines</a>
-    <a href="#/datasets">Datasets</a>
-  </nav>
-  <button id="theme" type="button" aria-label="Switch colour theme"></button>
-  <span id="who"></span>
-</header>
-<main id="view"><p>Loading…</p></main>
+<div class="app" id="app">
+  <aside class="side" id="side" aria-label="Main">
+    <a class="brand" href="#/"><span class="bt">zorvek <b>Labs</b><small>DATA PLATFORM</small></span></a>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot"><button id="collapse" type="button" aria-label="Collapse sidebar">«  <span class="lbl">Collapse</span></button></div>
+  </aside>
+  <div class="mainc">
+    <header class="top">
+      <button id="burger" type="button" aria-label="Open menu">Menu</button>
+      <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"></nav>
+      <span class="sp"></span>
+      <button class="srch" id="srch" type="button" aria-label="Search and jump (Ctrl K)"><span>Search</span><span class="kbd lbl2">Ctrl K</span></button>
+      <span class="chip" id="health" role="status">Checking…</span>
+      <button id="theme" type="button" aria-label="Switch colour theme"></button>
+      <span id="who"></span>
+    </header>
+    <main id="view"><p>Loading…</p></main>
+  </div>
+</div>
+<div class="ov" id="ov"><div class="cmdk" role="dialog" aria-modal="true" aria-label="Jump to"><input type="text" id="cmdq" placeholder="Jump to a page, pipeline or run number…" aria-label="Jump to" autocomplete="off"><ul id="cmdl" role="listbox"></ul></div></div>
 <script src="/console/app.js"></script>
 </body>
 </html>

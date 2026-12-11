@@ -139,29 +139,57 @@ async function login(message) {
 const can = (least) => ['viewer', 'operator', 'engineer', 'admin'].indexOf(role) >= ['viewer', 'operator', 'engineer', 'admin'].indexOf(least);
 
 function table(headers, rows, onclick) {
-  return h('table', {}, h('thead', {}, h('tr', {}, headers.map((x) => h('th', {}, x)))),
+  const t = h('table', { class: 'rt' }, h('thead', {}, h('tr', {}, headers.map((x) => h('th', {}, x)))),
     h('tbody', {}, rows.map((r) => {
-      const tr = h('tr', onclick ? { class: 'click' } : {}, r.cells.map((c) => h('td', {}, c)));
-      if (onclick) tr.addEventListener('click', () => onclick(r));
+      const tr = h('tr', onclick ? { class: 'click' } : {}, r.cells.map((c, i) => h('td', { 'data-l': headers[i] }, c)));
+      if (onclick) {
+        tr.tabIndex = 0;
+        tr.addEventListener('click', () => onclick(r));
+        tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') onclick(r); });
+      }
       return tr;
     })));
+  return h('div', { class: 'pn' }, h('div', { class: 'twrap' }, t));
 }
 
 function showError(error) {
-  view.replaceChildren(h('div', { class: 'error' }, error.message));
+  view.replaceChildren(h('div', { class: 'error' }, error.message),
+    h('div', { class: 'row' }, h('button', { onclick: route }, 'Retry')));
+}
+
+function loading() {
+  view.replaceChildren(h('div', { class: 'sk', style: 'width:30%;height:26px' }), h('div', { class: 'sk', style: 'width:100%;height:96px' }), h('div', { class: 'sk', style: 'width:100%;height:160px' }));
 }
 
 // --- runs -----------------------------------------------------------------
 
+const STATE_GROUPS = { all: null, active: ['queued', 'running', 'retrying'], failed: ['failed', 'dead'], succeeded: ['succeeded'] };
+
 async function runsView(filter) {
   const q = filter ? '?pipeline=' + encodeURIComponent(filter) + '&limit=100' : '?limit=100';
   const runs = await get('/v1/runs' + q);
-  const box = h('input', { type: 'text', placeholder: 'Filter by pipeline', value: filter || '' });
+  const box = h('input', { type: 'text', placeholder: 'Filter by pipeline (Enter)', value: filter || '', 'aria-label': 'Filter by pipeline' });
   box.addEventListener('keydown', (e) => { if (e.key === 'Enter') location.hash = '#/runs' + (box.value ? '/?p=' + encodeURIComponent(box.value) : ''); });
-  view.replaceChildren(h('h1', {}, 'Runs'), h('div', { class: 'row' }, box),
-    runs.length ? table(['Run', 'Pipeline', 'State', 'Rows read', 'Rows written', 'Started', 'Reason'],
-      runs.map((r) => ({ id: r.id, cells: ['#' + r.id, r.pipeline + ' v' + r.version, badge(r.state), n(r.rows_read), n(r.rows_written), when(r.started_at || r.created_at), r.reason] })),
-      (r) => { location.hash = '#/run/' + r.id; }) : h('p', { class: 'mute' }, 'No runs yet.'));
+  const list = h('div', {});
+  let group = 'all';
+  const draw = () => {
+    const keep = STATE_GROUPS[group];
+    const rows = runs.filter((r) => !keep || keep.includes(r.state));
+    list.replaceChildren(rows.length
+      ? table(['Run', 'Pipeline', 'State', 'Rows read', 'Rows written', 'Started', 'Reason'],
+        rows.map((r) => ({ id: r.id, cells: ['#' + r.id, r.pipeline + ' v' + r.version, badge(r.state), n(r.rows_read), n(r.rows_written), when(r.started_at || r.created_at), r.reason] })),
+        (r) => { location.hash = '#/run/' + r.id; })
+      : h('div', { class: 'empty' }, runs.length ? 'No runs in this state.' : 'No runs yet. Register a pipeline and start one with the CLI or the API.'));
+  };
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Filter by state' }, Object.keys(STATE_GROUPS).map((k) => {
+    const b = h('button', { type: 'button', 'aria-pressed': k === 'all' ? 'true' : 'false', onclick: () => {
+      group = k; for (const x of seg.children) x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); draw();
+    } }, k[0].toUpperCase() + k.slice(1));
+    return b;
+  }));
+  view.replaceChildren(h('h1', {}, 'Runs'), h('p', { class: 'lead' }, 'Every pipeline execution, newest first. The list refreshes while anything is running.'),
+    h('div', { class: 'row' }, box, seg), list);
+  draw();
   // Keep the list current while anything is queued or running.
   if (runs.some((r) => ['queued', 'running', 'retrying'].includes(r.state))) timer = setTimeout(route, 3000);
 }
@@ -424,19 +452,192 @@ async function datasetView(id) {
 
 // --- routing ----------------------------------------------------------------
 
+// --- shell: sidebar, breadcrumbs, jump palette ------------------------------
+
+const app = document.getElementById('app');
+const svgNs = 'http://www.w3.org/2000/svg';
+const svgEl = (name, attrs, text) => {
+  const e = document.createElementNS(svgNs, name);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+};
+const ICONS = {
+  home: 'M3 11l9-8 9 8M5 10v10h14V10',
+  runs: 'M5 4l14 8-14 8z',
+  pipes: 'M4 6h6v4H4zM14 14h6v4h-6zM10 8h4v8h0M7 10v0',
+  data: 'M4 6c0-2 16-2 16 0v12c0 2-16 2-16 0zM4 12c0 2 16 2 16 0',
+};
+const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(svgEl('path', { d })); return s; };
+const NAV = [
+  ['WORKSPACE', [['Command Center', '#/', 'home'], ['Runs', '#/runs', 'runs']]],
+  ['DATA', [['Pipelines', '#/pipelines', 'pipes'], ['Datasets', '#/datasets', 'data']]],
+];
+function buildNav() {
+  const nav = document.getElementById('nav');
+  nav.replaceChildren(...NAV.flatMap(([group, items]) => [
+    h('div', { class: 'ng' }, group),
+    ...items.map(([label, href, ic]) => h('a', { class: 'ni', href, title: label }, icon(ICONS[ic]), h('span', { class: 'lbl' }, label))),
+  ]));
+}
+function markNav(section) {
+  for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('on', a.getAttribute('href') === section);
+}
+function crumbs(...items) {
+  const box = document.getElementById('crumbs');
+  box.replaceChildren(...items.flatMap(([label, href], i) => {
+    const last = i === items.length - 1;
+    const node = last ? h('b', { 'aria-current': 'page' }, label) : h('a', { href }, label);
+    return i ? [h('span', {}, '/'), node] : [node];
+  }));
+}
+function setCollapsed(on) {
+  app.classList.toggle('collapsed', on);
+  try { localStorage.setItem('cdp-collapsed', on ? '1' : '0'); } catch (e) { /* keep for this page */ }
+}
+try { if (localStorage.getItem('cdp-collapsed') === '1') app.classList.add('collapsed'); } catch (e) { /* ignore */ }
+document.getElementById('collapse').addEventListener('click', () => setCollapsed(!app.classList.contains('collapsed')));
+document.getElementById('burger').addEventListener('click', () => app.classList.toggle('navopen'));
+document.getElementById('nav').addEventListener('click', () => app.classList.remove('navopen'));
+
+let known = { at: 0, pipelines: [] };
+async function jumpTargets(query) {
+  const base = NAV.flatMap(([, items]) => items.map(([label, href]) => ({ label, href, hint: 'Page' })));
+  if (Date.now() - known.at > 30000) {
+    try { known = { at: Date.now(), pipelines: (await get('/v1/pipelines')).map((p) => p.name) }; } catch (e) { /* keep the old list */ }
+  }
+  const all = base.concat(known.pipelines.map((p) => ({ label: p, href: '#/pipelines/' + encodeURIComponent(p), hint: 'Pipeline' })));
+  const run = /^#?(\d+)$/.exec(query.trim());
+  if (run) all.unshift({ label: 'Run #' + run[1], href: '#/run/' + run[1], hint: 'Run' });
+  const q = query.trim().toLowerCase();
+  return all.filter((t) => !q || t.label.toLowerCase().includes(q)).slice(0, 12);
+}
+const ov = document.getElementById('ov');
+const cmdq = document.getElementById('cmdq');
+const cmdl = document.getElementById('cmdl');
+let hits = [], hot = 0;
+function paintHits() {
+  cmdl.replaceChildren(...(hits.length ? hits.map((t, i) => {
+    const li = h('li', { role: 'option', 'aria-selected': i === hot ? 'true' : 'false' }, h('span', {}, t.label), h('span', { class: 'mute' }, t.hint));
+    li.addEventListener('click', () => go(t));
+    return li;
+  }) : [h('li', { class: 'mute' }, 'Nothing matches.')]));
+}
+function go(t) { closeJump(); location.hash = t.href; }
+async function refreshHits() { hits = await jumpTargets(cmdq.value); hot = 0; paintHits(); }
+function openJump() { ov.classList.add('open'); cmdq.value = ''; refreshHits(); cmdq.focus(); }
+function closeJump() { ov.classList.remove('open'); }
+cmdq.addEventListener('input', refreshHits);
+cmdq.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { hot = Math.min(hits.length - 1, hot + 1); paintHits(); e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { hot = Math.max(0, hot - 1); paintHits(); e.preventDefault(); }
+  else if (e.key === 'Enter' && hits[hot]) go(hits[hot]);
+});
+ov.addEventListener('mousedown', (e) => { if (e.target === ov) closeJump(); });
+document.getElementById('srch').addEventListener('click', openJump);
+document.addEventListener('keydown', (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target.tagName || ''));
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openJump(); }
+  else if (e.key === 'Escape') closeJump();
+  else if (!typing && e.key === '/') { e.preventDefault(); openJump(); }
+  else if (!typing && e.key === '[') setCollapsed(!app.classList.contains('collapsed'));
+});
+
+// --- command center -----------------------------------------------------------
+
+const FAILED = ['failed', 'dead'], ACTIVE = ['queued', 'running', 'retrying'];
+const median = (xs) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+const seconds = (s) => (s == null ? '–' : s < 1 ? '< 1 s' : s < 90 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min');
+const kpi = (label, value, detail, href) => h(href ? 'a' : 'div', href ? { class: 'kpi', href } : { class: 'kpi' },
+  h('div', { class: 'l' }, label), h('div', { class: 'v' }, value), h('div', { class: 'd' }, detail || ''));
+
+function hbars(rows) {
+  const top = Math.max(1, ...rows.map((r) => r.v));
+  return h('div', {}, rows.length ? rows.map((r) => h('div', { class: 'hb' }, h('span', { class: 'mute' }, r.l),
+    h('span', { class: 't' }, h('i', { style: 'width:' + (r.v / top * 100) + '%' })), h('span', { class: 'mono', style: 'text-align:right' }, n(r.v)))) : h('p', { class: 'mute' }, 'No data yet.'));
+}
+
+function rowsChart(runs) {
+  // Bars: rows written by each finished run, oldest to newest. A bar is red when the run failed.
+  const done = runs.filter((r) => r.finished_at).slice(0, 40).reverse();
+  if (!done.length) return h('p', { class: 'mute' }, 'No finished runs yet.');
+  const W = 720, H = 170, pad = 28, top = Math.max(1, ...done.map((r) => r.rows_written || 0));
+  const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', role: 'img', 'aria-label': 'Rows written by recent finished runs' });
+  svg.append(svgEl('line', { class: 'ax', x1: pad, y1: H - 20, x2: W, y2: H - 20 }));
+  svg.append(svgEl('text', { class: 'ax', x: 0, y: 12 }, n(top)));
+  const bw = (W - pad) / done.length;
+  done.forEach((r, i) => {
+    const hh = Math.max(2, ((r.rows_written || 0) / top) * (H - 40));
+    const bar = svgEl('rect', { class: 'bar' + (FAILED.includes(r.state) ? ' fail' : ''), x: pad + i * bw + 1, y: H - 20 - hh, width: Math.max(2, bw - 3), height: hh });
+    bar.append(svgEl('title', {}, '#' + r.id + ' ' + r.pipeline + ': ' + n(r.rows_written || 0) + ' rows, ' + r.state));
+    svg.append(bar);
+  });
+  svg.append(svgEl('text', { class: 'ax', x: pad, y: H - 5 }, 'older'), svgEl('text', { class: 'ax', x: W - 30, y: H - 5 }, 'newer'));
+  return svg;
+}
+
+async function commandCenter() {
+  const settle = (p) => p.then((v) => v, () => null);
+  const [runs, pipelines, datasets] = await Promise.all([settle(get('/v1/runs?limit=200')), settle(get('/v1/pipelines')), settle(get('/v1/datasets'))]);
+  if (!runs) throw new Error('The run list could not be loaded.');
+  const count = (s) => runs.filter((r) => s.includes(r.state)).length;
+  const failed = count(FAILED), active = count(ACTIVE), ok = count(['succeeded']);
+  const troubled = runs.filter((r) => FAILED.includes(r.state) || (r.error && ACTIVE.includes(r.state)));
+  const finished = ok + failed;
+  const written = runs.reduce((a, r) => a + (r.rows_written || 0), 0);
+  const durations = runs.filter((r) => r.started_at && r.finished_at && r.state === 'succeeded').map((r) => (Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000).filter((x) => x >= 0);
+  const health = document.getElementById('health');
+  health.className = 'chip' + (troubled.length ? ' warn' : '');
+  health.textContent = troubled.length ? troubled.length + ' run' + (troubled.length > 1 ? 's' : '') + ' with errors' : 'No errors in recent runs';
+  const byPipeline = {};
+  runs.forEach((r) => { byPipeline[r.pipeline] = (byPipeline[r.pipeline] || 0) + 1; });
+  const attention = troubled.slice(0, 5);
+  const scheduled = (pipelines || []).filter((p) => p.schedule && p.schedule.enabled && p.schedule.next_fire_at).sort((a, b) => a.schedule.next_fire_at.localeCompare(b.schedule.next_fire_at)).slice(0, 5);
+  view.replaceChildren(
+    h('h1', {}, 'Command Center'),
+    h('p', { class: 'lead' }, 'Counts come from the latest ' + runs.length + ' runs' + (runs.length === 200 ? ' (the most the page loads)' : '') + '.'),
+    h('div', { class: 'grid g4' },
+      kpi('Runs loaded', n(runs.length), 'Open the full list', '#/runs'),
+      kpi('Success rate', finished ? Math.round(ok / finished * 100) + '%' : '–', ok + ' of ' + finished + ' finished'),
+      kpi('Failed', n(failed), troubled.length > failed ? (troubled.length - failed) + ' more retrying after errors' : failed ? 'Needs attention' : 'None', '#/runs'),
+      kpi('Active', n(active), 'Queued, running or retrying'),
+      kpi('Rows written', n(written), 'Across loaded runs'),
+      kpi('Typical duration', seconds(median(durations)), 'Median of successful runs'),
+      kpi('Pipelines', pipelines ? n(pipelines.length) : '–', pipelines ? 'Registered' : 'Not permitted or unavailable', '#/pipelines'),
+      kpi('Datasets', datasets ? n(datasets.length) : '–', datasets ? 'In the catalog' : 'Not permitted or unavailable', '#/datasets')),
+    h('div', { class: 'grid g2', style: 'margin-top:12px' },
+      h('div', { class: 'pn' }, h('h3', {}, 'Rows written by recent runs'), h('div', { class: 'pb' }, rowsChart(runs))),
+      h('div', { class: 'pn' }, h('h3', {}, 'Runs by pipeline'), h('div', { class: 'pb' },
+        hbars(Object.entries(byPipeline).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([l, v]) => ({ l, v })))))),
+    h('div', { class: 'grid g2' },
+      h('div', { class: 'pn' }, h('h3', {}, 'Needs attention'), attention.length
+        ? table(['Run', 'Pipeline', 'State', 'When'], attention.map((r) => ({ id: r.id, cells: ['#' + r.id, r.pipeline, badge(r.state), when(r.finished_at || r.created_at)] })), (r) => { location.hash = '#/run/' + r.id; })
+        : h('div', { class: 'pb mute' }, 'No failed or erroring runs. ✓')),
+      h('div', { class: 'pn' }, h('h3', {}, 'Next scheduled'), scheduled.length
+        ? table(['Pipeline', 'Cron', 'Next run'], scheduled.map((p) => ({ name: p.name, cells: [p.name, p.schedule.cron, when(p.schedule.next_fire_at)] })), (r) => { location.hash = '#/pipelines/' + encodeURIComponent(r.name); })
+        : h('div', { class: 'pb mute' }, 'Nothing is scheduled.'))),
+    h('h2', {}, 'Latest runs'),
+    runs.length ? table(['Run', 'Pipeline', 'State', 'Rows written', 'Started'], runs.slice(0, 8).map((r) => ({ id: r.id, cells: ['#' + r.id, r.pipeline + ' v' + r.version, badge(r.state), n(r.rows_written), when(r.started_at || r.created_at)] })), (r) => { location.hash = '#/run/' + r.id; })
+      : h('div', { class: 'empty' }, 'No runs yet. Register a pipeline and start one with the CLI or the API.'));
+  if (active) timer = setTimeout(route, 5000);
+}
+
 async function route() {
   clearTimeout(timer);
   if (!token && !(await open())) return login();
-  const hash = location.hash || '#/runs';
+  const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('on', hash.startsWith(a.getAttribute('href')) || (a.getAttribute('href') === '#/runs' && parts[0] === 'run'));
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : '#/';
+  markNav(section);
+  loading();
   try {
-    if (parts[0] === 'run' && parts[1]) await runView(parts[1]);
-    else if (parts[0] === 'pipelines' && parts[1]) await pipelineView(parts[1]);
-    else if (parts[0] === 'pipelines') await pipelinesView();
-    else if (parts[0] === 'datasets' && parts[1]) await datasetView(parts[1]);
-    else if (parts[0] === 'datasets') await datasetsView();
-    else await runsView(new URLSearchParams((parts[1] || '').replace(/^\?/, '')).get('p'));
+    if (parts[0] === 'run' && parts[1]) { crumbs(['Workspace', '#/'], ['Runs', '#/runs'], ['Run #' + parts[1]]); await runView(parts[1]); }
+    else if (parts[0] === 'pipelines' && parts[1]) { crumbs(['Data', '#/pipelines'], ['Pipelines', '#/pipelines'], [parts[1]]); await pipelineView(parts[1]); }
+    else if (parts[0] === 'pipelines') { crumbs(['Data', '#/pipelines'], ['Pipelines']); await pipelinesView(); }
+    else if (parts[0] === 'datasets' && parts[1]) { crumbs(['Data', '#/datasets'], ['Datasets', '#/datasets'], ['Dataset ' + parts[1]]); await datasetView(parts[1]); }
+    else if (parts[0] === 'datasets') { crumbs(['Data', '#/datasets'], ['Datasets']); await datasetsView(); }
+    else if (parts[0] === 'runs') { crumbs(['Workspace', '#/'], ['Runs']); await runsView(new URLSearchParams((parts[1] || '').replace(/^\?/, '')).get('p')); }
+    else { crumbs(['Workspace', '#/'], ['Command Center']); await commandCenter(); }
   } catch (error) {
     if (error.status === 401) { forget(); login('The API refused the token. Sign in again.'); }
     else showError(error);
@@ -468,5 +669,6 @@ async function start() {
   }
 }
 
+buildNav();
 window.addEventListener('hashchange', route);
 start();
