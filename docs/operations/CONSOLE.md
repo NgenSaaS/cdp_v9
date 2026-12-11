@@ -36,7 +36,7 @@ The buttons are shown to operators and above; the API enforces the role regardle
 
 A backfill is queued as a run whose range travels with the job (`backfill: {from, to}` in the trigger body). The API checks the range against the current version before queuing, with the same refusals as `pipeline-cli backfill` (`PLAT-BKF-001`/`-002`), and the worker applies it like the CLI does; the run page shows the range. It holds its own lease, so the live schedule keeps running.
 
-**Logs:** a run's logs are not stored in the control database, so the run view shows the evidence and the error the worker recorded, not a log stream.
+**Logs:** a worker keeps each run's log with its job (`GET /v1/runs/{id}/logs?after=N`; at most 5000 lines of 4000 bytes) and the run page shows it, refreshing while the run is queued or running. The log holds the job claim, backfill range, stage timings, diagnostics and outcome: names, counts and redacted messages, never secrets. It is a run log, not captured process output, and stage lines are written when the run ends, not as each stage finishes. Runs from before this change, and runs started by the CLI directly, have no log.
 
 ## Security
 

@@ -196,6 +196,16 @@ ALTER TABLE {s}.jobs ADD COLUMN parameters jsonb NOT NULL DEFAULT '{}';
     r"
 ALTER TABLE {s}.pipeline_versions ADD COLUMN promoted_from text;
 ",
+    r"
+CREATE TABLE {s}.job_logs (
+    id bigserial PRIMARY KEY,
+    job_id bigint NOT NULL REFERENCES {s}.jobs (id) ON DELETE CASCADE,
+    at timestamptz NOT NULL DEFAULT now(),
+    level text NOT NULL,
+    message text NOT NULL
+);
+CREATE INDEX job_logs_job ON {s}.job_logs (job_id, id);
+",
 ];
 
 impl Control {

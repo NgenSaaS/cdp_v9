@@ -104,6 +104,19 @@ async function evidenceFrame(id, name) {
   return h('iframe', { sandbox: '', src: URL.createObjectURL(blob), title: 'Evidence' });
 }
 
+async function runLog(id) {
+  // The run's log lines, oldest first; read in pages until the end.
+  const lines = [];
+  let after = 0;
+  for (let i = 0; i < 10; i++) {
+    const page = await get('/v1/runs/' + id + '/logs?after=' + after + '&limit=1000');
+    lines.push(...page.lines);
+    if (page.lines.length < 1000) break;
+    after = page.next;
+  }
+  return lines;
+}
+
 async function runView(id) {
   const run = await get('/v1/runs/' + id);
   const names = (run.artifacts || []).map((a) => a.name);
@@ -132,6 +145,12 @@ async function runView(id) {
       run.backfill ? [h('dt', {}, 'Backfill'), h('dd', {}, run.backfill.from + ' to ' + (run.backfill.to || 'the end'))] : null,
       run.parameters ? [h('dt', {}, 'Parameters'), h('dd', {}, Object.entries(run.parameters).map(([k, v]) => k + '=' + v).join(', '))] : null),
   ];
+  parts.push(h('h2', {}, 'Log'));
+  let logLines = [];
+  try { logLines = await runLog(id); } catch (e) { logLines = []; }
+  parts.push(logLines.length
+    ? h('pre', { class: 'log' }, logLines.map((l) => (l.at || '').slice(11, 19) + ' ' + (l.level || '').toUpperCase().padEnd(5) + ' ' + l.message).join('\n'))
+    : h('p', { class: 'mute' }, 'No log lines yet. Runs started by a worker keep their log; a run from before logs were kept has none.'));
   if (evidence) {
     const failedRules = (evidence.quality || []).filter((r) => r.failed > 0);
     parts.push(h('h2', {}, 'Diagnosis'));

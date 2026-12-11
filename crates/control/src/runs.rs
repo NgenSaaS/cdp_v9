@@ -204,4 +204,81 @@ impl Control {
             })
             .ok_or_else(|| not_found("artifact", format!("job {job} kept no artifact {name}")))
     }
+
+    /// Appends one line to a job's log. A job keeps at most [`MAX_LOG_LINES`]
+    /// lines and each is cut at [`MAX_LOG_BYTES`]; past the limit lines are
+    /// dropped (the last kept line says so).
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn append_log(&mut self, job: i64, level: &str, message: &str) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        let mut end = message.len().min(MAX_LOG_BYTES);
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        let message = &message[..end];
+        let count: i64 = self
+            .client
+            .query_one(
+                &format!("SELECT count(*) FROM {s}.job_logs WHERE job_id = $1"),
+                &[&job],
+            )
+            .map_err(|e| db_error("append_log", &e))?
+            .get(0);
+        let (level, message) = match count {
+            n if n < MAX_LOG_LINES => (level, message),
+            n if n == MAX_LOG_LINES => ("warn", "log limit reached: later lines are not kept"),
+            _ => return Ok(()),
+        };
+        self.client
+            .execute(
+                &format!("INSERT INTO {s}.job_logs (job_id, level, message) VALUES ($1, $2, $3)"),
+                &[&job, &level, &message],
+            )
+            .map_err(|e| db_error("append_log", &e))?;
+        Ok(())
+    }
+
+    /// A job's log lines after `after` (a line id; 0 for the start), oldest
+    /// first, at most `limit`.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn logs(&mut self, job: i64, after: i64, limit: i64) -> Result<Vec<LogRow>, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT id, at, level, message FROM {s}.job_logs
+                     WHERE job_id = $1 AND id > $2 ORDER BY id LIMIT $3"
+                ),
+                &[&job, &after, &limit.clamp(1, 1000)],
+            )
+            .map_err(|e| db_error("logs", &e))?;
+        Ok(rows
+            .iter()
+            .map(|row| LogRow {
+                id: row.get(0),
+                at: row.get(1),
+                level: row.get(2),
+                message: row.get(3),
+            })
+            .collect())
+    }
+}
+
+/// Lines a job may keep in its log.
+pub const MAX_LOG_LINES: i64 = 5000;
+/// Longest kept line, in bytes.
+pub const MAX_LOG_BYTES: usize = 4000;
+
+/// One line of a job's log.
+#[derive(Clone, Debug)]
+pub struct LogRow {
+    pub id: i64,
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub level: String,
+    pub message: String,
 }

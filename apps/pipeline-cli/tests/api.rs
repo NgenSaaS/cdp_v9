@@ -334,6 +334,33 @@ mod database {
                 .unwrap()
                 .unwrap();
         assert_eq!(done.succeeded, 1);
+        // The worker kept the run's log with the job, readable in pages.
+        let (status, log) = call(&app, "GET", &format!("/v1/runs/{id}/logs"), None, None).await;
+        assert_eq!(status, StatusCode::OK, "{log}");
+        let text: Vec<String> = log["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["message"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(
+            text.iter().any(|l| l.contains("claimed by api-it")),
+            "{text:?}"
+        );
+        assert!(text.iter().any(|l| l.contains("run succeeded")), "{text:?}");
+        assert_eq!(log["done"], true, "all lines returned: {log}");
+        let first = log["lines"][0]["id"].as_i64().unwrap();
+        let (_, rest) = call(
+            &app,
+            "GET",
+            &format!("/v1/runs/{id}/logs?after={first}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(rest["lines"].as_array().unwrap().len(), text.len() - 1);
+        let (status, _) = call(&app, "GET", "/v1/runs/999999/logs", None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, run) = call(&app, "GET", &format!("/v1/runs/{id}"), None, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(run["state"], "succeeded", "{run}");

@@ -679,11 +679,17 @@
                   "backfill": {
                     "type": "object",
                     "description": "Run over a range of the incremental cursor instead of from the committed position (as `pipeline-cli backfill`): from is inclusive, to is exclusive and optional. The source must be incremental and a database sink needs keys; otherwise PLAT-BKF-001 or PLAT-BKF-002.",
-                    "required": ["from"],
+                    "required": [
+                      "from"
+                    ],
                     "additionalProperties": false,
                     "properties": {
-                      "from": { "type": "string" },
-                      "to": { "type": "string" }
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
                     }
                   }
                 }
@@ -1595,6 +1601,125 @@
             }
           }
         }
+      }
+    },
+    "/v1/runs/{id}/logs": {
+      "get": {
+        "operationId": "runLogs",
+        "summary": "A run's log lines after a position (poll with `next` until `done`)",
+        "description": "Lines are kept with the job: at most 5000, each cut at 4000 bytes. They carry names, counts and redacted diagnostics, never secrets.",
+        "tags": [
+          "runs"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Return lines with a larger id."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "At most this many lines (1 to 1000, default 500)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Log lines.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "at": {
+                            "type": "string"
+                          },
+                          "level": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "next": {
+                      "type": "integer"
+                    },
+                    "done": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The control database or the identity provider is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role is below viewer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        },
+        "x-required-role": "viewer"
       }
     }
   },

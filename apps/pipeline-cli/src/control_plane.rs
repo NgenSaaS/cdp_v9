@@ -209,9 +209,30 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
     };
     let mut values = job.parameters.clone();
     let backfill = crate::Backfill::take_from(&mut values);
+    // The run's lines go to the job's log as they happen, on their own
+    // connection so a slow write never blocks the heartbeat.
+    let log = db.connect().ok().map(|connection| {
+        let connection = std::sync::Mutex::new(connection);
+        let job_id = job.id;
+        crate::RunLog(Arc::new(move |level, message| {
+            if let Ok(mut c) = connection.lock() {
+                let _ = c.append_log(job_id, level, message);
+            }
+        }))
+    });
+    if let Some(log) = &log {
+        (log.0)(
+            "info",
+            &format!(
+                "job {} claimed by {} (attempt {} of {})",
+                job.id, options.id, job.attempt, job.max_attempts
+            ),
+        );
+    }
     let run = RunOptions {
         job_id: Some(job.id),
         backfill,
+        log,
         // The fire time, not the clock: a retry renders the same values.
         parameters: crate::RunParameters {
             values,

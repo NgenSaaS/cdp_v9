@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 22] = [
+pub const ROUTES: [Route; 23] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/metrics", Permission::Metrics, None),
@@ -110,6 +110,7 @@ pub const ROUTES: [Route; 22] = [
         Permission::Read,
         None,
     ),
+    route("get", "/v1/runs/{id}/logs", Permission::Read, None),
     route("get", "/v1/audit", Permission::Audit, Some("audit.read")),
     route("get", "/v1/datasets", Permission::Read, None),
     route("get", "/v1/datasets/{id}", Permission::Read, None),
@@ -308,6 +309,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/runs/{id}", get(run))
         .route("/v1/runs/{id}/cancel", post(cancel))
         .route("/v1/runs/{id}/artifacts/{artifact}", get(artifact))
+        .route("/v1/runs/{id}/logs", get(run_logs))
         .route("/v1/audit", get(audit_log))
         .route("/v1/datasets", get(datasets))
         .route("/v1/datasets/{id}", get(dataset))
@@ -812,6 +814,44 @@ async fn artifact(State(state): State<Shared>, Path((id, name)): Path<(i64, Stri
         artifact.content,
     )
         .into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogQuery {
+    /// Return lines after this line id (0 or absent: from the start).
+    #[serde(default)]
+    after: i64,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// A run's log lines after a position. `next` is the position to ask for
+/// next; `done` is true once the run has finished and everything is returned.
+async fn run_logs(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+    axum::extract::Query(query): axum::extract::Query<LogQuery>,
+) -> ApiResult {
+    let (job, lines, limit) = with_control(&state, move |c| {
+        let job = c.job(id)?;
+        let limit = query.limit.unwrap_or(500).clamp(1, 1000);
+        let lines = c.logs(id, query.after, limit)?;
+        Ok((job, lines, limit))
+    })
+    .await?;
+    let next = lines.last().map_or(query.after, |l| l.id);
+    let finished = matches!(job.state.as_str(), "succeeded" | "failed" | "cancelled");
+    Ok(ok(serde_json::json!({
+        "lines": lines.iter().map(|l| serde_json::json!({
+            "id": l.id,
+            "at": l.at.to_rfc3339(),
+            "level": l.level,
+            "message": l.message,
+        })).collect::<Vec<_>>(),
+        "next": next,
+        "done": finished && i64::try_from(lines.len()).is_ok_and(|n| n < limit),
+    })))
 }
 
 const CONSOLE_HTML: &str = include_str!("console/index.html");
