@@ -314,6 +314,23 @@ impl Control {
             .map_err(|e| db_error("set workspace", &e))
     }
 
+    /// Whether the database enforces workspace isolation for this
+    /// connection. A superuser or a role with `BYPASSRLS` ignores row-level
+    /// security, so the platform must connect as an ordinary role for the
+    /// isolation to hold; this is false when it does not.
+    ///
+    /// # Errors
+    /// A database diagnostic.
+    pub fn isolation_enforced(&mut self) -> Result<bool, Diagnostic> {
+        self.client
+            .query_one(
+                "SELECT NOT (rolsuper OR rolbypassrls) FROM pg_roles WHERE rolname = current_user",
+                &[],
+            )
+            .map(|r| r.get(0))
+            .map_err(|e| db_error("check isolation", &e))
+    }
+
     /// Creates or replaces a profile. Returns it and whether it is new.
     /// Rewriting identical attributes keeps the version.
     ///
