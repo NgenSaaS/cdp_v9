@@ -1,0 +1,357 @@
+# Customer data modules: epics and backlog
+
+Status: Draft for founders' review, 2026-12-11. Companion to `docs/IMPLEMENTATION_PLAN.md` (R0–R4, GA 1.0 on 16 Jul 2027), `docs/TARGET_ARCHITECTURE.md` and the Zorvek design mock-ups in `mockups/zorvek`.
+
+## 1. What is being added, and what it changes
+
+Ten modules in two groups, shown in the console navigation:
+
+- **Workspace:** Overview, Customer 360, Customer Explorer, Segments, Audiences.
+- **Data management:** Data Sources, Data Ingestion, Data Mapping, Identity Resolution, Data Quality.
+
+The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **11 new epics (E16–E26), 87 stories, 602 points**, in four releases after GA.
+
+**This conflicts with two scope cuts in the GA plan (section 3 there) and needs a founders' decision:**
+
+1. *"No visual pipeline designer / console is read-mostly"* — the wizard, mapping editor and segment builder are authoring screens. They write registry rows and generated pipelines, not hand-drawn pipeline graphs, but they do move the console past read-mostly.
+2. *"No AI/ML training, registry or inference"* — nothing here needs it. Mapping suggestions are deterministic rules, not a model. The mock-up's AI assistant panel is **not** in this plan.
+
+The plan is therefore scheduled **after GA** so the pilot timeline is not touched. Starting earlier means taking people from R1–R4, which have ~14% slack.
+
+## 2. Requirements
+
+**Functional (summary; each module's detail is its epic):**
+
+| Module | The user can… |
+|---|---|
+| Overview | see platform and customer-data health, recent activity and what to set up next |
+| Data Sources | register, test, pause and remove sources without exposing credentials |
+| Data Ingestion | load by batch, API and stream; see lag and backlog; replay and reprocess failures |
+| Data Mapping | map source fields to the customer model, preview, version and roll back |
+| Identity Resolution | merge records into one person, see why, review doubtful matches, undo a merge |
+| Data Quality | see scores and failing rules, inspect and reprocess failed records |
+| Customer Explorer | filter millions of profiles, save searches, export under policy |
+| Customer 360 | see one customer's attributes with provenance, identity graph, timeline and consent |
+| Segments | define, estimate, publish and keep segments current |
+| Audiences | send a segment to a destination with consent applied and a reconciliation |
+
+**Non-functional (targets to confirm in M1; they drive the stories' acceptance criteria):**
+
+| Area | Target |
+|---|---|
+| Scale | 10M unified profiles, 1B events, 50 live segments (reference size) |
+| Read latency | profile point read p95 < 50 ms; Explorer filter p95 < 2 s at 10M |
+| Ingestion | 5,000 events/s sustained through the collection API |
+| Freshness | segment refresh hourly; event to profile < 5 minutes |
+| Privacy | PII masked by default; every reveal audited; erasure across all stores |
+| Isolation | workspace isolation enforced in the database, not only in the API |
+| Security | credentials only as `secret://` references; same OIDC/RBAC as the rest of the platform |
+| Operability | each module exposes metrics and run evidence like any pipeline |
+
+## 3. Planning assumptions
+
+| Area | Assumption |
+|---|---|
+| Start | Sprint 16 begins Monday 19 Jul 2027, the week after GA. 2-week sprints. |
+| Team | The same 5 engineers (about 35 points a sprint) plus a front-end engineer and a part-time designer from M1. Without these the console stories (about 40% of points) double in length. |
+| Sizing | 1 point ≈ 1 ideal engineer-day, as in the GA plan. |
+| Architecture | ADR-0009/0010/0011 stand. New: ADR-0012 (customer data stores) and ADR-0013 (identity resolution) are the first stories of E16 and E21. |
+| Hosting | Self-hosted, as in 1.0. No multi-tenant SaaS. |
+
+## 4. High-level design
+
+```
+ Sources (DB, files, SaaS, Kafka)      Web / app SDKs
+        |                                   |
+        v                                   v
+  [E18 Source registry] --test/discover--> [E19 Collection API]
+        |                                   |
+        v                                   v
+  [E19 Ingestion jobs = platform/v2 pipelines]   <- existing planner, runner, evidence
+        |  mapping (E20)  |  quality rules (E22)        |  quarantine / DLQ
+        v                 v                              v
+  +---------------------------------------------------------------+
+  |  Profile store (PostgreSQL)   Event store (partitioned + Parquet)|
+  |  Identity graph (PostgreSQL)  Search index (behind an interface) |
+  +---------------------------------------------------------------+
+        ^  identity resolution (E21) rewrites clusters incrementally
+        |
+  /v1/customers  /v1/segments  /v1/audiences  /v1/sources ...   (OpenAPI, RBAC, audit)
+        |
+  Console modules: Overview, Explorer, 360, Segments, Audiences, Sources, Mapping, Identity, Quality
+        |
+  [E26 Audience sync = platform/v2 pipelines] --> destinations (files, DB, Kafka, REST)
+```
+
+Principle: **everything that moves data is a pipeline**, so it inherits plans, run evidence, lineage, retries and audit. The new code is the customer model, the stores, identity resolution, the query/segment engine and the screens.
+
+## 5. Core data model (v1, to be finalised in E16-2)
+
+| Entity | Key fields |
+|---|---|
+| `profile` | `profile_id`, `workspace_id`, attributes (typed, classified), `created_at`, `updated_at`, `confidence` |
+| `identity` | `identity_id`, `profile_id`, `type` (email, phone, device, crm id…), `value_normalised`, `source`, `first_seen`, `confidence` |
+| `match_decision` | `decision_id`, `rule`, `score`, `outcome` (auto, review, rejected), `decided_by`, `evidence`, `reversed_by` |
+| `event` | `event_id`, `workspace_id`, `profile_id`, `type`, `ts`, `properties`, `source`, `idempotency_key` |
+| `consent` | `profile_id`, `purpose`, `state`, `basis`, `ts`, `source`, history rows are append-only |
+| `segment` / `segment_version` / `segment_member` | definition JSON, version, status; membership with entered/exited timestamps |
+| `audience` / `audience_sync` | segment version, destination, schedule; each sync links to its run |
+| `source` / `mapping_version` | registry record with secret references; immutable mapping versions |
+
+## 6. Decisions and trade-offs
+
+| Decision | Chosen for M1–M4 | Alternative | Why / what we give up | Revisit when |
+|---|---|---|---|---|
+| Profile and graph store | PostgreSQL | Dedicated graph or document database | One datastore the pilot already runs; we lose graph traversal speed and horizontal write scale | > 50M profiles or p95 targets missed |
+| Event store | Partitioned PostgreSQL + Parquet archive | ClickHouse or a lakehouse engine | Fewer moving parts; slower analytics on a billion events | Behavioural segments exceed refresh window |
+| Search | PostgreSQL trigram/FTS behind an interface | OpenSearch from day one | Faster to ship, less operational burden; weaker fuzzy search | Explorer p95 > 2 s at 10M |
+| Identity matching | Deterministic first, probabilistic second, human review | ML entity resolution | Explainable and auditable; lower recall on messy data | Review queue grows faster than it is cleared |
+| Mapping suggestions | Rules over names, types, samples | LLM-based suggestions | No data leaves the platform; fewer suggestions | After GA, as an optional module |
+| Segment evaluation | Scheduled batch into a membership table | Real-time evaluation | Cheap and predictable; up to an hour stale | A client needs triggered journeys |
+| Segment editing | Visual builder; SQL view read-only | Free SQL editing | SQL injection and PII leakage risk avoided | Demand from analysts, then with a validated, allow-listed SQL subset |
+| Workspace isolation | Row-level security in the database | API-level checks only | Stronger guarantee; more care in every query | — |
+
+## 7. What is reused from the platform
+
+| Existing | Used for |
+|---|---|
+| Connectors and secret providers | Sources, discovery, destinations |
+| Planner, runner, worker queue | Ingestion and audience-sync pipelines |
+| Quality operators and evidence | Quality scores and failed records |
+| Lineage catalog | Per-attribute lineage on Customer 360 |
+| RBAC, OIDC, audit chain | Permissions, PII reveal, approvals |
+| Backfill, retries, scheduler | Replay and refresh |
+| Console shell | All new screens (no new framework) |
+
+## 8. Releases and gates
+
+| Release | Name | Sprints | Dates | Points (load) | Exit gate |
+|---|---|---|---|---|---|
+| M1 | Customer data foundation | S16–S19 | 19 Jul – 10 Sep 2027 | 115 / 140 (82%) | Profile store and /v1/customers API live; sources registered and tested from the console; Overview page on real data |
+| M2 | Ingest, map, resolve, check | S20–S24 | 13 Sep – 19 Nov 2027 | 164 / 175 (94%) | A client source flows through mapping and deterministic identity resolution into the profile store, with quality scores |
+| M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
+| M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
+
+Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+
+## 9. Epics
+
+| Epic | Name | Purpose | Points | Releases |
+|---|---|---|---|---|
+| E16 | Customer data foundation | One governed model for people, identities and events that every module reads. | 56 | M1, M3, M4 |
+| E17 | Workspace shell and Overview | The frame around the modules: workspaces, permissions, audit, and the landing page. | 39 | M1, M2, M3 |
+| E18 | Data sources | Register, test and manage the systems customer data comes from. | 49 | M1, M2 |
+| E19 | Data ingestion | Move customer data in, in batch, by API and as a stream, and see how it is going. | 54 | M1, M2, M4 |
+| E20 | Data mapping | Turn each source's fields into the canonical customer model, visibly and reversibly. | 47 | M2, M3, M4 |
+| E21 | Identity resolution | Decide which records are the same person, show why, and allow undoing it. | 76 | M2, M3, M4 |
+| E22 | Data quality for customer data | Build on the platform's quality rules and evidence; add scores, quarantine and a console. | 52 | M1, M2, M3, M4 |
+| E23 | Customer Explorer | Find any customer or group of customers, quickly and safely. | 48 | M3, M4 |
+| E24 | Customer 360 | One page that explains a customer: attributes, identity, history, consent. | 68 | M3, M4 |
+| E25 | Segments | Define groups of customers once, keep them current, and know how big they are. | 68 | M4 |
+| E26 | Audiences | Hand a segment to another system, with consent applied, and prove what was sent. | 45 | M4 |
+
+## 10. Backlog by epic
+
+Priority: M1 is P0 for everything after it. Console stories need the matching API story merged first. Stories that touch customer data also need E17-2 (workspace isolation) and E16-5 (PII masking) done.
+
+### E16 — Customer data foundation
+
+One governed model for people, identities and events that every module reads.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E16-1 | ADR-0012 customer data architecture: profile store, event store, search, identity graph; build vs buy | 3 | M1 | ADR accepted; load-test plan agreed |
+| E16-2 | Canonical customer model v1 (profile, identity, event, consent) as versioned JSON Schema with compatibility rules | 5 | M1 | Schema published; breaking change needs a new version |
+| E16-3 | Profile store in PostgreSQL: tables, indexes, upsert path through the existing PostgreSQL sink, migrations | 8 | M1 | 10M synthetic profiles load; point read p95 < 50 ms |
+| E16-4 | Event store: append-only, partitioned by day, retention policy, Parquet archive through the lakehouse crate | 8 | M1 | Old partitions archived and dropped by policy |
+| E16-5 | Field classification (PII tags) in the model; API serialisation masks by default | 5 | M1 | No endpoint returns an unmasked PII field without the reveal permission |
+| E16-6 | /v1/customers read/write service with OpenAPI, cursor pagination, ETag | 8 | M1 | Contract tests; listed in openapi.json and the route test |
+| E16-7 | Synthetic customer generator (seeded, labelled as mock) for tests, demos and load tests | 3 | M1 | Same seed gives the same 10M profiles |
+| E16-8 | Search index behind an interface: PostgreSQL trigram/FTS first, OpenSearch adapter later | 8 | M3 | Explorer queries meet the p95 target at 10M |
+| E16-9 | Erasure primitive across profiles, events, index, exports and archives (GDPR right to erasure) | 8 | M4 | Erasure verified end to end with an audit record |
+
+### E17 — Workspace shell and Overview
+
+The frame around the modules: workspaces, permissions, audit, and the landing page.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E17-1 | Navigation config and route guards by permission for the new modules | 3 | M1 | Hidden and blocked for roles without access |
+| E17-2 | Workspace model: workspace id on every customer-data row; row-level security in PostgreSQL | 8 | M1 | Cross-workspace read impossible in an isolation test |
+| E17-3 | Customer-data permissions (pii.read, pii.reveal, segment.publish, export) added to RBAC and the OIDC role map | 5 | M1 | Permission matrix tested per role |
+| E17-4 | Reveal-PII audit: every unmasked read recorded with actor, reason and record | 5 | M1 | Audit chain verifies; reveal without a reason is refused |
+| E17-5 | Overview API: counts, health and recent activity from real tables | 5 | M1 | No hard-coded numbers; each tile links to its module |
+| E17-6 | Overview page: KPI tiles, activity feed, setup checklist | 5 | M1 | New workspace sees its checklist; numbers match the APIs |
+| E17-7 | Activity feed and notifications from the audit log | 5 | M2 | Failed syncs and quality breaches appear within a minute |
+| E17-8 | Jump palette covers customers, segments and audiences (permission-aware) | 3 | M3 | A user never sees a result they cannot open |
+
+### E18 — Data sources
+
+Register, test and manage the systems customer data comes from.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E18-1 | Source registry: named source configs (type, secret references, owner) in the control database; CRUD API | 8 | M1 | No credential value stored or returned, only secret:// references |
+| E18-2 | Connection test API: secret resolves, TLS, authentication, read permission; stable diagnostic codes | 5 | M1 | Each failure maps to one remediation message |
+| E18-3 | Schema discovery API through the connector contract, with masked samples | 8 | M1 | Works for PostgreSQL, MySQL, SQL Server, CSV/SFTP |
+| E18-4 | Console: sources list with filters, status and detail drawer | 5 | M1 | Matches the approved mock-up; data from the registry |
+| E18-5 | Console: eight-step connection wizard (type, credentials by reference, test, schema, mapping, sync, validate, review) | 13 | M2 | A new source can be created end to end without the CLI |
+| E18-6 | Source health: last sync, freshness, failure reasons derived from runs | 5 | M2 | Failed run shows its reason on the source |
+| E18-7 | Pause, resume, disconnect with an impact preview of dependent pipelines; audited | 5 | M2 | Disconnect lists what will stop before it happens |
+
+### E19 — Data ingestion
+
+Move customer data in, in batch, by API and as a stream, and see how it is going.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E19-1 | Ingestion jobs generated as platform/v2 pipelines from source + mapping + target (reuse planner and runner) | 8 | M1 | Every job has a plan, evidence and lineage like any pipeline |
+| E19-2 | Batch and incremental ingestion of customer sources into the profile and event stores | 5 | M1 | Rerun is idempotent; counts reconcile |
+| E19-3 | Event collection API: single and batch, write keys, rate limits, idempotency keys | 13 | M2 | 5,000 events/s sustained; duplicates dropped |
+| E19-4 | Streaming ingestion from Kafka/NATS into the event store | 8 | M2 | Lag within SLO; replay drill passes |
+| E19-5 | Ingestion monitor: backlog, lag, throughput, errors (metrics API and console) | 5 | M2 | Lag chart matches the metrics endpoint |
+| E19-6 | Replay and backfill from the console with approval | 5 | M2 | Backfill reuses E9 backfill; approval recorded |
+| E19-7 | Dead-letter queue with reprocess | 5 | M2 | Poison records isolated; reprocess after a fix |
+| E19-8 | Load and soak test of the ingestion path | 5 | M4 | Report published with numbers |
+
+### E20 — Data mapping
+
+Turn each source's fields into the canonical customer model, visibly and reversibly.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E20-1 | Mapping model: source field to canonical attribute with transform; versioned and stored | 8 | M2 | A mapping version is immutable once used by a run |
+| E20-2 | Mapping compiler to pipeline transformations (derive, cast, rename) with validation | 5 | M2 | Invalid mapping fails before any data moves |
+| E20-3 | Deterministic suggestion service from names, types and sample values, with a confidence | 8 | M2 | Suggestions are labelled as suggestions; accuracy measured on the sample sets |
+| E20-4 | Console mapping editor: link fields, transform preview on sample rows, validation errors | 13 | M2 | Preview matches what the run produces |
+| E20-5 | Import and export mappings as a workbook (reuse generate-from-mapping) | 3 | M2 | Round trip keeps every mapping |
+| E20-6 | Version history, diff, rollback and impact analysis | 5 | M3 | Rollback shows affected pipelines first |
+| E20-7 | Custom attributes: define, type and classify | 5 | M4 | Custom field appears in Explorer and Segments |
+
+### E21 — Identity resolution
+
+Decide which records are the same person, show why, and allow undoing it.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E21-1 | ADR-0013 identity resolution: deterministic first, probabilistic second, graph in PostgreSQL | 3 | M2 | ADR accepted |
+| E21-2 | Identifier normalisation: email, phone (E.164), address | 5 | M2 | Golden tests per locale |
+| E21-3 | Deterministic matching on exact keys; incremental clustering (union-find) with a stable profile id | 13 | M2 | Adding one record touches only its cluster |
+| E21-4 | Survivorship rules per attribute (most recent, most trusted source) | 8 | M2 | Winning source recorded for every attribute |
+| E21-5 | Probabilistic matching: scored comparisons, auto-merge and review thresholds | 13 | M3 | Precision and recall reported on a labelled set |
+| E21-6 | Review queue: candidate pairs with evidence; approve or reject | 8 | M3 | Decisions feed back into matching |
+| E21-7 | Unmerge with audit and deterministic replay | 8 | M3 | Merge then unmerge returns the original profiles |
+| E21-8 | Match rules console: rules, thresholds, test on a sample, statistics | 8 | M3 | Rule change shows its effect before publishing |
+| E21-9 | Quality gate: precision and recall on a labelled dataset in CI | 5 | M4 | Regression below threshold fails the build |
+| E21-10 | Scale test: 10M identities, incremental batch | 5 | M4 | Time and memory published |
+
+### E22 — Data quality for customer data
+
+Build on the platform's quality rules and evidence; add scores, quarantine and a console.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E22-1 | Quality results API: rule outcomes per run and source, with history (from run evidence) | 5 | M1 | Matches evidence.json for the same run |
+| E22-2 | Quality scores per source and dimension (validity, completeness, uniqueness, consistency, freshness) | 8 | M2 | Score definition documented and reproducible |
+| E22-3 | Rule library for customer data (email, phone, country, birth date) as templates | 5 | M2 | Applied to a source in one step |
+| E22-4 | Quarantine store in the database and failed-records API (today quarantine goes to files) | 8 | M2 | Failed record shows rule, value and source |
+| E22-5 | Console: scores, rule editor, failed records, reprocess and dismiss | 13 | M2 | Dismiss is audited |
+| E22-6 | Reprocess quarantined records through their pipeline | 5 | M3 | Fixed records land; still-failing ones stay |
+| E22-7 | Profiling job: nulls, distinct counts, distributions | 5 | M4 | Sampled profile for a 100M-row table in bounded memory |
+| E22-8 | Freshness SLAs and alerts | 3 | M4 | Breach raises an alert and a feed entry |
+
+### E23 — Customer Explorer
+
+Find any customer or group of customers, quickly and safely.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E23-1 | Query model: nested AND/OR filters as JSON compiled to parameterised SQL over an allow-list of fields | 8 | M3 | No SQL built by string concatenation; fuzz tests |
+| E23-2 | /v1/customers/search: cursor pagination, sorting, count estimate | 8 | M3 | Stable ordering across pages |
+| E23-3 | Saved searches | 3 | M3 | Owner and shared visibility |
+| E23-4 | Console: result table with virtual scrolling, filter builder, column chooser | 13 | M3 | 10,000 rows scroll smoothly |
+| E23-5 | Export as an async job with approval, PII policy and expiring download | 8 | M3 | Masked unless the role allows; audited |
+| E23-6 | Bulk actions: add to segment or audience | 3 | M3 | Selection of 1M uses the query, not row ids |
+| E23-7 | Performance: filters over 10M profiles | 5 | M4 | p95 under 2 s on the reference hardware |
+
+### E24 — Customer 360
+
+One page that explains a customer: attributes, identity, history, consent.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E24-1 | Profile aggregate API with the source and survivorship rule behind each attribute | 5 | M3 | Every attribute has provenance |
+| E24-2 | Timeline API: events by time and type, paginated | 8 | M3 | 1M events for one customer pages in bounded time |
+| E24-3 | Identity graph API: nodes, edges, confidence, explanation | 5 | M3 | Edge shows the rule that created it |
+| E24-4 | Consent and preferences: model, API, change history, audited changes | 8 | M3 | A withdrawal is honoured by segments and audiences |
+| E24-5 | Console: header and tabs (overview, personal, contact, transactions, behaviour, segments) | 13 | M3 | Matches the mock-up; PII masked by default |
+| E24-6 | Console: interactive identity graph with merge explanation and an unmerge request | 13 | M3 | Unmerge goes through E21-7 |
+| E24-7 | Console: timeline with filters, date range, event inspector | 8 | M3 | Source of each event visible |
+| E24-8 | PII reveal flow in the console (reason required) | 3 | M3 | Calls E17-4 |
+| E24-9 | Per-attribute lineage to the pipeline run and source | 5 | M4 | Link opens the run |
+
+### E25 — Segments
+
+Define groups of customers once, keep them current, and know how big they are.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E25-1 | Segment definition: model, versions, validation (reuses the Explorer query model) | 8 | M4 | Invalid definitions refused with a diagnostic |
+| E25-2 | Scheduled evaluation into a membership table; incremental where possible | 13 | M4 | 10M profiles, 50 segments evaluated within the refresh window |
+| E25-3 | Audience-size estimate on a sample with a confidence interval | 8 | M4 | Estimate within 5% of the exact count at 95% confidence |
+| E25-4 | Behavioural conditions: did or did not do an event N times in a window | 13 | M4 | Matches a hand-computed reference set |
+| E25-5 | Console builder: nested groups, reorder, estimate, preview, overlap | 13 | M4 | Matches the mock-up; every edit re-estimates |
+| E25-6 | Read-only SQL view of the definition (editing is out of scope for M4) | 3 | M4 | Generated SQL equals the executed query |
+| E25-7 | Publish workflow: draft, review, live; audit and rollback | 5 | M4 | Publish needs segment.publish |
+| E25-8 | Membership history: entered and exited | 5 | M4 | Counts reconcile with snapshots |
+
+### E26 — Audiences
+
+Hand a segment to another system, with consent applied, and prove what was sent.
+
+| ID | Story | Pts | Release | Acceptance |
+|---|---|---|---|---|
+| E26-1 | Audience model: a segment snapshot plus refresh schedule and destinations | 5 | M4 | Audience changes are versioned |
+| E26-2 | Consent and suppression applied by purpose at sync time | 8 | M4 | Withdrawn customers never leave; excluded count reported |
+| E26-3 | Destination sync through existing sinks (files/SFTP, PostgreSQL, Kafka, REST) with run evidence | 13 | M4 | Each sync has evidence, lineage and a plan |
+| E26-4 | Sync diff (adds and removes only) and idempotency | 8 | M4 | Replay does not duplicate |
+| E26-5 | Console: audiences list, sync status and history, manual sync | 8 | M4 | Failure reason visible |
+| E26-6 | Audience reconciliation report: sent vs received counts | 3 | M4 | Report stored with the run |
+
+## 11. Order of work inside each release
+
+| Release | Order |
+|---|---|
+| M1 | E16-1/2 (decide and fix the model) → E16-3/4/6 (stores and API) → E17-2/3/4/5 (isolation, permissions, audit) → E18-1/2/3 (registry) → E19-1/2 (ingestion as pipelines) → E18-4, E17-1/6 (first screens) |
+| M2 | E20-1/2 and E21-1..4 (mapping and deterministic identity) → E19-3..7 (API, stream, DLQ) → E22-2..5 (quality) → E18-5 (wizard) → E20-3..5 (editor) |
+| M3 | E21-5..8 (probabilistic, review, unmerge) → E23 (Explorer) → E24 (Customer 360) → E16-8 (search) → E17-8, E20-6, E22-6 |
+| M4 | E25 (Segments) → E26 (Audiences) → deferred hardening: E16-9 erasure, E23-7, E21-9/10, E19-8, E22-7/8, E20-7 |
+
+Erasure (E16-9) is deliberately in M4 but **must be done before any real personal data is loaded in production**. If a client loads real data earlier, pull it forward.
+
+## 12. Risks
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| Scope grows past GA while the pilot is still running | High | High | Start only after the R4 gate; founders decide in section 13 |
+| Identity resolution quality is poor on real data | Medium | High | Labelled-set precision/recall gate (E21-9); human review queue; unmerge |
+| PostgreSQL does not meet 10M-profile latency | Medium | Medium | Load tests in M1 (E16-3, E16-7); search behind an interface |
+| Privacy incident (PII shown, not erased) | Low | Very high | Masking by default, audited reveal, erasure, isolation tests before real data |
+| Front-end effort underestimated | High | Medium | Dedicated front-end engineer; reuse the existing shell and component set |
+| Segment evaluation too slow on behavioural rules | Medium | Medium | Hourly batch, incremental evaluation, event-store partitioning |
+| Consent honoured in the app but not in syncs | Low | High | Consent applied inside the sync pipeline (E26-2) with a test per destination |
+
+## 13. Decisions needed from the founders
+
+1. Take on these modules after GA, at all, given the GA scope cuts (section 1). Needed before any M1 work.
+2. Staffing: a front-end engineer and part-time designer from 19 Jul 2027, or accept roughly twice the duration.
+3. Who owns real customer data in the pilot (controller vs processor), and whether production data is loaded before M4 (it forces E16-9 forward).
+4. Whether destinations in M4 are files, databases, Kafka and REST only, or a named ad/marketing tool (each one is a separate connector story, not in these totals).
+5. The AI assistant panel in the mock-ups is out of scope; confirm it stays out.
+
+## 14. Not in this plan
+
+AI assistant and model-based suggestions; predictive models and recommendations; campaigns and journeys; a billing module; free SQL editing of segments; multi-tenant SaaS hosting; named third-party marketing destinations; real-time (per-event) segment membership.
+
+---
+Generated from `docs/plan/modules.py` by `python docs/plan/render_modules.py`; edit the data there and re-render to keep totals consistent.
