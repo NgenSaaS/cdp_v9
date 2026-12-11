@@ -391,9 +391,13 @@ spec:
     rows.sort();
     let mut order: Vec<usize> = (0..header.len()).collect();
     order.sort_by_key(|&i| header[i]);
-    rows.iter()
+    // Columns are reordered by name, so sort the rows again afterwards.
+    let mut rows: Vec<Vec<String>> = rows
+        .iter()
         .map(|r| order.iter().map(|&i| r[i].clone()).collect())
-        .collect()
+        .collect();
+    rows.sort();
+    rows
 }
 
 #[test]
