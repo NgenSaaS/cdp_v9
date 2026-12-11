@@ -438,6 +438,7 @@ spec:
             .unwrap()
             .0;
         let mut found = None;
+        let mut last = (Vec::new(), Vec::new());
         for _ in 0..60 {
             let columns: Vec<String> = client
                 .query(
@@ -447,6 +448,8 @@ spec:
                 .unwrap()
                 .iter()
                 .map(|r| r.get::<_, String>(0))
+                // RisingWave's own bookkeeping columns start with an underscore.
+                .filter(|name| !name.starts_with('_'))
                 .collect();
             let select = columns
                 .iter()
@@ -467,6 +470,7 @@ spec:
                 })
                 .collect();
             rows.sort();
+            last = (columns.clone(), rows.clone());
             if rows == native {
                 found = Some(rows);
                 break;
@@ -479,7 +483,9 @@ spec:
         }
         assert!(
             found.is_some(),
-            "{case}: RisingWave never matched the native result {native:?}"
+            "{case}: RisingWave never matched the native result {native:?}; it had columns {:?} rows {:?}",
+            last.0,
+            last.1
         );
         streaming("drop", &file, &rw, None);
     }
