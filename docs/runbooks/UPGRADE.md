@@ -26,6 +26,10 @@ Releases are images on `ghcr.io/ngensaas/cdp:<version>`, signed and with an SBOM
    - so far have only added tables and columns.
 5. **Check.** `/readyz` should answer, `pipeline-cli audit --verify` should pass, and one triggered run per critical pipeline should succeed.
 
+## Rehearse it
+
+`scripts/upgrade-rollback-test.sh <previous-cli> <current-cli>` rehearses the whole sequence, including the rollback, against a scratch schema (`CDP_CONTROL_URL` must point at a PostgreSQL where it may create one).
+
 ## If the upgrade fails
 
 See [ROLLBACK.md](ROLLBACK.md).
