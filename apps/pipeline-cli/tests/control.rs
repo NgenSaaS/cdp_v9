@@ -342,7 +342,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
             "DROP TABLE {schema}.column_lineage, {schema}.dataset_lineage,
                  {schema}.dataset_runs, {schema}.datasets;
              DROP TABLE {schema}.audit_log;
-             DROP TABLE {schema}.customer_profiles, {schema}.data_sources;
+             DROP TABLE {schema}.customer_profiles, {schema}.data_sources, {schema}.customer_events, {schema}.customer_rejects;
              DROP FUNCTION {schema}.audit_log_append_only();
              DROP TABLE {schema}.job_logs;
              DROP TABLE {schema}.artifacts;
@@ -380,7 +380,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         .iter()
         .map(|r| r.get(0))
         .collect();
-    assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);
 }

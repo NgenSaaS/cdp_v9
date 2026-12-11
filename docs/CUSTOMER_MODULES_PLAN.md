@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 55 of 602 points (11 stories done, 5 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 63 of 602 points (12 stories done, 5 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -163,9 +163,9 @@ One governed model for people, identities and events that every module reads.
 | E16-1 | ADR-0013 customer data architecture: profile store, event store, search, identity graph; build vs buy | 3 | M1 | ADR accepted; load-test plan agreed | done: ADR-0013 |
 | E16-2 | Canonical customer model v1 (profile, identity, event, consent) as versioned JSON Schema with compatibility rules | 5 | M1 | Schema published; breaking change needs a new version | done: crates/control customers.rs; schemas/customer-v1.schema.json (generated, checked in a test) |
 | E16-3 | Profile store in PostgreSQL: tables, indexes, upsert path through the existing PostgreSQL sink, migrations | 8 | M1 | 10M synthetic profiles load; point read p95 < 50 ms | partial: store, upsert, paging done; p95 0.54 ms at 1M profiles; 10M not yet measured |
-| E16-4 | Event store: append-only, partitioned by day, retention policy, Parquet archive through the lakehouse crate | 8 | M1 | Old partitions archived and dropped by policy |  |
+| E16-4 | Event store: append-only, partitioned by day, retention policy, Parquet archive through the lakehouse crate | 8 | M1 | Old partitions archived and dropped by policy | partial: customer_events partitioned by day (created on first write), idempotent append, per-customer timeline, retention by dropping day partitions, RLS; Parquet archive not yet |
 | E16-5 | Field classification (PII tags) in the model; API serialisation masks by default | 5 | M1 | No endpoint returns an unmasked PII field without the reveal permission | done: pii attributes masked in every response; no reveal path yet |
-| E16-6 | /v1/customers read/write service with OpenAPI, cursor pagination, ETag | 8 | M1 | Contract tests; listed in openapi.json and the route test | partial: GET list/one, PUT one, ETag, cursor paging done; batch write not yet |
+| E16-6 | /v1/customers read/write service with OpenAPI, cursor pagination, ETag | 8 | M1 | Contract tests; listed in openapi.json and the route test | done: GET list/one, PUT one, POST /v1/customers/batch (partial success), ETag, cursor paging; in openapi.json and the role matrix |
 | E16-7 | Synthetic customer generator (seeded, labelled as mock) for tests, demos and load tests | 3 | M1 | Same seed gives the same 10M profiles | done: control::customers::synthetic; 32k profiles/s load |
 | E16-8 | Search index behind an interface: PostgreSQL trigram/FTS first, OpenSearch adapter later | 8 | M3 | Explorer queries meet the p95 target at 10M |  |
 | E16-9 | Erasure primitive across profiles, events, index, exports and archives (GDPR right to erasure) | 8 | M4 | Erasure verified end to end with an audit record |  |
