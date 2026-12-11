@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 25] = [
+pub const ROUTES: [Route; 29] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -117,6 +117,15 @@ pub const ROUTES: [Route; 25] = [
     route("get", "/v1/datasets", Permission::Read, None),
     route("get", "/v1/datasets/{id}", Permission::Read, None),
     route("get", "/v1/datasets/{id}/lineage", Permission::Read, None),
+    route("get", "/v1/customer-model", Permission::Read, None),
+    route("get", "/v1/customers", Permission::Read, None),
+    route("get", "/v1/customers/{id}", Permission::Read, None),
+    route(
+        "put",
+        "/v1/customers/{id}",
+        Permission::CustomerWrite,
+        Some("customer.write"),
+    ),
 ];
 
 /// The `OpenAPI` 3.1 description of the API.
@@ -316,6 +325,9 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/datasets", get(datasets))
         .route("/v1/datasets/{id}", get(dataset))
         .route("/v1/datasets/{id}/lineage", get(lineage))
+        .route("/v1/customer-model", get(customer_model))
+        .route("/v1/customers", get(customers))
+        .route("/v1/customers/{id}", get(customer).put(put_customer))
         .route_layer(middleware::from_fn_with_state(state.clone(), guard))
         // The console's own files: no data, so no token; every call the page
         // makes to /v1 carries the signed-in user's.
@@ -568,6 +580,137 @@ async fn lineage(
     let depth = params.depth.unwrap_or(3);
     let graph = with_control(&state, move |c| c.lineage(id, depth)).await?;
     Ok(ok(views::graph(&graph)))
+}
+
+#[derive(serde::Deserialize)]
+struct CustomerParams {
+    workspace: Option<String>,
+    limit: Option<i64>,
+    after: Option<String>,
+}
+
+fn workspace(param: Option<String>) -> String {
+    param.unwrap_or_else(|| "default".to_owned())
+}
+
+async fn customer_model() -> Response {
+    let attributes: Vec<Value> = control::customers::ATTRIBUTES
+        .iter()
+        .map(|(name, kind, class)| {
+            json!({
+                "name": name,
+                "type": format!("{kind:?}").to_lowercase(),
+                "classification": if *class == control::customers::Class::Pii { "pii" } else { "open" },
+            })
+        })
+        .collect();
+    ok(json!({ "model": "customer", "version": 1, "attributes": attributes }))
+}
+
+async fn customers(State(state): State<Shared>, Query(params): Query<CustomerParams>) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(100);
+    let page = with_control(&state, move |c| {
+        c.profiles(&workspace, params.after.as_deref(), limit)
+    })
+    .await?;
+    Ok(ok(json!({
+        "profiles": page.profiles.iter().map(control::customers::Profile::view).collect::<Vec<_>>(),
+        "next": page.next,
+    })))
+}
+
+/// The entity tag of a profile version.
+fn etag(version: i32) -> String {
+    format!("\"v{version}\"")
+}
+
+fn profile_response(status: StatusCode, profile: &control::customers::Profile) -> Response {
+    let mut response = (status, axum::Json(profile.view())).into_response();
+    if let Ok(value) = header::HeaderValue::from_str(&etag(profile.version)) {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    response
+}
+
+async fn customer(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let id = id.clone();
+        move |c| c.profile(&workspace, &id)
+    })
+    .await?;
+    let Some(profile) = found else {
+        return Err(
+            Diagnostic::invalid("customer", format!("no customer '{id}'"))
+                .with_code("PLAT-CTL-003")
+                .into(),
+        );
+    };
+    let current = etag(profile.version);
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == current))
+    {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(value) = header::HeaderValue::from_str(&current) {
+            response.headers_mut().insert(header::ETAG, value);
+        }
+        return Ok(response);
+    }
+    Ok(profile_response(StatusCode::OK, &profile))
+}
+
+async fn put_customer(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document: Value = serde_json::from_str(&body).map_err(|e| {
+        Diagnostic::invalid("customer", format!("the body is not JSON: {e}"))
+            .with_code("PLAT-CUST-001")
+    })?;
+    let Some(attributes) = document
+        .get("attributes")
+        .and_then(Value::as_object)
+        .cloned()
+    else {
+        return Err(
+            Diagnostic::invalid("customer", "the body must be {\"attributes\": {...}}")
+                .with_code("PLAT-CUST-001")
+                .into(),
+        );
+    };
+    let workspace = workspace(params.workspace);
+    let state2 = state.clone();
+    let (profile, created) = blocking({
+        let id = id.clone();
+        move || {
+            state2
+                .pool
+                .with(|c| Ok(c.put_profile(&workspace, &id, &attributes)))
+                .map_err(ApiError::from)?
+                .map_err(ApiError::from)
+        }
+    })
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    // The audit detail names the profile, never its values.
+    Ok(with_detail(
+        profile_response(status, &profile),
+        format!("{}/{} v{}", profile.workspace, profile.id, profile.version),
+    ))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {

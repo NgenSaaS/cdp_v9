@@ -5,7 +5,7 @@
 //! | scraper | read `/metrics` only (Prometheus) |
 //! | viewer | read pipelines, runs and evidence; validate and plan documents |
 //! | operator | as viewer, and queue, cancel, pause and resume runs |
-//! | engineer | as operator, and register pipeline versions |
+//! | engineer | as operator, and register pipeline versions and write customer profiles |
 //! | admin | as engineer, and read the audit log |
 //!
 //! A caller's role comes from a claim of their access token (`roles` by
@@ -78,6 +78,8 @@ pub enum Permission {
     Register,
     /// Read the audit log.
     Audit,
+    /// Create and change customer profiles.
+    CustomerWrite,
 }
 
 impl Permission {
@@ -89,7 +91,7 @@ impl Permission {
             Self::Metrics => Some(Role::Scraper),
             Self::Read => Some(Role::Viewer),
             Self::Operate => Some(Role::Operator),
-            Self::Register => Some(Role::Engineer),
+            Self::Register | Self::CustomerWrite => Some(Role::Engineer),
             Self::Audit => Some(Role::Admin),
         }
     }
