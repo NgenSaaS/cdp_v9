@@ -403,7 +403,20 @@ sink:
   config: { url: secret://kafka-brokers, topic: orders-out, key: order_id, create_topic: true }
 ```
 
-Limits: one partition per pipeline (run several pipelines for several partitions), plain connections only (no TLS or SASL yet), and publishing is at least once. Build with `--features kafka`.
+Security: a broker that is not on this machine is reached over TLS, verified against the system roots (or `tls_ca_file`, a PEM file of CAs). Plaintext to a remote broker is refused (`PLAT-TLS-001`) unless `tls: false` and `CDP_ALLOW_INSECURE_TLS=1` (development only), and SASL credentials are never sent over plaintext to a remote broker. Credentials are `secret://` references; inline ones are refused.
+
+```yaml
+config:
+  url: secret://kafka-brokers          # broker.example.org:9093
+  topic: orders
+  tls_ca_file: /etc/cdp/kafka-ca.pem   # optional
+  sasl:
+    mechanism: scram-sha-512           # plain | scram-sha-256 | scram-sha-512
+    username: secret://kafka-user
+    password: secret://kafka-password
+```
+
+Limits: one partition per pipeline (run several pipelines for several partitions), no client-certificate (mutual TLS) or OAUTHBEARER sign-in, and publishing is at least once. SASL PLAIN over TLS is tested against a real broker in CI; SCRAM is implemented by the Kafka client library and is not tested against a live broker here. Build with `--features kafka`.
 
 ### Debezium change events
 

@@ -280,3 +280,144 @@ fn a_bad_configuration_is_refused_before_anything_is_sent() {
         text(&output)
     );
 }
+
+// ---- TLS and SASL (a broker that needs both: docker compose `kafka-secure`) ----
+
+/// The secured broker's settings, or None where it is not available.
+fn secure() -> Option<String> {
+    let url = std::env::var("CDP_IT_KAFKA_SECURE_URL")
+        .ok()
+        .filter(|u| !u.is_empty());
+    if url.is_none() {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_KAFKA_SECURE_URL is required"
+        );
+    }
+    url
+}
+
+fn secure_run(dir: &Path, file: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_pipeline-cli"))
+        .args(["run", file.to_str().unwrap()])
+        .env("CDP_STATE_DIR", dir.join("state"))
+        .env("CDP_EVIDENCE_DIR", dir.join("evidence"))
+        .output()
+        .unwrap()
+}
+
+/// Config lines for the secured broker; `password` picks right or wrong.
+fn secure_config(password: &str, tls: &str) -> String {
+    let ca = std::env::var("CDP_IT_KAFKA_SECURE_CA").unwrap_or_default();
+    // The variable is relative to the repository root; tests run in the package folder.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ca = if Path::new(&ca).is_absolute() {
+        ca
+    } else {
+        root.join(&ca).display().to_string()
+    };
+    // A CA file only goes with tls: true.
+    let ca = if tls.contains("true") {
+        format!("      tls_ca_file: '{ca}'\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "      url: secret://env/CDP_IT_KAFKA_SECURE_URL
+{tls}{ca}      sasl:
+        mechanism: plain
+        username: secret://env/CDP_IT_KAFKA_SECURE_USER
+        password: secret://env/{password}
+"
+    )
+}
+
+#[test]
+fn a_broker_with_tls_and_sasl_plain_is_written_and_read() {
+    let Some(_) = secure() else { return };
+    let dir = scratch("secure");
+    let topic = format!("cdp-secure-{}", std::process::id());
+    std::fs::write(dir.join("in.csv"), "id,name\n1,ada\n2,grace\n").unwrap();
+    let write = |password: &str, tls: &str| {
+        let path = dir.join(format!("w-{password}-{}.yaml", tls.len()));
+        std::fs::write(
+            &path,
+            format!(
+                "apiVersion: platform/v2
+kind: Pipeline
+metadata: {{ name: secure-write }}
+spec:
+  lifecycle: one_time
+  source: {{ connector: csv, config: {{ path: '{d}/in.csv' }} }}
+  sink:
+    connector: kafka
+    config:
+{c}      topic: {topic}
+      create_topic: true
+",
+                d = dir.display(),
+                c = secure_config(password, tls)
+            ),
+        )
+        .unwrap();
+        path
+    };
+    // The right credentials over TLS publish both rows.
+    let published = secure_run(
+        &dir,
+        &write("CDP_IT_KAFKA_SECURE_PASSWORD", "      tls: true\n"),
+    );
+    assert!(published.status.success(), "{}", text(&published));
+
+    // And a source reads them back the same way.
+    let read = dir.join("r.yaml");
+    std::fs::write(
+        &read,
+        format!(
+            "apiVersion: platform/v2
+kind: Pipeline
+metadata: {{ name: secure-read }}
+spec:
+  lifecycle: one_time
+  source:
+    connector: kafka
+    config:
+{c}      topic: {topic}
+      wait_ms: 500
+  sink: {{ connector: parquet, config: {{ path: '{d}/out.parquet' }} }}
+",
+            d = dir.display(),
+            c = secure_config("CDP_IT_KAFKA_SECURE_PASSWORD", "      tls: true\n")
+        ),
+    )
+    .unwrap();
+    let first = secure_run(&dir, &read);
+    assert!(first.status.success(), "{}", text(&first));
+    assert_eq!(rows_read(&first), 2, "{}", text(&first));
+
+    // A wrong password is refused by the broker, and so is plaintext to a
+    // TLS listener; neither leaves a half-written topic or a stack trace.
+    let wrong = {
+        let file = write("CDP_IT_KAFKA_WRONG", "      tls: true\n");
+        Command::new(env!("CARGO_BIN_EXE_pipeline-cli"))
+            .args(["run", file.to_str().unwrap()])
+            .env("CDP_IT_KAFKA_WRONG", "not-the-password")
+            .env("CDP_STATE_DIR", dir.join("state-wrong"))
+            .env("CDP_EVIDENCE_DIR", dir.join("evidence"))
+            .output()
+            .unwrap()
+    };
+    assert!(!wrong.status.success());
+    assert!(text(&wrong).contains("PLAT-KAFKA-002"), "{}", text(&wrong));
+    assert!(!text(&wrong).contains("not-the-password"));
+    let plaintext = secure_run(
+        &dir,
+        &write("CDP_IT_KAFKA_SECURE_PASSWORD", "      tls: false\n"),
+    );
+    assert!(!plaintext.status.success());
+    assert!(
+        text(&plaintext).contains("PLAT-KAFKA-002"),
+        "{}",
+        text(&plaintext)
+    );
+}

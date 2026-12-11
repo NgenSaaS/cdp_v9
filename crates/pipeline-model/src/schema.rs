@@ -362,7 +362,23 @@ fn kafka_source() -> Value {
         ("wait_ms", json!({ "type": "integer", "minimum": 0, "description": "Longest broker wait per fetch. Default 1000." })),
         ("include_metadata", json!({ "type": "boolean", "description": "Add _offset and _partition columns." })),
         ("format", choice(&["json", "debezium"], "json: one object per record (default). debezium: change events, with __op and __ts_ms columns.")),
+        ("tls", json!({ "type": "boolean", "description": "Use TLS. Default: yes for any broker not on this machine; plaintext to a remote broker also needs CDP_ALLOW_INSECURE_TLS=1." })),
+        ("tls_ca_file", text("A PEM file of CA certificates to trust instead of the system roots.")),
+        ("sasl", kafka_sasl()),
     ]), "required": ["url", "topic"] })
+}
+
+fn kafka_sasl() -> Value {
+    json!({
+        "type": "object",
+        "description": "SASL credentials. Give username and password as secret:// references.",
+        "properties": props(&[
+            ("mechanism", choice(&["plain", "scram-sha-256", "scram-sha-512"], "The SASL mechanism.")),
+            ("username", secret("The user.")),
+            ("password", secret("The password.")),
+        ]),
+        "required": ["mechanism", "username", "password"]
+    })
 }
 
 fn sinks() -> Map<String, Value> {
@@ -445,6 +461,9 @@ fn sinks() -> Map<String, Value> {
             ("key", text("A column whose value is the record key.")),
             ("create_topic", json!({ "type": "boolean", "description": "Create the topic when it does not exist. Default false." })),
             ("format", choice(&["json"], "One JSON object per row.")),
+            ("tls", json!({ "type": "boolean", "description": "Use TLS. Default: yes for any broker not on this machine; plaintext to a remote broker also needs CDP_ALLOW_INSECURE_TLS=1." })),
+            ("tls_ca_file", text("A PEM file of CA certificates to trust instead of the system roots.")),
+            ("sasl", kafka_sasl()),
         ]), "required": ["url", "topic"] }),
     );
     out.insert(

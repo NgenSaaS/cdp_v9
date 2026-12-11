@@ -12,6 +12,8 @@ openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" \
 printf "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:127.0.0.2\nextendedKeyUsage=serverAuth\n" > san.ext
 openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 \
   -extfile san.ext -out server.crt 2>/dev/null
-chmod 644 ca.pem server.crt server.key
+# Kafka reads a PEM keystore: the key, then the certificate.
+cat server.key server.crt > kafka-keystore.pem
+chmod 644 ca.pem server.crt server.key kafka-keystore.pem
 rm -f server.csr san.ext ca.srl
-echo "wrote $out/{ca.pem,server.crt,server.key}"
+echo "wrote $out/{ca.pem,server.crt,server.key,kafka-keystore.pem}"

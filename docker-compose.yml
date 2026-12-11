@@ -141,6 +141,46 @@ services:
       timeout: 10s
       retries: 40
 
+  # A Kafka broker that needs TLS and SASL PLAIN (user alice), for the
+  # security tests. Needs ./infra/tls/generate.sh first (the CA and keystore).
+  kafka-secure:
+    profiles: [it]
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: SECURE://:59094,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: SECURE://localhost:59094
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,SECURE:SASL_SSL
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: SECURE
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_LISTENER_NAME_SECURE_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        username="admin" password="admin-secret"
+        user_admin="admin-secret" user_alice="alice-secret";
+      KAFKA_SSL_KEYSTORE_TYPE: PEM
+      KAFKA_SSL_KEYSTORE_LOCATION: /certs/kafka-keystore.pem
+      KAFKA_SSL_TRUSTSTORE_TYPE: PEM
+      KAFKA_SSL_TRUSTSTORE_LOCATION: /certs/ca.pem
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    volumes: ["./infra/tls/out:/certs:ro"]
+    ports: ["59094:59094"]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          printf 'security.protocol=SASL_SSL\nsasl.mechanism=PLAIN\nsasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="alice" password="alice-secret";\nssl.truststore.type=PEM\nssl.truststore.location=/certs/ca.pem\n' > /tmp/client.properties
+          /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:59094 --command-config /tmp/client.properties >/dev/null 2>&1 || exit 1
+      interval: 3s
+      timeout: 10s
+      retries: 40
+
   # A single-node RisingWave for the streaming executor tests. It reads Kafka
   # over the compose network (kafka:29092).
   risingwave:

@@ -793,6 +793,19 @@ fn resolve_nested(
     })
 }
 
+/// Resolves the `secret://` references in a Kafka endpoint's `sasl` settings
+/// (the user name and password), leaving the rest of `config` alone.
+#[cfg(feature = "kafka")]
+pub(crate) fn resolve_kafka_secrets(
+    endpoint: &pipeline_model::Endpoint,
+    config: &mut Value,
+) -> Result<(), Diagnostic> {
+    if let Some(sasl) = config.get("sasl").filter(|s| s.is_object()).cloned() {
+        config["sasl"] = resolve_nested(endpoint, &sasl, "sasl")?;
+    }
+    Ok(())
+}
+
 impl ApiFeed {
     fn open(source: &pipeline_model::Endpoint) -> Result<Self, Diagnostic> {
         let config = resolve_nested(source, &source.config, "")?;
@@ -956,6 +969,7 @@ impl SourceReader {
                     {
                         object.insert("url".into(), Value::String(config_string(source, "url")?));
                     }
+                    resolve_kafka_secrets(source, &mut config)?;
                     connectors::kafka_io::KafkaReader::open(&config)
                         .map(|reader| Self::Kafka(Box::new(reader)))
                 }

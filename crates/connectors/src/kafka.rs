@@ -27,7 +27,7 @@ impl Connector for KafkaConnector {
                     limitations: vec![
                         "one JSON record per row to one partition; the broker acknowledges every batch before the run completes".into(),
                         "at least once: a rerun publishes the rows again (no idempotent producer)".into(),
-                        "plain connections only: no TLS or SASL yet".into(),
+                        "TLS (verified, system roots or tls_ca_file) and SASL PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512; tested live against SASL PLAIN over TLS only, not SCRAM, OAUTHBEARER or client certificates".into(),
                         "built with --features kafka".into(),
                     ],
                     evidence: vec![

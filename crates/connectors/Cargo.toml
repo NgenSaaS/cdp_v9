@@ -22,10 +22,12 @@ iceberg = [
 nats = ["dep:async-nats"]
 
 # Kafka source and sink.
-kafka = ["dep:rskafka"]
+kafka = ["dep:rskafka", "rskafka/transport-tls", "dep:rustls", "dep:rustls-native-certs"]
 
 [dependencies]
 rskafka = { version = "0.6", optional = true, default-features = false }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = { version = "0.8", optional = true }
 async-nats = { version = "0.53", optional = true, default-features = false, features = ["ring", "jetstream", "server_2_10", "server_2_11"] }
 iceberg = { version = "0.11", optional = true }
 iceberg-catalog-sql = { version = "0.11", optional = true }

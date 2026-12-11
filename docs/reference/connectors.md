@@ -110,7 +110,7 @@ Each connector names its conformance tests. Every database connector runs the sh
 | Capability | Supported | Parameters | Limitations |
 | --- | --- | --- | --- |
 | read | yes | — | one partition per pipeline; JSON objects, or Debezium change events with format: debezium; the offset is the platform's checkpoint (last offset), no consumer group is used; built with --features kafka |
-| write | yes | — | one JSON record per row to one partition; the broker acknowledges every batch before the run completes; at least once: a rerun publishes the rows again (no idempotent producer); plain connections only: no TLS or SASL yet; built with --features kafka |
+| write | yes | — | one JSON record per row to one partition; the broker acknowledges every batch before the run completes; at least once: a rerun publishes the rows again (no idempotent producer); TLS (verified, system roots or tls_ca_file) and SASL PLAIN, SCRAM-SHA-256 and SCRAM-SHA-512; tested live against SASL PLAIN over TLS only, not SCRAM, OAUTHBEARER or client certificates; built with --features kafka |
 
 - **Configuration schema:** `kafka/v1`; secret references: `url`.
 - **State:** records are in the topic once acknowledged; a run that stops midway leaves the records already published.
