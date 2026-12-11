@@ -175,10 +175,8 @@ fn document(row: &Row, columns: &[&Row], path: &str, out: &mut Vec<Diagnostic>) 
         spec.insert("transformations".into(), Value::Array(steps));
     }
     let mut sink = sink?;
-    for (from, to) in [("sink_mode", "mode")] {
-        if let Some(v) = row.get(from) {
-            sink["config"][to] = json!(v);
-        }
+    if let Some(v) = row.get("sink_mode") {
+        sink["config"]["mode"] = json!(v);
     }
     if let Some(keys) = row.get("sink_keys") {
         let keys: Vec<&str> = keys
