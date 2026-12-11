@@ -31,7 +31,8 @@ Every generated pipeline is validated, and planned when the build has the DataFu
   - Kettle passwords are never read.
 - **Paths:**
   - `${Internal.Transformation.Filename.Directory}` and the job directory variables resolve to the input file's folder.
-  - Other variables are left as written and flagged as manual edits, because CDP has no run parameters yet (E2-6).
+  - Other `${NAME}` variables stay in place and are declared as run parameters read from the `NAME` environment variable, as Kettle reads them. Set the variable, or pass `--param NAME=<value>`. The report lists each one as a warning.
+  - `%%NAME%%` variables, and names that are not plain identifiers, are flagged as manual edits.
 
 ## Steps
 

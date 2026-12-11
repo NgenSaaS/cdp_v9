@@ -62,6 +62,43 @@
             "continuous"
           ]
         },
+        "parameters": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "default": {
+                "description": "Used when neither the run nor env gives a value.",
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "description": {
+                "description": "What the parameter is for.",
+                "type": "string"
+              },
+              "env": {
+                "description": "Environment variable to read the value from; not for secrets.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Value type (default string).",
+                "enum": [
+                  "string",
+                  "integer",
+                  "date",
+                  "timestamp"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "description": "Run parameters, used elsewhere in spec as ${name}; built-ins ${run.date} and ${run.timestamp} (UTC), with offsets such as ${run.date - 1d}.",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "type": "object"
+        },
         "poll_interval": {
           "description": "Polling interval for continuous batch, e.g. 30s, 5m, 1h.",
           "pattern": "^[0-9]+(s|m|h)$",

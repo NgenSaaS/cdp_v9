@@ -634,6 +634,16 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "A parameter is undeclared, missing or not of its type (PLAT-PARAM-*).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -650,7 +660,27 @@
           "runs"
         ],
         "x-required-role": "operator",
-        "description": "Requires the operator role."
+        "description": "Requires the operator role.",
+        "requestBody": {
+          "required": false,
+          "description": "Values for the pipeline's declared parameters. They are checked against the current version before the job is queued; the worker renders the document with them, and with the job's scheduled time as run.date.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/pipelines/{name}/pause": {
@@ -1900,6 +1930,13 @@
               "$ref": "#/components/schemas/Artifact"
             },
             "description": "Only on GET /v1/runs/{id}."
+          },
+          "parameters": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The parameter values the job was triggered with, when any."
           }
         }
       },

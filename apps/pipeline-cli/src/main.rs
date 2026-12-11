@@ -14,6 +14,8 @@ enum Command {
         /// Print the result as JSON, as the API's POST /v1/validate does.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        params: ParamArgs,
     },
     /// Shows the physical plan, the executor choice and the policy evidence.
     Explain {
@@ -21,14 +23,22 @@ enum Command {
         /// Print JSON (pipeline, plan hash, IR and plan) instead of text.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        params: ParamArgs,
     },
     #[command(name = "dry-run")]
-    DryRun { file: std::path::PathBuf },
+    DryRun {
+        file: std::path::PathBuf,
+        #[command(flatten)]
+        params: ParamArgs,
+    },
     Run {
         file: std::path::PathBuf,
         /// Print the outcome as one JSON object on stdout, for orchestrators.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        params: ParamArgs,
     },
     /// Reloads a range of an incremental source; the live cursor does not move.
     Backfill {
@@ -42,6 +52,8 @@ enum Command {
         /// Print the outcome as one JSON object on stdout, for orchestrators.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        params: ParamArgs,
     },
     /// Writes a starting pipeline for a solution template.
     Init {
@@ -85,6 +97,9 @@ enum Command {
     /// Queues a run of a registered pipeline now.
     Trigger {
         pipeline: String,
+        /// A value for one of the pipeline's parameters, as name=value; repeatable.
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        param: Vec<String>,
         /// Print JSON, as the REST API answers.
         #[arg(long)]
         json: bool,
@@ -226,6 +241,30 @@ struct CatalogArgs {
     db: DbArgs,
 }
 
+/// Values for a document's `${...}` placeholders (E2-6).
+#[derive(clap::Args)]
+struct ParamArgs {
+    /// A value for one of the pipeline's parameters, as name=value; repeatable.
+    #[arg(long = "param", value_name = "NAME=VALUE")]
+    param: Vec<String>,
+    /// The date or time (UTC) that ${run.date} and ${run.timestamp} stand
+    /// for; default now.
+    #[arg(long, value_name = "DATE|TIMESTAMP")]
+    as_of: Option<String>,
+}
+
+impl ParamArgs {
+    fn parse(&self, json: bool) -> pipeline_cli::RunParameters {
+        let values = pipeline_cli::RunParameters::from_pairs(self.param.iter().map(String::as_str))
+            .unwrap_or_else(|error| fail(vec![error], json));
+        let as_of = self.as_of.as_deref().map(|text| {
+            pipeline_cli::RunParameters::parse_as_of(text)
+                .unwrap_or_else(|error| fail(vec![error], json))
+        });
+        pipeline_cli::RunParameters { values, as_of }
+    }
+}
+
 #[derive(clap::Args)]
 struct DbArgs {
     /// Control database URL (default: `CDP_CONTROL_URL`).
@@ -361,26 +400,37 @@ fn audited<T>(
 }
 
 /// The control-plane subcommands (E9-1, E9-3, E9-4).
+fn trigger(pipeline: &str, param: &[String], db: &DbArgs, json: bool) {
+    let values = pipeline_cli::RunParameters::from_pairs(param.iter().map(String::as_str))
+        .unwrap_or_else(|error| fail(vec![error], json));
+    let mut control = db.connect_or_fail(json);
+    pipeline_cli::control_plane::check_trigger(&mut control, pipeline, &values)
+        .unwrap_or_else(|diagnostics| fail(diagnostics, json));
+    match audited(
+        &mut control,
+        "run.trigger",
+        pipeline,
+        |c| c.trigger_with(pipeline, chrono::Utc::now(), &values),
+        |id| format!("job {id}"),
+    ) {
+        Ok(id) if json => match control.job(id) {
+            Ok(job) => print_json(&pipeline_cli::views::job(&job, None)),
+            Err(error) => fail(vec![error], true),
+        },
+        Ok(id) => println!("queued job={id} pipeline={pipeline}"),
+        Err(error) => fail(vec![error], json),
+    }
+}
+
 fn control_command(command: Command) {
     match command {
         Command::Register { file, db, json } => register(&file, &db, json),
-        Command::Trigger { pipeline, db, json } => {
-            let mut control = db.connect_or_fail(json);
-            match audited(
-                &mut control,
-                "run.trigger",
-                &pipeline,
-                |c| c.trigger(&pipeline, chrono::Utc::now()),
-                |id| format!("job {id}"),
-            ) {
-                Ok(id) if json => match control.job(id) {
-                    Ok(job) => print_json(&pipeline_cli::views::job(&job, None)),
-                    Err(error) => fail(vec![error], true),
-                },
-                Ok(id) => println!("queued job={id} pipeline={pipeline}"),
-                Err(error) => fail(vec![error], json),
-            }
-        }
+        Command::Trigger {
+            pipeline,
+            param,
+            db,
+            json,
+        } => trigger(&pipeline, &param, &db, json),
         Command::Jobs {
             pipeline,
             limit,
@@ -713,9 +763,9 @@ fn serve(
     }
 }
 
-fn validate(file: &std::path::Path, json: bool) {
+fn validate(file: &std::path::Path, json: bool, params: &pipeline_cli::RunParameters) {
     let input = read_input(file);
-    match pipeline_cli::validate_yaml_with_warnings(&input) {
+    match pipeline_cli::validate_yaml_with_params(&input, params) {
         Ok((pipeline, warnings)) if json => {
             print_json(&pipeline_cli::views::validated(&pipeline, &warnings));
         }
@@ -737,6 +787,24 @@ fn validate(file: &std::path::Path, json: bool) {
     }
 }
 
+/// `run`, or `backfill` when given a range.
+fn run(
+    file: &std::path::Path,
+    backfill: Option<pipeline_cli::Backfill>,
+    json: bool,
+    params: &ParamArgs,
+) {
+    let options = pipeline_cli::RunOptions {
+        backfill,
+        parameters: params.parse(json),
+        ..pipeline_cli::RunOptions::default()
+    };
+    print_run(
+        pipeline_cli::run_yaml_with(&read_input(file), &options),
+        json,
+    );
+}
+
 fn main() {
     let cli = Cli::parse();
     pipeline_cli::telemetry::init_logging(matches!(
@@ -744,7 +812,7 @@ fn main() {
         Command::Serve { .. } | Command::Worker { .. } | Command::Scheduler { .. }
     ));
     match cli.command {
-        Command::Validate { file, json } => validate(&file, json),
+        Command::Validate { file, json, params } => validate(&file, json, &params.parse(json)),
         Command::Serve {
             listen,
             token,
@@ -784,15 +852,21 @@ fn main() {
             }
             Err(diagnostics) => print_diagnostics(diagnostics),
         },
-        Command::Explain { file, json } => match if json {
-            pipeline_cli::explain_yaml(&read_input(&file))
+        Command::Explain { file, json, params } => match if json {
+            pipeline_cli::explain_yaml_with(&read_input(&file), &params.parse(json))
         } else {
-            pipeline_cli::explain_text_yaml(&read_input(&file))
+            pipeline_cli::explain_text_yaml_with(&read_input(&file), &params.parse(json))
         } {
             Ok(explain) => println!("{explain}"),
             Err(diagnostics) => fail(diagnostics, json),
         },
-        Command::DryRun { file } => match pipeline_cli::dry_run_yaml(&read_input(&file)) {
+        Command::DryRun { file, params } => match pipeline_cli::dry_run_yaml_with(
+            &read_input(&file),
+            &pipeline_cli::RunOptions {
+                parameters: params.parse(false),
+                ..pipeline_cli::RunOptions::default()
+            },
+        ) {
             Ok(report) => println!(
                 "dry-run rows_read={} rows_after_transform={} ir_nodes={}",
                 report.rows_read, report.rows_after_transform, report.ir_nodes
@@ -810,23 +884,18 @@ fn main() {
         | Command::Audit { .. }) => control_command(command),
         Command::Catalog(args) => catalog_command(args),
         Command::Probe { url } => probe(&url),
-        Command::Run { file, json } => {
-            print_run(pipeline_cli::run_yaml(&read_input(&file)), json);
-        }
+        Command::Run { file, json, params } => run(&file, None, json, &params),
         Command::Backfill {
             file,
             from,
             to,
             json,
-        } => {
-            let options = pipeline_cli::RunOptions {
-                backfill: Some(pipeline_cli::Backfill { from, to }),
-                ..pipeline_cli::RunOptions::default()
-            };
-            print_run(
-                pipeline_cli::run_yaml_with(&read_input(&file), &options),
-                json,
-            );
-        }
+            params,
+        } => run(
+            &file,
+            Some(pipeline_cli::Backfill { from, to }),
+            json,
+            &params,
+        ),
     }
 }

@@ -377,6 +377,39 @@ sink:
   - The result is the sign-off table in `evidence.html`.
   - With `on_mismatch: fail`, the run is marked failed (`PLAT-RECON-001`). The data stays committed and the bundle shows which ranges differ.
 
+### Run parameters
+
+A document can declare typed parameters and use them anywhere else in `spec` as `${name}`. This lets one file load any date range without being edited:
+
+```yaml
+spec:
+  parameters:
+    from: { type: date }                       # required: no default
+    to: { type: date, default: '2099-01-01' }
+    region: { default: north, env: CDP_REGION } # string; read from CDP_REGION if set
+  source:
+    connector: postgresql
+    config:
+      url: secret://warehouse
+      query: "SELECT * FROM sales WHERE day >= '${from}' AND day < '${to}' AND region = '${region}'"
+  sink: { connector: parquet, config: { path: 'exports/sales-${from}.parquet' } }
+```
+
+```sh
+pipeline-cli run sales.yaml --param from=2026-11-01 --param to=2026-12-01
+pipeline-cli run daily.yaml --as-of 2026-12-04        # ${run.date} is 2026-12-04
+pipeline-cli trigger sales --param from=2026-11-01    # checked now, applied by the worker
+```
+
+- **Types:** `string` (the default), `integer`, `date` (`YYYY-MM-DD`) and `timestamp` (`YYYY-MM-DD HH:MM:SS`). A value that doesn't match its type is refused before anything runs.
+- **Where values come from:** `--param name=value` (or the trigger), then the environment variable named by `env`, then `default`. A parameter with none of these is an error (`PLAT-PARAM-002`). So is a value for a parameter the document does not declare (`PLAT-PARAM-001`).
+- **Built-ins:** `${run.date}` and `${run.timestamp}` give the run's as-of time in UTC. For a scheduled job, that is the job's fire time, not the clock, so a retried nightly run loads the same day. `--as-of` sets it from the command line.
+- **Offsets:** dates and timestamps can be moved: `${run.date - 1d}`, `${window_end + 6h}` (units `d`, `h`, `m`; hours and minutes on timestamps only).
+- **Integers:** a value that is exactly one integer placeholder, such as `batch_size: "${limit}"`, becomes a number.
+- **Literal `${`:** write `$${`.
+- **Safety:** string values may not contain quotes, semicolons, backslashes or line breaks, so a value cannot change the shape of a SQL statement. Parameters are not for secrets: their values are recorded in the plan and in the evidence's `parameters`. Use `secret://` for credentials.
+- **Registered pipelines** need a default or `env` for every parameter, so scheduled runs can render. A trigger can override any of them; each job keeps the values it was given.
+
 ### Scheduling and workers
 
 ```yaml

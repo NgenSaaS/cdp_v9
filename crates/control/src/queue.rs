@@ -3,6 +3,7 @@ use crate::registry::DEFAULT_ATTEMPTS;
 use crate::{Control, db_error};
 use chrono::{DateTime, Utc};
 use platform_core::Diagnostic;
+use std::collections::BTreeMap;
 
 /// A claimed job.
 #[derive(Clone, Debug)]
@@ -14,6 +15,8 @@ pub struct Job {
     /// This attempt's number, from 1.
     pub attempt: i32,
     pub max_attempts: i32,
+    /// Run parameter values the job was triggered with (E2-6).
+    pub parameters: BTreeMap<String, String>,
 }
 
 /// A job as listed.
@@ -35,13 +38,14 @@ pub struct JobRow {
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    pub parameters: BTreeMap<String, String>,
 }
 
 /// The columns [`job_row`] reads, in order.
 pub(crate) const JOB_COLUMNS: &str =
     "id, pipeline, version, scheduled_for, reason, state, attempts,
     max_attempts, run_id, rows_read, rows_written, error, created_at, started_at, finished_at,
-    bytes_written";
+    bytes_written, parameters";
 
 pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
     JobRow {
@@ -61,7 +65,13 @@ pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
         started_at: row.get(13),
         finished_at: row.get(14),
         bytes_written: row.get(15),
+        parameters: parameters(row.get(16)),
     }
+}
+
+/// Values stored as a JSON object of strings.
+fn parameters(value: serde_json::Value) -> BTreeMap<String, String> {
+    serde_json::from_value(value).unwrap_or_default()
 }
 
 /// A file a run produced, kept with its job.
@@ -104,19 +114,34 @@ impl Control {
     /// # Errors
     /// Returns a diagnostic when the pipeline is not registered.
     pub fn trigger(&mut self, pipeline: &str, now: DateTime<Utc>) -> Result<i64, Diagnostic> {
+        self.trigger_with(pipeline, now, &BTreeMap::new())
+    }
+
+    /// [`Self::trigger`] with run parameter values, kept with the job and
+    /// applied by the worker. The caller checks them against the pipeline.
+    ///
+    /// # Errors
+    /// Returns a diagnostic when the pipeline is not registered.
+    pub fn trigger_with(
+        &mut self,
+        pipeline: &str,
+        now: DateTime<Utc>,
+        parameters: &BTreeMap<String, String>,
+    ) -> Result<i64, Diagnostic> {
         let s = self.s().to_owned();
+        let parameters = serde_json::to_value(parameters).unwrap_or_default();
         let row = self
             .client
             .query_opt(
                 &format!(
-                    "INSERT INTO {s}.jobs (pipeline, version, scheduled_for, reason, depends_on, max_attempts)
+                    "INSERT INTO {s}.jobs (pipeline, version, scheduled_for, reason, depends_on, max_attempts, parameters)
                      SELECT p.name, p.version, $2, 'trigger',
-                            coalesce(sc.depends_on, '{{}}'), coalesce(sc.max_attempts, $3)
+                            coalesce(sc.depends_on, '{{}}'), coalesce(sc.max_attempts, $3), $4
                      FROM {s}.pipelines p LEFT JOIN {s}.schedules sc ON sc.pipeline = p.name
                      WHERE p.name = $1
                      RETURNING id"
                 ),
-                &[&pipeline, &now, &DEFAULT_ATTEMPTS],
+                &[&pipeline, &now, &DEFAULT_ATTEMPTS, &parameters],
             )
             .map_err(|e| db_error("trigger", &e))?
             .ok_or_else(|| {
@@ -165,7 +190,8 @@ impl Control {
                          ORDER BY q.scheduled_for, q.id
                          FOR UPDATE SKIP LOCKED
                          LIMIT 1)
-                     RETURNING j.id, j.pipeline, j.version, j.scheduled_for, j.attempts, j.max_attempts"
+                     RETURNING j.id, j.pipeline, j.version, j.scheduled_for, j.attempts, j.max_attempts,
+                               j.parameters"
                 ),
                 &[&worker, &f64::from(lease_seconds)],
             )
@@ -178,6 +204,7 @@ impl Control {
             scheduled_for: row.get(3),
             attempt: row.get(4),
             max_attempts: row.get(5),
+            parameters: parameters(row.get(6)),
         }))
     }
 

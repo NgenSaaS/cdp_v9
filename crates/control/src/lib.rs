@@ -190,6 +190,9 @@ CREATE TABLE {s}.column_lineage (
 ALTER TABLE {s}.jobs ADD COLUMN bytes_written bigint;
 CREATE INDEX jobs_finished ON {s}.jobs (pipeline, state, finished_at);
 ",
+    r"
+ALTER TABLE {s}.jobs ADD COLUMN parameters jsonb NOT NULL DEFAULT '{}';
+",
 ];
 
 impl Control {

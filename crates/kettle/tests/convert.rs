@@ -114,7 +114,23 @@ fn the_sample_estate_converts_with_a_report() {
     );
     let legacy = yaml(&c, "legacy-scoring");
     assert!(legacy.contains("# TODO: Score in JS (ScriptValueMod)"));
-    assert!(legacy.contains("# TODO: Scores in (TableInput): the query uses variable ${RUN_DATE}"));
+    // A Kettle variable becomes a run parameter read from the environment,
+    // as Kettle reads it, so it is a warning rather than an edit.
+    assert!(
+        !legacy.contains("# TODO: Scores in (TableInput)"),
+        "{legacy}"
+    );
+    assert!(
+        legacy.contains("parameters:\n    RUN_DATE:\n      env: RUN_DATE"),
+        "{legacy}"
+    );
+    assert!(legacy.contains("run_date = '${RUN_DATE}'"));
+    assert!(
+        c.findings
+            .iter()
+            .any(|f| f.severity == kettle::Severity::Warning
+                && f.message.contains("${RUN_DATE}: it is a run parameter"))
+    );
 
     // Every generated document satisfies the editor schema (E2-5).
     let validator = jsonschema::draft7::new(&pipeline_model::schema::json_schema()).unwrap();

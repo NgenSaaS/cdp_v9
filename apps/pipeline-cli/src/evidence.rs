@@ -110,6 +110,9 @@ pub struct Evidence {
     pub counts: Counts,
     pub executor: String,
     pub plan_hash: String,
+    /// The run parameter values the document was rendered with (E2-6).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, String>,
     /// The explain document of the plan this run executed, kept as
     /// `plan.json` beside the bundle (E3-6). Its `plan` hashes to `plan_hash`.
     #[serde(skip)]

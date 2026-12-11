@@ -66,7 +66,7 @@ pipeline-cli audit --verify                # PLAT-AUDIT-001 names the first entr
 | POST | `/v1/pipelines` (YAML body) | `pipeline-cli register --json` |
 | GET | `/v1/pipelines/{name}` | — (includes versions) |
 | GET | `/v1/pipelines/{name}/versions/{version}` | — (the document) |
-| POST | `/v1/pipelines/{name}/runs` | `pipeline-cli trigger --json` |
+| POST | `/v1/pipelines/{name}/runs` | `pipeline-cli trigger --json`; optional body `{"parameters": {"from": "2026-11-01"}}`, checked against the current version (422 with `PLAT-PARAM-*`) |
 | POST | `/v1/pipelines/{name}/pause`, `/resume` | `pipeline-cli pause`, `resume` |
 | GET | `/v1/runs?pipeline=&limit=` | `pipeline-cli jobs --json` |
 | GET | `/v1/runs/{id}` | — (includes the artifacts kept) |

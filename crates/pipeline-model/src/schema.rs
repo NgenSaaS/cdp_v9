@@ -646,6 +646,24 @@ pub fn json_schema() -> Value {
             ),
         ),
         (
+            "parameters",
+            json!({
+                "type": "object",
+                "description": "Run parameters, used elsewhere in spec as ${name}; built-ins ${run.date} and ${run.timestamp} (UTC), with offsets such as ${run.date - 1d}.",
+                "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+                "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": props(&[
+                        ("type", choice(&["string", "integer", "date", "timestamp"], "Value type (default string).")),
+                        ("default", json!({ "type": ["string", "integer"], "description": "Used when neither the run nor env gives a value." })),
+                        ("env", text("Environment variable to read the value from; not for secrets.")),
+                        ("description", text("What the parameter is for.")),
+                    ]),
+                }
+            }),
+        ),
+        (
             "profile",
             choice(
                 &["lean", "standard", "analytical", "enterprise"],

@@ -125,6 +125,9 @@ pub fn job(j: &JobRow, artifacts: Option<&[ArtifactRow]>) -> Value {
         "started_at": j.started_at.map(|t| t.to_rfc3339()),
         "finished_at": j.finished_at.map(|t| t.to_rfc3339()),
     });
+    if !j.parameters.is_empty() {
+        value["parameters"] = json!(j.parameters);
+    }
     if let Some(artifacts) = artifacts {
         value["artifacts"] = artifacts
             .iter()
