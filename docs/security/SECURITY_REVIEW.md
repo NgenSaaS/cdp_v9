@@ -29,7 +29,7 @@ An internal review of the platform by reading the code and running the existing 
 
 | ID | Severity | Finding | Status |
 | --- | --- | --- | --- |
-| S-1 | Low | The token comparison returns early when the lengths differ, so it reveals the length of a shared token. | Accepted. Use tokens of a fixed length (the documented 32 bytes); prefer OIDC. |
+| S-1 | Low | The token comparison returns early when the lengths differ, so it reveals the length of a shared token. | Accepted. Use long random tokens (for example 32 random bytes, hex encoded); prefer OIDC. |
 | S-2 | Low | The shared `CDP_API_TOKEN` acts as admin and has no expiry or per-caller identity (audit subject is `token`). | Accepted for break-glass use, documented. Rotate it after each use. |
 | S-3 | Low | The audit chain proves tampering after the fact; it does not stop a database superuser from rewriting the whole chain. | Accepted. Ship audit entries to external storage if that matters. |
 | S-4 | Info | The API does not rate limit callers. | Put it behind the organisation's gateway. |
@@ -50,14 +50,14 @@ These are engineering notes for the data protection officer, not legal advice. T
 | Retention and erasure | Evidence holds counts, hashes and schema, **not row values**. Staged files and sink tables hold data and are the client's to expire. Keyed deletes (`deletes:`) and CDC propagate source deletions to PostgreSQL sinks | The client sets retention for staged files, sink tables and backups |
 | Data principal requests (access, correction, erasure) | Lineage tells which pipelines and tables carry a column | Finding a person's rows in a sink is the client's query |
 | Breach notification | The audit log records privileged actions with time, actor and outcome | The client runs the notification process |
-| Cross-border transfer | Nothing leaves the deployment unless a connector is configured to; the platform has no telemetry | The client chooses regions for any cloud connector and secret manager |
+| Cross-border transfer | Data leaves the deployment only through configured connectors; metrics and logs are served or written locally (see OBSERVABILITY.md) and the code sends them nowhere itself | The client chooses regions for any cloud connector and secret manager |
 | Children's data | No special handling | Blocked by the client's own rules if relevant |
 
 Test data: see `docs/TEST_DATA_GOVERNANCE.md`; production extracts must not be used in tests.
 
 ## 5. Penetration-test preparation
 
-Give the testers: a staging deployment (profile in `docs/DEPLOYMENT_PROFILES.md`) with OIDC enabled and one account per role; the OpenAPI document served by the API; this document; the audit log, so that every test action can be matched afterwards.
+Give the testers: a staging deployment (profile in `docs/DEPLOYMENT_PROFILES.md`) with OIDC enabled and one account per role; the OpenAPI document (`GET /v1/openapi.json`); this document; the audit log, so that every test action can be matched afterwards.
 
 Suggested scope: authentication and role escalation on every `/v1` route; token and OIDC validation (audience, expiry, algorithm); evidence and artefact serving (content type, CSP); pipeline documents as input (oversized, deeply nested, malicious expressions and SQL); connector configuration as an SSRF vector (the API source only allows https or loopback, and the question is whether an internal https host is reachable); secret-reference resolution; the control database (schema name, migrations); container and Helm hardening.
 
