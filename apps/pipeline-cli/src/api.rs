@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 36] = [
+pub const ROUTES: [Route; 39] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -144,6 +144,19 @@ pub const ROUTES: [Route; 36] = [
         Permission::SourceManage,
         Some("source.discover"),
     ),
+    route(
+        "post",
+        "/v1/events",
+        Permission::CustomerWrite,
+        Some("event.append"),
+    ),
+    route(
+        "post",
+        "/v1/customers/batch",
+        Permission::CustomerWrite,
+        Some("customer.batch"),
+    ),
+    route("get", "/v1/customers/{id}/events", Permission::Read, None),
     route("get", "/v1/customer-model", Permission::Read, None),
     route("get", "/v1/customers", Permission::Read, None),
     route("get", "/v1/customers/{id}", Permission::Read, None),
@@ -360,6 +373,9 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/sources/{name}/test", post(test_source))
         .route("/v1/sources/{name}/schema", get(source_schema))
+        .route("/v1/events", post(append_events))
+        .route("/v1/customers/batch", post(batch_customers))
+        .route("/v1/customers/{id}/events", get(customer_events))
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -961,6 +977,172 @@ async fn overview(State(state): State<Shared>, Query(params): Query<SourceParams
     Ok(ok(
         with_control(&state, move |c| c.overview(&workspace)).await?
     ))
+}
+
+#[derive(serde::Deserialize)]
+struct EventParams {
+    workspace: Option<String>,
+    limit: Option<i64>,
+    /// The `ts` of the last event of the previous page.
+    before: Option<String>,
+}
+
+fn body_json(body: &str, code: &str) -> Result<Value, ApiError> {
+    serde_json::from_str(body).map_err(|e| {
+        Diagnostic::invalid("body", format!("the body is not JSON: {e}"))
+            .with_code(code)
+            .into()
+    })
+}
+
+async fn append_events(
+    State(state): State<Shared>,
+    Query(params): Query<EventParams>,
+    body: String,
+) -> ApiResult {
+    let bad = |message: String| {
+        ApiError::from(Diagnostic::invalid("events", message).with_code("PLAT-EVT-001"))
+    };
+    let document = body_json(&body, "PLAT-EVT-001")?;
+    let list = document
+        .get("events")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("the body must be {\"events\": [...]}".to_owned()))?;
+    let mut events = Vec::new();
+    for (i, e) in list.iter().enumerate() {
+        let text = |k: &str| e.get(k).and_then(Value::as_str).map(str::to_owned);
+        let ts = match text("ts") {
+            Some(t) => Some(
+                chrono::DateTime::parse_from_rfc3339(&t)
+                    .map_err(|_| bad(format!("events[{i}] ts: expected an RFC 3339 time")))?
+                    .with_timezone(&chrono::Utc),
+            ),
+            None => None,
+        };
+        events.push(control::events::EventInput {
+            id: text("id"),
+            profile_id: text("profile_id")
+                .ok_or_else(|| bad(format!("events[{i}] profile_id is required")))?,
+            kind: text("type").ok_or_else(|| bad(format!("events[{i}] type is required")))?,
+            ts,
+            properties: e.get("properties").cloned().unwrap_or(Value::Null),
+            source: text("source"),
+        });
+    }
+    let workspace = workspace(params.workspace);
+    let state2 = state.clone();
+    let ws_name = workspace.clone();
+    let done = blocking(move || {
+        state2
+            .pool
+            .with(|c| Ok(c.append_events(&workspace, &events)))
+            .map_err(ApiError::from)?
+            .map_err(ApiError::from)
+    })
+    .await?;
+    Ok(with_detail(
+        (
+            StatusCode::ACCEPTED,
+            axum::Json(json!({ "accepted": done.accepted, "duplicates": done.duplicates })),
+        )
+            .into_response(),
+        format!(
+            "{ws_name}: {} accepted, {} duplicate",
+            done.accepted, done.duplicates
+        ),
+    ))
+}
+
+async fn customer_events(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<EventParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let before = match params.before {
+        Some(t) => Some(
+            chrono::DateTime::parse_from_rfc3339(&t)
+                .map_err(|_| {
+                    ApiError::from(
+                        Diagnostic::invalid("before", "expected an RFC 3339 time")
+                            .with_code("PLAT-EVT-001"),
+                    )
+                })?
+                .with_timezone(&chrono::Utc),
+        ),
+        None => None,
+    };
+    let limit = params.limit.unwrap_or(100);
+    let events = with_control(&state, move |c| {
+        c.profile_events(&workspace, &id, before, limit)
+    })
+    .await?;
+    Ok(ok(json!({
+        "events": events.iter().map(control::events::Event::view).collect::<Vec<_>>(),
+        "next_before": events.last().map(|e| e.ts),
+    })))
+}
+
+async fn batch_customers(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-CUST-001")?;
+    let bad = |message: &str| {
+        ApiError::from(Diagnostic::invalid("customers", message).with_code("PLAT-CUST-001"))
+    };
+    let list = document
+        .get("profiles")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("the body must be {\"profiles\": [{\"id\", \"attributes\"}...]}"))?;
+    if list.is_empty() || list.len() > 1000 {
+        return Err(bad("send 1 to 1000 profiles"));
+    }
+    let items: Vec<(String, serde_json::Map<String, Value>)> = list
+        .iter()
+        .map(|p| {
+            (
+                p.get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                p.get("attributes")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    let workspace = workspace(params.workspace);
+    let state2 = state.clone();
+    let ws_name = workspace.clone();
+    let result = blocking(move || {
+        state2
+            .pool
+            .with(|c| {
+                let (mut created, mut changed, mut errors) = (0u64, 0u64, Vec::new());
+                for (index, (id, attributes)) in items.iter().enumerate() {
+                    match c.put_profile(&workspace, id, attributes) {
+                        Ok((_, true)) => created += 1,
+                        Ok((_, false)) => changed += 1,
+                        Err(diagnostics) => errors.push(json!({
+                            "index": index, "id": id, "diagnostics": diagnostics,
+                        })),
+                    }
+                }
+                Ok(json!({ "created": created, "replaced_or_unchanged": changed, "errors": errors }))
+            })
+            .map_err(ApiError::from)
+    })
+    .await?;
+    let detail = format!(
+        "{ws_name}: {} created, {} replaced, {} refused",
+        result["created"],
+        result["replaced_or_unchanged"],
+        result["errors"].as_array().map_or(0, Vec::len)
+    );
+    Ok(with_detail(ok(result), detail))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {

@@ -267,3 +267,159 @@ fn the_database_itself_keeps_workspaces_apart() {
         "{refused}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story: append, retry, page, isolate, retain
+async fn events_are_appended_once_paged_and_kept_by_day() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = format!("cdp_it_evt_{}", std::process::id());
+    let app = app(&url, &schema);
+    let post = |path: &str, body: &Value| {
+        let (app, path, body) = (app.clone(), path.to_owned(), body.to_string());
+        async move { call(&app, "POST", &path, &body, &[]).await }
+    };
+
+    let events = json!({ "events": [
+        { "id": "e1", "profile_id": "p1", "type": "order.completed", "ts": "2026-12-09T10:00:00Z", "properties": { "total": 42.5 }, "source": "shop" },
+        { "id": "e2", "profile_id": "p1", "type": "page.viewed", "ts": "2026-12-10T09:00:00Z" },
+        { "id": "e3", "profile_id": "p1", "type": "page.viewed", "ts": "2026-12-11T08:00:00Z" },
+        { "id": "e4", "profile_id": "p2", "type": "page.viewed", "ts": "2026-12-11T08:00:00Z" },
+    ] });
+    let (status, body, _) = post("/v1/events?workspace=acme", &events).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body, json!({ "accepted": 4, "duplicates": 0 }));
+    // A retry of the same batch adds nothing.
+    let (_, body, _) = post("/v1/events?workspace=acme", &events).await;
+    assert_eq!(body, json!({ "accepted": 0, "duplicates": 4 }));
+
+    // Newest first, paged by time.
+    let (_, page, _) = call(
+        &app,
+        "GET",
+        "/v1/customers/p1/events?workspace=acme&limit=2",
+        "",
+        &[],
+    )
+    .await;
+    let ids: Vec<&str> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["e3", "e2"]);
+    let before = page["next_before"].as_str().unwrap();
+    let (_, rest, _) = call(
+        &app,
+        "GET",
+        &format!("/v1/customers/p1/events?workspace=acme&before={before}"),
+        "",
+        &[],
+    )
+    .await;
+    assert_eq!(rest["events"][0]["id"], "e1");
+    assert_eq!(rest["events"][0]["properties"]["total"], 42.5);
+    assert_eq!(rest["events"].as_array().unwrap().len(), 1);
+
+    // Another workspace sees none of it.
+    let (_, other, _) = call(
+        &app,
+        "GET",
+        "/v1/customers/p1/events?workspace=other",
+        "",
+        &[],
+    )
+    .await;
+    assert_eq!(other["events"], json!([]));
+
+    // An invalid event refuses the whole batch and names its position.
+    let (status, body, _) = post(
+        "/v1/events?workspace=acme",
+        &json!({ "events": [
+            { "profile_id": "p1", "type": "ok" },
+            { "profile_id": "p1", "type": "Bad Type", "ts": "2999-01-01T00:00:00Z" },
+        ] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let messages = body["diagnostics"].to_string();
+    assert!(
+        messages.contains("events[1] type") && messages.contains("events[1] ts"),
+        "{messages}"
+    );
+    let (_, page, _) = call(
+        &app,
+        "GET",
+        "/v1/customers/p1/events?workspace=acme",
+        "",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        page["events"].as_array().unwrap().len(),
+        3,
+        "nothing from the refused batch"
+    );
+    let (status, _, _) = post("/v1/events?workspace=acme", &json!({ "events": [] })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Retention drops whole days.
+    let dropped = tokio::task::spawn_blocking(move || {
+        let mut control = control::Control::connect(&url, &schema).unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        control.drop_event_partitions_before(day).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(dropped.len(), 2, "the 9th and the 10th");
+    let (_, page, _) = call(
+        &app,
+        "GET",
+        "/v1/customers/p1/events?workspace=acme",
+        "",
+        &[],
+    )
+    .await;
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_of_profiles_writes_the_valid_ones_and_lists_the_rest() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = format!("cdp_it_batch_{}", std::process::id());
+    let app = app(&url, &schema);
+    let body = json!({ "profiles": [
+        { "id": "b1", "attributes": { "city": "Oslo" } },
+        { "id": "b2", "attributes": { "shoe_size": 9 } },
+        { "id": "b3", "attributes": { "email": "x@example.test" } },
+    ] })
+    .to_string();
+    let (status, answer, _) = call(
+        &app,
+        "POST",
+        "/v1/customers/batch?workspace=acme",
+        &body,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["created"], 2);
+    assert_eq!(answer["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["errors"][0]["index"], 1);
+    let (_, again, _) = call(
+        &app,
+        "POST",
+        "/v1/customers/batch?workspace=acme",
+        &body,
+        &[],
+    )
+    .await;
+    assert_eq!(again["created"], 0);
+    assert_eq!(again["replaced_or_unchanged"], 2);
+    let (status, _, _) = call(&app, "POST", "/v1/customers/batch", "{}", &[]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

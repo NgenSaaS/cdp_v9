@@ -30,6 +30,7 @@
 pub mod audit;
 pub mod catalog;
 pub mod customers;
+pub mod events;
 pub mod metrics;
 pub mod overview;
 pub mod queue;
@@ -253,6 +254,26 @@ CREATE TABLE {s}.data_sources (
 ALTER TABLE {s}.data_sources ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.data_sources FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.data_sources
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // The event store (E16-4): append-only, one partition per day, created on
+    // first write. The primary key repeats the partition column.
+    r"
+CREATE TABLE {s}.customer_events (
+    workspace text NOT NULL,
+    event_id text NOT NULL,
+    ts timestamptz NOT NULL,
+    profile_id text NOT NULL,
+    kind text NOT NULL,
+    properties jsonb NOT NULL DEFAULT '{}',
+    source text,
+    PRIMARY KEY (workspace, event_id, ts)
+) PARTITION BY RANGE (ts);
+CREATE INDEX customer_events_profile ON {s}.customer_events (workspace, profile_id, ts DESC);
+ALTER TABLE {s}.customer_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.customer_events FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.customer_events
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
