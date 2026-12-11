@@ -168,6 +168,53 @@ fn database_sink(modes: &[&str], extra: &[(&str, Value)]) -> Value {
     json!({ "type": "object", "properties": props(&pairs), "required": ["url", "table"] })
 }
 
+fn api_source() -> Value {
+    json!({ "type": "object", "properties": props(&[
+        ("url", secret("Endpoint URL (https, or a loopback address).")),
+        ("headers", json!({ "type": "object", "description": "Extra request headers.", "additionalProperties": { "type": "string" } })),
+        ("params", json!({ "type": "object", "description": "Fixed query parameters." })),
+        ("auth", json!({ "type": "object", "description": "api_key (in, name, value), bearer (token), basic (username, password) or oauth2 (token_url, client_id, client_secret, scope).",
+            "properties": props(&[
+                ("type", choice(&["api_key", "bearer", "basic", "oauth2"], "How to authenticate.")),
+                ("in", choice(&["header", "query"], "Where an API key goes (default header).")),
+                ("name", text("API key header or parameter name.")),
+                ("value", secret("API key.")),
+                ("token", secret("Bearer token.")),
+                ("username", text("Basic auth user.")),
+                ("password", secret("Basic auth password.")),
+                ("token_url", text("OAuth2 token endpoint.")),
+                ("client_id", text("OAuth2 client id.")),
+                ("client_secret", secret("OAuth2 client secret.")),
+                ("scope", text("OAuth2 scope.")),
+            ]), "required": ["type"] })),
+        ("records", text("Dot path to the array of records (default: the response itself).")),
+        ("pagination", json!({ "type": "object", "description": "How to reach the next page.",
+            "properties": props(&[
+                ("type", choice(&["page", "offset", "cursor", "link"], "Paging style.")),
+                ("param", text("Query parameter for the page number, offset or cursor.")),
+                ("start", number("First page number (page paging, default 1).")),
+                ("size_param", text("Query parameter for the page size.")),
+                ("size", number("Records per page (default 100).")),
+                ("next", text("Response field holding the next cursor or URL (cursor, link); link paging also follows a Link header.")),
+            ]), "required": ["type"] })),
+        ("incremental", json!({ "type": "object", "description": "Read only records past the committed cursor.",
+            "properties": props(&[
+                ("column", text("Record field that increases; its largest value is the cursor.")),
+                ("param", text("Query parameter that takes the cursor.")),
+                ("to_param", text("Query parameter that takes the end of a backfill range.")),
+                ("after", json!({ "description": "Start after this value instead of the committed cursor." })),
+                ("lookback", json!({ "description": "Re-read a window before the cursor: a number, or '10 minutes'." })),
+                ("from", json!({ "description": "Backfill range start; set by pipeline-cli backfill." })),
+                ("to", json!({ "description": "Backfill range end; set by pipeline-cli backfill." })),
+            ]), "required": ["column", "param"] })),
+        ("rate_limit", json!({ "type": "object", "properties": props(&[("requests_per_second", json!({ "type": "number", "exclusiveMinimum": 0 }))]) })),
+        ("retry", json!({ "type": "object", "properties": props(&[("attempts", json!({ "type": "integer", "minimum": 0 })), ("max_wait_seconds", number("Longest wait between retries (default 60)."))]) })),
+        ("max_pages", number("Stop with an error after this many pages (default 10000).")),
+        ("timeout_seconds", number("Per-request timeout (default 30).")),
+        ("batch_size", number("Records per batch (default 8192).")),
+    ]), "required": ["url"] })
+}
+
 fn sources() -> Map<String, Value> {
     let [on_malformed, quarantine] = malformed();
     let csv = file_source(&[
@@ -258,6 +305,7 @@ fn sources() -> Map<String, Value> {
         ]),
     );
     out.insert("sftp".into(), sftp);
+    out.insert("api".into(), api_source());
     out
 }
 

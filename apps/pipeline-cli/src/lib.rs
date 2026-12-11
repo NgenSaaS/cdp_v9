@@ -700,6 +700,60 @@ impl SftpFeed {
     }
 }
 
+/// A REST API source: the records of every page, staged on local disk.
+pub struct ApiFeed {
+    feed: FileFeed,
+    staged: connectors::api_io::Staged,
+}
+
+impl Drop for ApiFeed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.staged.path);
+    }
+}
+
+/// Resolves every `secret://` reference anywhere inside an endpoint's config.
+fn resolve_nested(
+    endpoint: &pipeline_model::Endpoint,
+    value: &Value,
+    path: &str,
+) -> Result<Value, Diagnostic> {
+    Ok(match value {
+        Value::String(text) if text.starts_with("secret://") => {
+            let mut single = endpoint.clone();
+            single.config = serde_json::json!({ "value": text });
+            Value::String(config_string(&single, "value").map_err(|mut d| {
+                d.path = Some(format!("spec.source.config.{path}"));
+                d
+            })?)
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| {
+                    let here = if path.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{path}.{k}")
+                    };
+                    resolve_nested(endpoint, v, &here).map(|v| (k.clone(), v))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
+impl ApiFeed {
+    fn open(source: &pipeline_model::Endpoint) -> Result<Self, Diagnostic> {
+        let config = resolve_nested(source, &source.config, "")?;
+        let staged = connectors::api_io::fetch(&config)?;
+        Ok(Self {
+            feed: FileFeed::from_files("json", vec![staged.path.clone()], &config),
+            staged,
+        })
+    }
+}
+
 /// An endpoint's config with the `secret://` references inside
 /// `config.storage` (object storage credentials) resolved.
 #[cfg(feature = "object-store")]
@@ -780,6 +834,7 @@ pub enum SourceReader {
     #[cfg(feature = "object-store")]
     Objects(Box<ObjectFeed>),
     Sftp(Box<SftpFeed>),
+    Api(Box<ApiFeed>),
     MySql(Box<connectors::mysql_io::MySqlReader>),
     SqlServer(Box<connectors::sqlserver_io::SqlServerReader>),
     #[cfg(feature = "odbc")]
@@ -823,6 +878,7 @@ impl SourceReader {
             #[cfg(not(feature = "odbc"))]
             "odbc" => Err(odbc_missing("spec.source.connector")),
             "sftp" => SftpFeed::open(source).map(|feed| Self::Sftp(Box::new(feed))),
+            "api" => ApiFeed::open(source).map(|feed| Self::Api(Box::new(feed))),
             connector if connectors::formats::is_object_url(&config_string(source, "path")?) => {
                 #[cfg(feature = "object-store")]
                 {
@@ -855,6 +911,7 @@ impl SourceReader {
             Self::SqlServer(reader) => reader.cursor(),
             #[cfg(feature = "odbc")]
             Self::Odbc(reader) => reader.cursor(),
+            Self::Api(feed) => feed.staged.cursor.clone(),
             Self::Files(_) | Self::Sftp(_) => None,
             #[cfg(feature = "object-store")]
             Self::Objects(_) => None,
@@ -912,6 +969,7 @@ impl SourceReader {
             #[cfg(feature = "object-store")]
             Self::Objects(objects) => objects.feed.stats(),
             Self::Sftp(sftp) => sftp.feed.stats(),
+            Self::Api(api) => api.feed.stats(),
             Self::Postgres(reader) => ReadStats {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
@@ -941,6 +999,7 @@ impl Iterator for SourceReader {
             #[cfg(feature = "object-store")]
             Self::Objects(objects) => objects.feed.next(),
             Self::Sftp(sftp) => sftp.feed.next(),
+            Self::Api(api) => api.feed.next(),
             Self::Postgres(reader) => reader.next(),
             Self::MySql(reader) => reader.next(),
             Self::SqlServer(reader) => reader.next(),

@@ -290,6 +290,29 @@ source:
   - Remote files are archived only after the run commits.
 - **Sink:** writes one Parquet file per run (`path` may contain `{run_id}`). It uploads to `<path>.part`, resuming after a dropped connection, and renames the file into place when it's complete.
 
+### REST APIs
+
+`connector: api` reads a SaaS feed or internal service that returns JSON records, page by page.
+
+```yaml
+source:
+  connector: api
+  config:
+    url: https://api.example.com/v1/orders
+    auth: { type: bearer, token: secret://orders-token }   # api_key, bearer, basic or oauth2
+    records: data.items                                    # dot path to the array (default: the body)
+    pagination: { type: cursor, param: cursor, next: meta.next, size_param: limit, size: 200 }
+    incremental: { column: updated_at, param: updated_since }
+    rate_limit: { requests_per_second: 5 }
+```
+
+- **Authentication:** `api_key` (`in: header|query`, `name`, `value`), `bearer` (`token`), `basic` (`username`, `password`) or `oauth2` client credentials (`token_url`, `client_id`, `client_secret`, `scope`; the token is fetched once and again after a 401). Every secret is a `secret://` reference. Credentials go only over https or to a loopback address (`PLAT-TLS-001`).
+- **Paging:** `page` (`param`, `start`), `offset`, `cursor` (`next` names the response field) and `link` (a response field, or the `Link: rel="next"` header). A short or empty page ends page and offset paging. `max_pages` (default 10,000) stops a feed that never ends (`PLAT-API-005`).
+- **Incremental:** the largest value of `column` is the cursor, committed after the sink like a database cursor. The next run sends it in `param`; `lookback` re-reads a window (a number, or `10 minutes` for RFC 3339 cursors). `backfill` uses `from` and `to_param`.
+- **Limits and retries:** `rate_limit` spaces the calls. A 429 waits for `Retry-After`; 5xx and network errors back off, four retries by default (`retry.attempts`, `retry.max_wait_seconds`).
+- **Errors:** `PLAT-API-002` unreachable or failing, `-003` a response that is not JSON records, `-004` credentials refused. Messages name the host and the status, never the query, the credentials or the body.
+- **Staging:** pages are written to a local temporary file before the run reads them, so a failed call never leaves a partial load.
+
 ### Oracle, Db2, SAP HANA and other databases (ODBC)
 
 `connector: odbc` reads from and writes to any database with an ODBC driver, in builds made with `--features odbc` (the container image is one):
