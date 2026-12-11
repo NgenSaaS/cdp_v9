@@ -52,7 +52,7 @@ Each organisation usually runs its own deployment against its own cloud. `CDP_SE
 
 Every resolved secret, including the password inside a connection URL, is scrubbed from diagnostics, explain output and evidence bundles. An automated audit seeds real passwords and searches every output for them. See `docs/TARGET_ARCHITECTURE.md` and `docs/IMPLEMENTATION_PLAN.md`.
 
-Transformations can filter, derive and project with SQL-like expressions; see `docs/reference/expressions.md`. Analysts can write a step as one `SELECT` with `type: sql`; see `docs/reference/sql.md`. A mapping workbook can generate pipelines: see `docs/migration/MAPPING.md`.
+Transformations can filter, derive and project with SQL-like expressions; see `docs/reference/expressions.md`. Analysts can write a step as one `SELECT` with `type: sql`; see `docs/reference/sql.md`. A mapping workbook can generate pipelines: see `docs/migration/MAPPING.md`. Continuous polling pipelines run with `pipeline-cli run-continuous`; see `docs/operations/CONTINUOUS.md`.
 
 Joins, lookups, aggregates, windows, normalize (columns to rows) and denormalize (rows to columns) run on the DataFusion executor. It needs a build with `--features datafusion` (the container image is one) and the `standard`, `analytical` or `enterprise` profile. The planner picks the executor and records why in `explain`; the `lean` profile refuses these operators before reading. See [`docs/reference/transformations.md`](docs/reference/transformations.md) and ADR-0012. A conformance suite checks that the native and DataFusion executors give the same rows, in the same order, on every operator both run.
 
