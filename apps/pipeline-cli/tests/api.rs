@@ -305,7 +305,7 @@ mod database {
             .iter()
             .map(|a| a["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["evidence.html", "evidence.json"]);
+        assert_eq!(names, ["evidence.html", "evidence.json", "plan.json"]);
 
         // The same document run in-process by the CLI reads and writes the same rows.
         let (code, direct) = cli(&["run", "--json", path], &[]);

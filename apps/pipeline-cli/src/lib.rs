@@ -1123,6 +1123,38 @@ mod tests {
     }
 
     #[test]
+    fn each_run_keeps_the_plan_it_executed() {
+        let path = scratch_csv("kept", "name,active\nAda,true\nGrace,false\n");
+        let root = std::env::temp_dir().join(format!("cdp-kept-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let out = root.join("out.parquet");
+        let yaml = format!(
+            "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: kept }}\nspec:\n  lifecycle: one_time\n  source: {{ connector: csv, config: {{ path: '{}' }} }}\n  transformations: [{{ type: filter, field: active, value: 'true' }}]\n  sink: {{ connector: parquet, config: {{ path: '{}' }} }}",
+            path.display().to_string().replace('\\', "/"),
+            out.display().to_string().replace('\\', "/")
+        );
+        let options = RunOptions {
+            state: StateLocation::Directory(root.join("state")),
+            evidence_dir: root.join("evidence"),
+            ..RunOptions::default()
+        };
+        let report = run_yaml_with(&yaml, &options).unwrap();
+        let bundle = report.evidence.unwrap();
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(bundle.join(name)).unwrap()).unwrap()
+        };
+        let (evidence, kept) = (read("evidence.json"), read("plan.json"));
+        let plan: planner::PhysicalPlan = serde_json::from_value(kept["plan"].clone()).unwrap();
+        assert_eq!(plan.hash(), evidence["plan_hash"].as_str().unwrap());
+        assert_eq!(kept["plan_hash"], evidence["plan_hash"]);
+        assert_eq!(plan.operators.len(), 1);
+        // The plan a later `explain` gives for the same document is the same plan.
+        assert_eq!(plan, plan_yaml(&yaml).unwrap().plan);
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn explain_shows_the_ir_and_the_physical_plan() {
         let path = scratch_csv("explain", "name,active\nAda,true\n");
         let explain: serde_json::Value = serde_json::from_str(
