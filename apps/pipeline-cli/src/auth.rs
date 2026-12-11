@@ -160,9 +160,34 @@ fn unavailable(message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("oidc", message).with_code("PLAT-API-503")
 }
 
+/// A browser sign-in for the console: the authorization-code flow with PKCE,
+/// as a client registered at the identity provider.
+#[derive(Clone)]
+pub struct LoginClient {
+    pub client_id: String,
+    /// For a confidential client; the server keeps it and the browser never
+    /// sees it. A public client leaves it empty.
+    pub client_secret: Option<String>,
+    /// Requested scopes, space separated.
+    pub scope: String,
+}
+
+impl std::fmt::Debug for LoginClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginClient")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &self.client_secret.as_ref().map(|_| "***"))
+            .field("scope", &self.scope)
+            .finish()
+    }
+}
+
 /// Verifies access tokens against an issuer's published keys.
 pub struct Oidc {
     config: OidcConfig,
+    login: Option<LoginClient>,
+    authorization_endpoint: Option<String>,
+    token_endpoint: Option<String>,
     jwks_uri: String,
     agent: ureq::Agent,
     keys: RwLock<(Instant, JwkSet)>,
@@ -225,14 +250,100 @@ impl Oidc {
             .ok_or_else(|| unavailable("the discovery document has no jwks_uri"))?
             .to_owned();
         check_url(&jwks_uri)?;
+        let endpoint = |name: &str| discovery[name].as_str().map(str::to_owned);
+        let (authorization_endpoint, token_endpoint) = (
+            endpoint("authorization_endpoint"),
+            endpoint("token_endpoint"),
+        );
+        for url in authorization_endpoint.iter().chain(&token_endpoint) {
+            check_url(url)?;
+        }
         let keys = Self::fetch_keys(&agent, &jwks_uri)?;
         Ok(Self {
             config,
+            login: None,
+            authorization_endpoint,
+            token_endpoint,
             jwks_uri,
             agent,
             keys: RwLock::new((Instant::now(), keys)),
             refresh_every: REFRESH_AT_MOST_EVERY,
         })
+    }
+
+    /// Enables the console's browser sign-in.
+    ///
+    /// # Errors
+    /// Returns a diagnostic when the issuer's discovery document has no
+    /// authorization or token endpoint.
+    pub fn with_login(mut self, login: LoginClient) -> Result<Self, Diagnostic> {
+        if self.authorization_endpoint.is_none() || self.token_endpoint.is_none() {
+            return Err(Diagnostic::invalid(
+                "oidc.issuer",
+                "the discovery document has no authorization_endpoint and token_endpoint, so there is no browser sign-in",
+            )
+            .with_code("PLAT-API-503"));
+        }
+        self.login = Some(login);
+        Ok(self)
+    }
+
+    /// What the browser needs to start a sign-in: the authorization endpoint,
+    /// the client id and the scope. `None` when sign-in is not configured.
+    #[must_use]
+    pub fn login_start(&self) -> Option<(String, String, String)> {
+        let login = self.login.as_ref()?;
+        Some((
+            self.authorization_endpoint.clone()?,
+            login.client_id.clone(),
+            login.scope.clone(),
+        ))
+    }
+
+    /// Trades an authorization code for an access token at the token
+    /// endpoint. The browser's PKCE verifier proves it started the sign-in.
+    ///
+    /// # Errors
+    /// Returns `PLAT-API-401` when the provider refuses the code and
+    /// `PLAT-API-503` when it cannot be reached or answers without a token.
+    pub fn exchange(
+        &self,
+        code: &str,
+        verifier: &str,
+        redirect_uri: &str,
+    ) -> Result<(String, Option<u64>), Diagnostic> {
+        let (Some(login), Some(endpoint)) = (&self.login, &self.token_endpoint) else {
+            return Err(unavailable("browser sign-in is not configured"));
+        };
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", redirect_uri),
+            ("client_id", login.client_id.as_str()),
+        ];
+        if let Some(secret) = &login.client_secret {
+            form.push(("client_secret", secret.as_str()));
+        }
+        let response = match self.agent.post(endpoint).send_form(&form) {
+            Ok(response) => response,
+            Err(ureq::Error::Status(status, _)) if (400..500).contains(&status) => {
+                return Err(unauthorized(
+                    "the identity provider refused the sign-in; start again",
+                ));
+            }
+            Err(e) => return Err(unavailable(format!("cannot reach the token endpoint: {e}"))),
+        };
+        let body: Value = serde_json::from_str(
+            &response
+                .into_string()
+                .map_err(|e| unavailable(format!("cannot read the token response: {e}")))?,
+        )
+        .map_err(|e| unavailable(format!("the token response is not JSON: {e}")))?;
+        let token = body["access_token"]
+            .as_str()
+            .ok_or_else(|| unavailable("the token response has no access_token"))?;
+        Ok((token.to_owned(), body["expires_in"].as_u64()))
     }
 
     /// Sets how often an unknown key id may trigger a refetch (default 30 s).
@@ -375,6 +486,9 @@ mod tests {
 
     fn oidc(roles_claim: &str, role_map: Vec<(String, Role)>) -> Oidc {
         Oidc {
+            login: None,
+            authorization_endpoint: None,
+            token_endpoint: None,
             config: OidcConfig {
                 issuer: "https://idp".into(),
                 audience: "cdp".into(),
