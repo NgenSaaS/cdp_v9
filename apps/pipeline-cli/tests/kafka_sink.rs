@@ -316,10 +316,15 @@ fn secure_config(password: &str, tls: &str) -> String {
     } else {
         root.join(&ca).display().to_string()
     };
+    // A CA file only goes with tls: true.
+    let ca = if tls.contains("true") {
+        format!("      tls_ca_file: '{ca}'\n")
+    } else {
+        String::new()
+    };
     format!(
         "      url: secret://env/CDP_IT_KAFKA_SECURE_URL
-{tls}      tls_ca_file: '{ca}'
-      sasl:
+{tls}{ca}      sasl:
         mechanism: plain
         username: secret://env/CDP_IT_KAFKA_SECURE_USER
         password: secret://env/{password}
