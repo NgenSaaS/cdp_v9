@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Monitoring · Zorvek Labs CDP</title><link rel="icon" type="image/svg+xml" href="assets/zorvek-mark.svg"><link rel="stylesheet" href="styles.css"></head>
+<body data-page="monitoring" data-crumbs="Platform|Monitoring">
+<main id="main"><div class="page">
+<div class="ph"><div><h1>Monitoring</h1><p>Service health, latency and alerts. Illustrative mock data.</p></div><div class="act"><select class="sel" id="rg" style="width:140px" aria-label="Range"><option>Last hour</option><option selected>Last 24 hours</option><option>Last 7 days</option></select><span class="mute" id="ts"></span></div></div>
+<div class="grid g4" id="kp" style="margin-bottom:12px"></div>
+<div class="grid g2"><div class="pn"><div class="pn-h"><h3>API latency p95 (ms)</h3></div><div class="pn-b"><div id="c1" style="height:200px"></div></div></div><div class="pn"><div class="pn-h"><h3>Error rate (%)</h3></div><div class="pn-b"><div id="c2" style="height:200px"></div></div></div></div>
+<div class="grid g-7-5" style="margin-top:12px"><div class="pn"><div class="pn-h"><h3>Services</h3></div><div class="twrap"><table class="tbl rt"><thead><tr><th>Service</th><th>Status</th><th class="n">p95 (ms)</th><th class="n">Uptime 30d</th></tr></thead><tbody id="sv"></tbody></table></div></div>
+<div class="pn"><div class="pn-h"><h3>Alerts</h3><div class="seg" id="af" role="group" aria-label="Alert filter"><button aria-pressed="true" data-f="">All</button><button aria-pressed="false" data-f="Open">Open</button></div></div><ul class="feed" id="al"></ul></div></div>
+</div></main>
+<script src="shell.js"></script><script src="charts.js"></script>
+<script>
+const SV=[['Ingestion API',1,84,99.99],['Pipeline workers',1,210,99.95],['Identity service',2,420,99.71],['Segment engine',1,160,99.93],['Destination sync',3,0,98.40],['Query API',1,96,99.98]];
+const ST=['','ok','warn','err'],LB=['','Operational','Degraded','Down'];
+Z.$('#kp').innerHTML=[['Services up','4 / 6'],['Open alerts','3'],['Events / sec','4,812'],['Error rate','0.21%']].map(k=>`<div class="kpi"><div class="l">${k[0]}</div><div class="v">${k[1]}</div></div>`).join('');
+Z.$('#sv').innerHTML=SV.map(s=>`<tr><td data-l="Service">${s[0]}</td><td data-l="Status"><span class="st ${ST[s[1]]}">${LB[s[1]]}</span></td><td class="n" data-l="p95">${s[2]||'—'}</td><td class="n" data-l="Uptime">${s[3]}%</td></tr>`).join('');
+let A=[['Destination sync: Meta Ads rejecting uploads','err','Open','12 min ago'],['Identity service p95 above 400 ms','warn','Open','41 min ago'],['Zendesk source failing authentication','err','Open','3 h ago'],['Disk usage above 80% on worker-3','warn','Resolved','Yesterday']];let f='';
+function al(){Z.$('#al').innerHTML=A.filter(a=>!f||a[2]===f).map((a,i)=>`<li><span class="st ${a[1]}">${a[1]==='err'?'Critical':'Warning'}</span><span style="flex:1">${a[0]}<div class="mute">${a[3]} · ${a[2]}</div></span>${a[2]==='Open'?`<button class="btn sm" data-ak="${i}">Acknowledge</button>`:''}</li>`).join('')||'<div class="empty"><div class="box">✓</div>No alerts.</div>';Z.$$('[data-ak]').forEach(b=>b.onclick=()=>{A[+b.dataset.ak][2]='Resolved';al();Z.toast('Alert acknowledged')})}
+Z.$$('#af button').forEach(b=>b.onclick=()=>{Z.$$('#af button').forEach(x=>x.setAttribute('aria-pressed',x===b));f=b.dataset.f;al()});al();
+function ch(){const n=Z.$('#rg').selectedIndex===0?60:Z.$('#rg').selectedIndex===1?24:7;const L=Array.from({length:n},(_,i)=>n===60?'-'+(n-i)+'m':n===24?String(i).padStart(2,'0')+':00':Z.dateLabels(7)[i]);Z.line(Z.$('#c1'),{labels:L,h:200,series:[{name:'p95',data:Z.series(5,n,160,60)}],yfmt:v=>Math.round(v),xticks:6});Z.line(Z.$('#c2'),{labels:L,h:200,series:[{name:'Errors %',data:Z.series(6,n,.2,.15)}],yfmt:v=>v.toFixed(2),xticks:6})}
+Z.$('#rg').onchange=ch;ch();Z.$('#ts').textContent='Updated '+new Date().toLocaleTimeString();
+</script></body></html>

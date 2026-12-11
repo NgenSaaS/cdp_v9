@@ -1,0 +1,91 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Segments · Zorvek Labs CDP</title><link rel="icon" type="image/svg+xml" href="assets/zorvek-mark.svg"><link rel="stylesheet" href="styles.css">
+<style>.cc{display:grid;grid-template-columns:22px 108px 1fr 120px 1fr 28px;gap:8px;align-items:center;padding:8px 10px;background:var(--bg3);border:1px solid var(--bd);margin-bottom:6px;position:relative}
+.cc.drag{opacity:.4}.cc.over{border-color:var(--lime)}.cc .h{cursor:grab;color:var(--tx3);text-align:center;user-select:none}
+.cat{font-size:10px;letter-spacing:.1em;color:var(--lime)}
+.gr{border:1px solid var(--bd2);padding:10px;margin:8px 0;background:var(--bg2)}.gr .gr{background:var(--bg3)}
+.gh{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.est{font-size:44px;font-weight:200;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.fun>div{display:grid;grid-template-columns:1fr 70px;gap:10px;align-items:center;padding:4px 0}
+.sqlb{background:#0a0a0a;border:1px solid var(--bd);padding:12px;font-family:var(--mono);font-size:12px;white-space:pre-wrap;color:var(--tx2);min-height:120px}
+.sqlb b{color:var(--lime);font-weight:400}
+@media(max-width:760px){.cc{grid-template-columns:1fr 1fr}}</style></head>
+<body data-page="segment-builder" data-crumbs="Workspace|Segments|Segment builder">
+<main id="main"><div class="split">
+<aside class="l" id="list" aria-label="Saved segments"><div style="padding:12px;border-bottom:1px solid var(--bd);display:flex;gap:8px"><input class="inp sm" id="sq" placeholder="Filter segments" aria-label="Filter segments"><button class="btn sm pri" id="new">+ New</button></div><div id="sl"></div></aside>
+<div class="rz" id="rz"></div>
+<section class="r"><div class="page">
+<div class="ph"><div><input class="inp" id="nm" style="font-size:20px;height:40px;background:none;border-color:transparent;width:min(520px,80vw);padding:0" value="High-value EMEA" aria-label="Segment name"><p><span class="st idle" id="stt">Draft</span> <span class="mute" id="meta"></span></p></div>
+<div class="act"><div class="seg" id="mode" role="group" aria-label="Editor mode"><button aria-pressed="true" data-m="v">Visual</button><button aria-pressed="false" data-m="s">SQL (advanced)</button></div><button class="btn" id="save">Save draft</button><button class="btn pri" id="pub">Publish…</button></div></div>
+<div class="grid g-7-5">
+ <div><div class="pn"><div class="pn-h"><h3>Who is in this segment</h3><span class="mute">Customers match when…</span></div><div class="pn-b" id="builder"></div></div>
+ <div class="pn" style="margin-top:12px"><div class="pn-h"><h3>Preview</h3><span class="mute" id="pvn"></span></div><div class="twrap" style="max-height:300px"><table class="tbl rt" id="pv"><thead><tr><th>Customer</th><th>Country</th><th class="n">LTV (€)</th><th>Last active</th><th>Consent</th></tr></thead><tbody></tbody></table></div></div></div>
+ <div><div class="pn"><div class="pn-h"><h3>Estimated audience</h3><span class="live" title="Recomputed live"></span></div><div class="pn-b"><div class="est" id="est">—</div><div class="dim" id="estp"></div><div style="margin:14px 0 4px" class="mute">NARROWING BY CONDITION</div><div class="fun" id="fun"></div></div></div>
+ <div class="pn" style="margin-top:12px"><div class="pn-h"><h3>Definition</h3></div><div class="pn-b"><div id="sqlv" class="sqlb"></div><div class="dim" style="margin-top:8px" id="sqln">Generated from the visual builder. Switch to SQL mode to edit directly; visual editing is disabled for hand-edited SQL.</div></div></div>
+ <div class="pn" style="margin-top:12px"><div class="pn-h"><h3>Overlap</h3></div><div class="pn-b" id="ov"></div></div></div>
+</div></div></section></div></main>
+<script src="shell.js"></script><script src="charts.js"></script>
+<script>
+const CATS={Attributes:{f:{Country:['is','is not'],'Customer type':['is']},v:{Country:['UK','DE','FR','NL','ES'],'Customer type':['Customer','Lead']}},
+ Behaviour:{f:{'Performed event':['at least','fewer than']},v:{'Performed event':['Viewed product','Added to cart','Purchased','Opened app']}},
+ Transactions:{f:{'Orders in 90d':['>','≥','<'],'Total spend':['>','<']},v:{}},
+ Demographics:{f:{Age:['between','>','<']},v:{}},
+ Engagement:{f:{'Email open rate':['>','<'],'Days since last interaction':['>','<']},v:{}},
+ Consent:{f:{'Email consent':['is'],'SMS consent':['is']},v:{'Email consent':['Granted','Withdrawn'],'SMS consent':['Granted','Withdrawn']}},
+ Identity:{f:{'Identity confidence':['≥','<'],'Linked identities':['>','<']},v:{}},
+ Time:{f:{'Customer since':['before','after'],'First purchase':['within last','more than']},v:{}}};
+const DEF={'Performed event':'Purchased','Total spend':'1000','Orders in 90d':'3',Age:'25-44','Email open rate':'30','Days since last interaction':'30','Identity confidence':'0.9','Linked identities':'3','Customer since':'2024','First purchase':'90 days'};
+const SEGS=[{n:'High-value EMEA',s:'live',c:184220,t:{op:'AND',items:[{cat:'Attributes',f:'Country',o:'is',v:'DE'},{cat:'Transactions',f:'Total spend',o:'>',v:'1000'},{cat:'Consent',f:'Email consent',o:'is',v:'Granted'}]}},
+{n:'Lapsed 30d',s:'live',c:96510,t:{op:'AND',items:[{cat:'Engagement',f:'Days since last interaction',o:'>',v:'30'},{cat:'Consent',f:'Email consent',o:'is',v:'Granted'}]}},
+{n:'Frequent buyers 90d',s:'draft',c:18420,t:{op:'AND',items:[{cat:'Transactions',f:'Orders in 90d',o:'>',v:'3'}]}},
+{n:'Cart abandoners',s:'live',c:58110,t:{op:'AND',items:[{cat:'Behaviour',f:'Performed event',o:'at least',v:'Added to cart'},{op:'OR',items:[{cat:'Attributes',f:'Country',o:'is',v:'UK'},{cat:'Attributes',f:'Country',o:'is',v:'IE'}]}]}},
+{n:'Low-confidence identities',s:'review',c:41200,t:{op:'AND',items:[{cat:'Identity',f:'Identity confidence',o:'<',v:'0.85'}]}}];
+let cur=0,tree,sel=[],mode='v',dirty=false;const TOT=8920000;
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const frac=c=>{let h=0;for(const ch of c.f+c.o+c.v)h=(h*31+ch.charCodeAt(0))>>>0;const neg=c.o==='<'||c.o==='is not'||c.o==='fewer than';let f;
+ switch(c.f){case 'Total spend':f=clamp(.5-Math.log10(Math.max(+c.v||10,10))*.12,.03,.5);break;
+ case 'Orders in 90d':f=clamp(.5/((+c.v||0)+1.3),.02,.6);break;
+ case 'Email consent':return c.v==='Granted'?.78:.22;case 'SMS consent':return c.v==='Granted'?.41:.59;
+ case 'Days since last interaction':f=clamp(.62-Math.log10(Math.max(+c.v,1))*.25,.03,.6);break;
+ case 'Identity confidence':f=clamp(((+c.v||.9)-.7)*.35,.01,.5);return c.o==='<'?f:1-f;
+ case 'Country':f=.14;break;case 'Customer type':f=c.v==='Customer'?.22:.13;break;
+ default:f=.12+(h%40)/100}
+ return clamp(neg&&c.f!=='Country'?1-f:neg?1-f:f,.01,.97)};
+const evalT=(g)=>{const f=g.items.map(i=>i.items?evalT(i):frac(i));if(!f.length)return 1;return g.op==='AND'?f.reduce((a,b)=>a*b,1):1-f.reduce((a,b)=>a*(1-b),1)};
+const clone=o=>JSON.parse(JSON.stringify(o));
+function load(i){cur=i;tree=clone(SEGS[i].t);Z.$('#nm').value=SEGS[i].n;dirty=false;list();draw()}
+function list(){const q=Z.$('#sq').value.toLowerCase();Z.$('#sl').innerHTML=SEGS.map((s,i)=>s.n.toLowerCase().includes(q)?`<div class="ni${i===cur?' active':''}" data-i="${i}" role="button" tabindex="0" style="height:auto;padding:10px 14px;display:block;border-bottom:1px solid var(--bd)"><div style="display:flex;justify-content:space-between"><span style="color:var(--tx)">${s.n}</span><span class="st ${{live:'ok',draft:'idle',review:'warn'}[s.s]}">${{live:'Live',draft:'Draft',review:'Review'}[s.s]}</span></div><div class="mute mono" style="font-size:11px;margin-top:2px">${s.c.toLocaleString('en-US')} customers</div></div>`:'').join('')||'<div class="empty">No segments match.</div>';
+ Z.$$('#sl .ni').forEach(n=>{n.onclick=()=>load(+n.dataset.i);n.onkeydown=e=>{if(e.key==='Enter')load(+n.dataset.i)}});Z.$('#stt').className='st '+{live:'ok',draft:'idle',review:'warn'}[SEGS[cur].s];Z.$('#stt').textContent={live:'Live',draft:'Draft',review:'In review'}[SEGS[cur].s]}
+Z.$('#sq').oninput=list;
+const at=p=>{let g=tree;p.forEach(i=>g=g.items[i]);return g};
+function ops(a,s){return a.map(x=>`<option${x===s?' selected':''}>${x}</option>`).join('')}
+function valInput(c,p){const o=CATS[c.cat].v[c.f];const id=p.join('.');return o?`<select class="sel sm" data-p="${id}" data-k="v" aria-label="Value">${ops(o,c.v)}</select>`:`<input class="inp sm" data-p="${id}" data-k="v" value="${Z.esc(c.v)}" aria-label="Value">`}
+function rg(g,p){const id=p.join('.');return `<div class="${p.length?'gr':''}" data-g="${id}"><div class="gh">${p.length||g.items.length>1?`<div class="seg" role="group" aria-label="Group logic"><button aria-pressed="${g.op==='AND'}" data-op="AND" data-p="${id}">ALL of</button><button aria-pressed="${g.op==='OR'}" data-op="OR" data-p="${id}">ANY of</button></div>`:'<span class="mute">Match</span>'}<span class="sp" style="flex:1"></span><button class="btn sm" data-add="${id}" data-menu>+ Condition</button><button class="btn sm" data-ag="${id}">+ Group</button>${p.length?`<button class="btn sm ghost" data-rm="${id}" aria-label="Remove group">Remove group</button>`:''}</div>`+g.items.map((c,i)=>{const q=[...p,i],qid=q.join('.');return c.items?rg(c,q):`<div class="cc" draggable="true" data-id="${qid}"><span class="h" title="Drag to reorder">⋮⋮</span><span class="cat">${c.cat.toUpperCase()}</span><select class="sel sm" data-p="${qid}" data-k="f" aria-label="Attribute">${ops(Object.keys(CATS[c.cat].f),c.f)}</select><select class="sel sm" data-p="${qid}" data-k="o" aria-label="Operator">${ops(CATS[c.cat].f[c.f],c.o)}</select>${valInput(c,q)}<button class="ib" aria-label="Remove condition" data-rm="${qid}">${Z.icon('x')}</button></div>`}).join('')+(g.items.length?'':'<div class="empty" style="padding:16px">Empty group. Add a condition.</div>')+'</div>'}
+function build(){Z.$('#builder').innerHTML=rg(tree,[]);const el=Z.$('#builder');
+ Z.$$('[data-k]',el).forEach(e=>e.addEventListener('change',()=>{const p=e.dataset.p.split('.').map(Number);const c=at(p);c[e.dataset.k]=e.value;if(e.dataset.k==='f'){c.o=CATS[c.cat].f[c.f][0];const vo=CATS[c.cat].v[c.f];c.v=vo?vo[0]:(DEF[c.f]||'')}touch();build()}));
+ Z.$$('input[data-k]',el).forEach(e=>e.addEventListener('input',()=>{const p=e.dataset.p.split('.').map(Number);at(p).v=e.value;touch(1)}));
+ Z.$$('[data-op]',el).forEach(b=>b.onclick=()=>{at(b.dataset.p===''?[]:b.dataset.p.split('.').map(Number)).op=b.dataset.op;touch();build()});
+ Z.$$('[data-rm]',el).forEach(b=>b.onclick=()=>{const p=b.dataset.rm.split('.').map(Number);const i=p.pop();at(p).items.splice(i,1);touch();build()});
+ Z.$$('[data-ag]',el).forEach(b=>b.onclick=()=>{at(b.dataset.ag===''?[]:b.dataset.ag.split('.').map(Number)).items.push({op:'OR',items:[]});touch();build()});
+ Z.$$('[data-add]',el).forEach(b=>b.onclick=()=>Z.menu(b,Object.keys(CATS).map(c=>({l:c,v:c})),cat=>{const f=Object.keys(CATS[cat].f)[0];const vo=CATS[cat].v[f];at(b.dataset.add===''?[]:b.dataset.add.split('.').map(Number)).items.push({cat,f,o:CATS[cat].f[f][0],v:vo?vo[0]:(DEF[f]||'')});touch();build()}));
+ let dragId=null;Z.$$('.cc',el).forEach(c=>{c.ondragstart=e=>{dragId=c.dataset.id;c.classList.add('drag');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',dragId)};c.ondragend=()=>c.classList.remove('drag');c.ondragover=e=>{e.preventDefault();c.classList.add('over')};c.ondragleave=()=>c.classList.remove('over');c.ondrop=e=>{e.preventDefault();c.classList.remove('over');if(dragId===null||dragId===c.dataset.id)return;const a=dragId.split('.').map(Number),b=c.dataset.id.split('.').map(Number);const ai=a.pop(),ag=at(a);const [item]=ag.items.splice(ai,1);const bi=b.pop();at(b).items.splice(bi,0,item);touch();build()}})}
+function touch(quiet){dirty=true;recompute();Z.$('#meta').textContent='· unsaved changes'}
+function flat(g,out=[]){g.items.forEach(i=>i.items?flat(i,out):out.push(i));return out}
+function sql(g,d=0){const pad='  '.repeat(d);const cl=g.items.map(i=>i.items?pad+'  ('+'\n'+sql(i,d+2)+'\n'+pad+'  )':pad+'  '+cond(i));return cl.join('\n'+pad+(g.op==='AND'?'<b>AND</b> ':'<b>OR</b> ')).replace(/^ +/,'')||'TRUE'}
+function cond(c){const m={'Country':`country ${c.o==='is'?'=':'<>'} '${c.v}'`,'Customer type':`status = '${c.v}'`,'Performed event':`events.${c.v.toLowerCase().replace(/ /g,'_')} ${c.o==='at least'?'>= 1':'< 1'}`,'Orders in 90d':`orders_90d ${c.o} ${c.v}`,'Total spend':`ltv ${c.o} ${c.v}`,'Age':`age ${c.o==='between'?'BETWEEN '+c.v.replace('-',' AND '):c.o+' '+c.v}`,'Email open rate':`email_open_rate ${c.o} ${c.v}`,'Days since last interaction':`days_since_active ${c.o} ${c.v}`,'Email consent':`consent_email = '${c.v}'`,'SMS consent':`consent_sms = '${c.v}'`,'Identity confidence':`id_confidence ${c.o==='≥'?'>=':c.o} ${c.v}`,'Linked identities':`linked_ids ${c.o} ${c.v}`,'Customer since':`customer_since ${c.o==='before'?'<':'>'} '${c.v}-01-01'`,'First purchase':`first_purchase ${c.o==='within last'?'>= now() - interval':'< now() - interval'} '${c.v}'`};return m[c.f]||c.f}
+function recompute(){const f=evalT(tree);const n=Math.round(TOT*f);const el=Z.$('#est');const from=+el.dataset.n||0;el.dataset.n=n;const t0=performance.now();const step=t=>{const k=Math.min(1,(t-t0)/300);el.textContent=Math.round(from+(n-from)*k).toLocaleString('en-US');if(k<1)requestAnimationFrame(step)};requestAnimationFrame(step);
+ Z.$('#estp').textContent=(f*100).toFixed(1)+'% of 8.92M unified profiles';
+ const cs=flat(tree);let run=1;Z.$('#fun').innerHTML='<div><span class="dim">All unified profiles</span><span class="mono" style="text-align:right">8.92M</span></div>'+(tree.op==='AND'?cs.map(c=>{run*=frac(c);return `<div><span><span class="dim">${c.f}</span> <span class="mute">${c.o} ${Z.esc(c.v)}</span><span class="bar" style="display:block;margin-top:3px"><i style="width:${run*100}%"></i></span></span><span class="mono" style="text-align:right">${Z.fmt(Math.round(TOT*run))}</span></div>`}).join(''):`<div class="dim">With ANY-of logic, conditions widen the audience; see the total above.</div>`);
+ Z.$('#sqlv').innerHTML='<b>SELECT</b> profile_id\n<b>FROM</b>   unified_profiles\n<b>WHERE</b>  '+sql(tree);
+ Z.$('#ov').innerHTML=[['High-value EMEA',.34],['Newsletter engaged',.52],['Cart abandoners',.07]].map(o=>`<div style="display:grid;grid-template-columns:130px 1fr 50px;gap:10px;align-items:center;padding:3px 0"><span class="dim">${o[0]}</span><span class="bar"><i style="width:${Math.min(100,o[1]*f*180)}%"></i></span><span class="mono" style="text-align:right">${Math.round(Math.min(.95,o[1]*(.4+f))*100)}%</span></div>`).join('');
+ preview(n)}
+const rr=Z.rng(5),NM=['Maya Okonkwo','Lukas Brandt','Aiko Tanaka','Noor Haddad','Sofia Rossi','Mateo Silva','Elif Yilmaz','Jonas Nilsen','Amara Diallo','Pavel Novak'];
+function preview(n){const k=Math.min(10,Math.max(0,Math.ceil(Math.log10(n+1)*1.6)));Z.$('#pvn').textContent=n?`Showing ${k} of ${n.toLocaleString('en-US')} · random sample`:'';Z.$('#pv tbody').innerHTML=n?NM.slice(0,k).map((x,i)=>`<tr><td data-l="Customer"><a class="lime" href="customer-360.html">${x}</a></td><td data-l="Country">${['DE','UK','FR','NL'][i%4]}</td><td class="n" data-l="LTV">${(1200+i*377).toLocaleString('en-US')}</td><td data-l="Last active">${i*3+1} d ago</td><td data-l="Consent"><span class="st ok">Granted</span></td></tr>`).join(''):'<tr><td colspan="5"><div class="empty"><div class="box">∅</div>No customers match. Loosen a condition.</div></td></tr>'}
+function draw(){build();recompute();Z.$('#meta').textContent='· last published 08:55 today by Anika K.'}
+Z.$$('#mode button').forEach(b=>b.onclick=()=>{Z.$$('#mode button').forEach(x=>x.setAttribute('aria-pressed',x===b));mode=b.dataset.m;Z.$('#builder').style.opacity=mode==='s'?.4:1;Z.$('#builder').style.pointerEvents=mode==='s'?'none':'auto';Z.$('#sqln').textContent=mode==='s'?'SQL mode: this read-only mock shows the generated query. A production editor would allow edits with validation.':'Generated from the visual builder.'});
+Z.$('#new').onclick=newSeg;function newSeg(){SEGS.unshift({n:'Untitled segment',s:'draft',c:0,t:{op:'AND',items:[]}});load(0);Z.$('#nm').select()}
+Z.$('#nm').oninput=()=>{SEGS[cur].n=Z.$('#nm').value;touch();list()};
+Z.$('#save').onclick=()=>{SEGS[cur].t=clone(tree);SEGS[cur].c=Math.round(TOT*evalT(tree));dirty=false;Z.$('#meta').textContent='· draft saved '+new Date().toLocaleTimeString();list();Z.toast('Draft saved')};
+Z.$('#pub').onclick=()=>Z.modal('Publish “'+Z.esc(SEGS[cur].n)+'”',`<p>Publishing makes this segment available to Campaigns, Journeys and Destinations. Estimated audience <b class="lime">${Z.$('#est').textContent}</b>.</p><label class="lab">Refresh</label><select class="sel"><option>Every hour</option><option>Every 15 minutes</option><option>Daily</option></select><label class="lab" style="margin-top:12px">Sync to destinations</label><label class="chk" style="display:flex;margin-bottom:6px"><input type="checkbox" checked>Meta Ads</label><label class="chk" style="display:flex;margin-bottom:6px"><input type="checkbox">Klaviyo</label><label class="chk" style="display:flex"><input type="checkbox">Google Ads</label><div class="appr" style="margin-top:14px"><div class="h">CONSENT CHECK</div>Only customers with matching consent are sent. 21% of this audience will be excluded.</div>`,[{l:'Cancel'},{l:'Publish',pri:1,fn:()=>{SEGS[cur].s='live';SEGS[cur].t=clone(tree);SEGS[cur].c=Math.round(TOT*evalT(tree));list();Z.toast('Segment published (mock)')}}]);
+Z.resizer(Z.$('#rz'),Z.$('#list'),240,520);
+load(0);if(location.hash==='#new')newSeg();
+</script></body></html>

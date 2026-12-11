@@ -1,0 +1,73 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Command Center · Zorvek Labs CDP</title><link rel="icon" type="image/svg+xml" href="assets/zorvek-mark.svg"><link rel="stylesheet" href="styles.css"></head>
+<body data-page="command-center" data-crumbs="Workspace|Command Center">
+<main id="main"><div class="page">
+<div class="ph"><div><h1>Command Center</h1><p>Health and operational status of the platform · updated <span id="upd" class="mono">just now</span> <span class="st ok" style="margin-left:6px">Live</span></p></div>
+<div class="act"><div class="seg" id="range" role="group" aria-label="Time range"><button aria-pressed="false" data-r="1">24h</button><button aria-pressed="true" data-r="7">7d</button><button aria-pressed="false" data-r="30">30d</button></div><button class="btn" id="refresh"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 10-3 6.2M20 5v5h-5"/></svg>Refresh</button><button class="btn pri" onclick="Z.ai(true)">Ask assistant</button></div></div>
+
+<section aria-label="Key metrics"><div class="grid g4" id="kpis"></div></section>
+
+<h2 style="margin:28px 0 10px" class="dim">DATA OPERATIONS</h2>
+<div class="grid g-8-4">
+ <div class="pn"><div class="pn-h"><h3>Ingestion throughput</h3><div class="legend"><span><i style="background:var(--lime)"></i>Ingested</span><span><i style="background:#A0A0A0"></i>Processed</span></div></div><div class="pn-b"><div id="thr" style="height:230px"></div></div></div>
+ <div class="pn"><div class="pn-h"><h3>Pipeline execution</h3><a class="btn sm ghost" href="pipeline-builder.html#history">View all</a></div>
+  <div id="pipes"></div></div>
+</div>
+<div class="grid g3c" style="margin-top:12px">
+ <div class="pn"><div class="pn-h"><h3>Source connectivity</h3><a class="btn sm ghost" href="data-sources.html">Sources</a></div><div class="twrap" style="max-height:260px"><table class="tbl rt" id="src"><thead><tr><th>Source</th><th>Status</th><th class="n">Fresh</th></tr></thead><tbody></tbody></table></div></div>
+ <div class="pn"><div class="pn-h"><h3>Latency &amp; freshness</h3></div><div class="pn-b"><div class="grid g2" style="gap:16px"><div><div class="mute" style="font-size:11px">P95 PROCESSING LATENCY</div><div style="font-size:28px;font-weight:200">412<span class="dim" style="font-size:13px"> ms</span></div></div><div><div class="mute" style="font-size:11px">EVENTS / SEC (NOW)</div><div style="font-size:28px;font-weight:200" id="eps" class="lime">18,430</div></div></div><div id="fresh" style="margin-top:14px"></div></div></div>
+ <div class="pn"><div class="pn-h"><h3>Failed ingestion records</h3><a class="btn sm ghost" href="data-quality.html#failed">Inspect</a></div><div class="pn-b"><div id="fail" style="height:170px"></div><div class="dim" style="margin-top:6px">Click a bar to open failed records for that day.</div></div></div>
+</div>
+
+<h2 style="margin:28px 0 10px" class="dim">CUSTOMER INTELLIGENCE</h2>
+<div class="grid g-8-4">
+ <div class="pn"><div class="pn-h"><h3>Customer growth</h3><div class="legend"><span><i style="background:var(--lime)"></i>Unified profiles</span><span><i style="background:#A0A0A0"></i>Raw records</span></div></div><div class="pn-b"><div id="growth" style="height:240px"></div></div></div>
+ <div class="pn"><div class="pn-h"><h3>Geographic distribution</h3><span class="mute">tile map · profiles</span></div><div class="pn-b"><div id="geo"></div></div></div>
+</div>
+<div class="grid g3c" style="margin-top:12px">
+ <div class="pn"><div class="pn-h"><h3>Profile distribution</h3></div><div class="pn-b"><div id="dist"></div></div></div>
+ <div class="pn"><div class="pn-h"><h3>Top segments</h3><a class="btn sm ghost" href="segment-builder.html">Segments</a></div><div class="pn-b"><div id="segs"></div></div></div>
+ <div class="pn"><div class="pn-h"><h3>Engagement &amp; behaviour</h3></div><div class="pn-b"><div id="eng" style="height:150px"></div><div class="mute" style="margin:6px 0 10px">Weekly active profiles (K)</div><div id="beh"></div></div></div>
+</div>
+
+<h2 style="margin:28px 0 10px" class="dim">ACTIVITY</h2>
+<div class="pn"><div class="pn-h"><h3>Activity feed</h3><div class="seg" id="ff" role="group" aria-label="Filter activity"><button aria-pressed="true" data-f="all">All</button><button aria-pressed="false" data-f="ingest">Ingestion</button><button aria-pressed="false" data-f="pipe">Pipelines</button><button aria-pressed="false" data-f="seg">Segments</button><button aria-pressed="false" data-f="id">Identity</button><button aria-pressed="false" data-f="dq">Quality</button></div></div><ul class="feed" id="feed"></ul></div>
+</div></main>
+<script src="shell.js"></script><script src="charts.js"></script>
+<script>
+const K=[
+ ['Total customer profiles',12840000,'Z.fmt',2.4,'/ prev 7d','All raw records across 24 sources before identity resolution.','customer-explorer.html',31],
+ ['Unified customer profiles',8920000,'Z.fmt',1.8,'/ prev 7d','Profiles after merging duplicate identities (69.5% of raw).','customer-explorer.html',27],
+ ['New profiles today',18420,'n',-3.1,'/ yesterday','Profiles created since 00:00 UTC.','customer-explorer.html',19],
+ ['Active segments',142,'n',4.4,'/ prev 7d','Published segments that sync to a destination.','segment-builder.html',12],
+ ['Events processed',2.41e9,'Z.fmt',6.7,'/ prev 7d','Behavioural and transactional events through the pipeline.','monitoring.html',23],
+ ['Data sources connected',24,'n',0,'no change','2 sources are degraded; 1 needs credential renewal.','data-sources.html',5],
+ ['Identity match rate',94.2,'pct',-0.6,'/ prev 7d','Share of incoming records linked to an existing profile. Threshold 92%.','module.html?m=identity',14],
+ ['Data quality score',96.8,'pct',0.9,'/ prev 7d','Weighted completeness, accuracy, consistency, uniqueness, validity.','data-quality.html',17]];
+const mult={1:.14,7:1,30:4.1};let rng=7;
+function kpis(){const el=Z.$('#kpis');el.innerHTML=K.map((k,i)=>{const isAbs=k[2]==='n'&&k[0].includes('today')||k[2]==='pct'||k[0].includes('sources')||k[0].includes('segments');const val=isAbs?k[1]:k[1]*(k[0].includes('Events')?mult[rng]:1);
+ const txt=k[2]==='pct'?val.toFixed(1)+'<em>%</em>':k[2]==='Z.fmt'?Z.fmt(val):Math.round(val).toLocaleString('en-US');const up=k[3]>0,flat=k[3]===0;
+ return `<a class="kpi" href="${k[6]}" aria-label="${k[0]}: ${txt.replace(/<[^>]+>/g,'')}"><div class="l"><span>${k[0]}</span></div><div class="v">${txt}</div><div class="d"><span class="${flat?'flat':up?'up':'down'}">${flat?'■':up?'▲':'▼'} ${Math.abs(k[3])}%</span><span class="mute">${k[4]}</span></div><div class="sp">${Z.spark(Z.series(40+i,16,10,6,up?.4:-.2))}</div><div class="tip">${k[5]} <span class="lime">Open →</span></div></a>`}).join('')}
+kpis();
+Z.$$('#range button').forEach(b=>b.onclick=()=>{Z.$$('#range button').forEach(x=>x.setAttribute('aria-pressed',x===b));rng=+b.dataset.r;kpis();draw();Z.toast('Range: <b>'+b.textContent+'</b>')});
+Z.$('#refresh').onclick=()=>{Z.$('#upd').textContent=new Date().toLocaleTimeString();Z.skeleton(Z.$('#kpis'),null,420);setTimeout(kpis,430)};
+let T=null;
+function draw(){const n=rng===1?24:rng===7?28:30;const lb=rng===1?Array.from({length:n},(_,i)=>String(i).padStart(2,'0')+':00'):Z.dateLabels(n);
+ Z.line(Z.$('#thr'),{title:'Ingestion throughput',labels:lb,series:[{name:'Ingested (events/s)',data:Z.series(1,n,17000,5000,60)},{name:'Processed (events/s)',data:Z.series(2,n,16400,4800,60),color:'#A0A0A0'}],xticks:6});
+ const gl=Z.dateLabels(30);Z.line(Z.$('#growth'),{title:'Customer growth',labels:gl,series:[{name:'Unified profiles',data:Z.series(3,30,8.2e6,8e4,22000)},{name:'Raw records',data:Z.series(4,30,11.9e6,1e5,31000),color:'#A0A0A0',dash:1}],min:6e6,xticks:6});
+ Z.line(Z.$('#eng'),{title:'Weekly active profiles',labels:Z.dateLabels(16),h:150,series:[{name:'Active profiles (K)',data:Z.series(9,16,610,40,6)}],yfmt:v=>Math.round(v)+'K',xticks:4});
+ const f=Z.dateLabels(14).map((l,i)=>({l:l.slice(0,2),v:[2,1,4,3,2,6,9,3,2,4,1842,5,3,2][i]*30,hi:i===10}));Z.bars(Z.$('#fail'),{data:f,h:170,title:'Failed ingestion records by day',onclick:d=>{location.href='data-quality.html#failed'}})}
+draw();
+const PIPES=[['crm-to-profiles','err','Failed at Validate · 1,842 rows','02:00'],['shopify-orders','run','Running · 64%','now'],['web-events-stream','run','Streaming · 18.4K ev/s','live'],['pos-nightly','ok','Succeeded · 2.1M rows','01:00'],['email-engagement','ok','Succeeded · 640K rows','00:30'],['identity-resolve','warn','Succeeded with 38 low-confidence merges','00:15']];
+Z.$('#pipes').innerHTML=`<ul class="feed">`+PIPES.map(p=>`<li onclick="location.href='pipeline-builder.html'"><span class="st ${p[1]}" style="flex:none;width:82px;justify-content:center">${{err:'Failed',run:'Running',ok:'Success',warn:'Warning'}[p[1]]}</span><span style="flex:1;min-width:0"><div>${p[0]}</div><div class="mute" style="font-size:11px">${p[2]}</div></span><span class="mono mute" style="font-size:11px">${p[3]}</span></li>`).join('')+`</ul>`;
+const SRC=[['Salesforce CRM','warn','3h 12m'],['Shopify','ok','2m'],['Web events (Kafka)','ok','live'],['POS Postgres','ok','14m'],['Klaviyo','ok','9m'],['Zendesk','err','2d'],['S3 · returns.csv','ok','1h'],['Meta Ads','ok','31m']];
+Z.$('#src tbody').innerHTML=SRC.map(s=>`<tr style="cursor:pointer" onclick="location.href='data-sources.html'"><td data-l="Source">${s[0]}</td><td data-l="Status"><span class="st ${s[1]}">${{ok:'Connected',warn:'Degraded',err:'Offline'}[s[1]]}</span></td><td class="n mono" data-l="Fresh">${s[2]}</td></tr>`).join('');
+Z.$('#fresh').innerHTML=[['Web events',99],['Shopify',96],['POS',88],['Salesforce',41]].map(f=>`<div style="display:grid;grid-template-columns:90px 1fr 36px;gap:10px;align-items:center;padding:3px 0"><span class="dim">${f[0]}</span><span class="bar ${f[1]<60?'e':f[1]<90?'w':''}"><i style="width:${f[1]}%"></i></span><span class="mono" style="text-align:right">${f[1]}%</span></div>`).join('')+'<div class="mute" style="margin-top:6px">Freshness = share of expected sync windows met in the last 24h.</div>';
+setInterval(()=>{Z.$('#eps').textContent=(18000+Math.round(Math.random()*900)).toLocaleString('en-US')},1500);
+Z.tiles(Z.$('#geo'),[{k:'UK',v:1980000,n:'United Kingdom'},{k:'DE',v:1620000,n:'Germany'},{k:'FR',v:1210000,n:'France'},{k:'NL',v:640000,n:'Netherlands'},{k:'ES',v:590000,n:'Spain'},{k:'IT',v:530000,n:'Italy'},{k:'SE',v:310000,n:'Sweden'},{k:'PL',v:280000,n:'Poland'},{k:'IE',v:240000,n:'Ireland'},{k:'CH',v:220000,n:'Switzerland'},{k:'AE',v:190000,n:'UAE'},{k:'ZA',v:140000,n:'South Africa'}],{cols:4,onclick:t=>location.href='customer-explorer.html?country='+t.k});
+Z.hbars(Z.$('#dist'),[{l:'Known · identified',v:5210000},{l:'Anonymous visitors',v:2480000},{l:'Leads (no purchase)',v:1190000},{l:'Customers',v:1920000},{l:'Suppressed',v:90000}],{pct:1,onclick:r=>location.href='customer-explorer.html?type='+encodeURIComponent(r.l)});
+Z.hbars(Z.$('#segs'),[{l:'High-value EMEA',v:184220},{l:'Frequent buyers 90d',v:18420},{l:'Lapsed 30d',v:96510},{l:'Newsletter engaged',v:412000},{l:'Cart abandoners',v:58110}],{lw:130,onclick:()=>location.href='segment-builder.html'});
+Z.hbars(Z.$('#beh'),[{l:'Product views',v:61},{l:'Add to cart',v:24},{l:'Checkout',v:11},{l:'Purchase',v:6}],{pct:0,lw:100,onclick:()=>location.href='analytics.html#funnels'});
+const FEED=[['09:42','ok','ingest','Ingestion: shopify-orders loaded 184,220 rows','data-sources.html'],['09:31','err','pipe','Pipeline crm-to-profiles failed at Validate (1,842 rows)','pipeline-builder.html'],['09:12','info','id','Identity merge: ZV-0048213 ← 3 records (0.98)','customer-360.html'],['08:55','ok','seg','Segment “High-value EMEA” published to Meta Ads','segment-builder.html'],['08:40','warn','dq','Data quality alert: email validity 97.1% → 95.4%','data-quality.html'],['08:02','err','ingest','Integration failure: Zendesk OAuth token expired','data-sources.html'],['07:30','ok','pipe','Pipeline pos-nightly succeeded (2.1M rows)','pipeline-builder.html'],['07:05','info','seg','Segment “Lapsed 30d” created by Anika K.','segment-builder.html'],['06:44','warn','id','38 merge suggestions below 0.90 need review','module.html?m=identity']];
+function feed(f='all'){Z.$('#feed').innerHTML=FEED.filter(x=>f==='all'||x[2]===f).map(x=>`<li onclick="location.href='${x[4]}'"><span class="t">${x[0]}</span><i class="k ${x[1]}"></i><span style="flex:1">${x[3]}</span><span class="tag">${{ingest:'INGESTION',pipe:'PIPELINE',id:'IDENTITY',seg:'SEGMENT',dq:'QUALITY'}[x[2]]}</span></li>`).join('')||'<li><span class="dim">No activity of this kind in the selected range.</span></li>'}
+feed();Z.$$('#ff button').forEach(b=>b.onclick=()=>{Z.$$('#ff button').forEach(x=>x.setAttribute('aria-pressed',x===b));feed(b.dataset.f)});
+</script></body></html>
