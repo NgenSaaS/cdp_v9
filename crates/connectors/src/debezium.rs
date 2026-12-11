@@ -5,9 +5,10 @@
 //! image before it, for a delete), plus `__op` (`c` create, `u` update,
 //! `d` delete, `r` snapshot read) and `__ts_ms` when the event carries one.
 //! Both envelope shapes are accepted: with or without the `schema`/`payload`
-//! wrapper. A sink with keys applies `c`, `u` and `r` as upserts; a delete
-//! arrives as a row with `__op = 'd'` and is not applied by an upsert sink,
-//! so filter on it or route it separately.
+//! wrapper. A sink with keys applies `c`, `u` and `r` as upserts. A delete
+//! arrives as a row with `__op = 'd'`: the `PostgreSQL` sink applies it with
+//! `deletes: { column: __op, value: d }`; other sinks write it as a row, so
+//! filter on it or route it separately.
 use data_batch::rows::{Row, row_from_object};
 use platform_core::Diagnostic;
 use serde_json::Value;

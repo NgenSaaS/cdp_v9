@@ -281,7 +281,7 @@ const EVENTS: [&str; 8] = [
 ];
 
 /// One transformation list, run by both executors.
-const CASES: [(&str, &str, &str); 3] = [
+const CASES: [(&str, &str, &str); 5] = [
     (
         "aggregate",
         "    - type: aggregate
@@ -318,6 +318,30 @@ const CASES: [(&str, &str, &str); 3] = [
         double: { expression: \"amount * 2\" }
 ",
         "id",
+    ),
+    (
+        "derive-cast",
+        "    - type: derive
+      fields:
+        double: \"amount * 2\"
+    - type: cast
+      field: id
+      to: string
+",
+        "id",
+    ),
+    (
+        "derive-aggregate",
+        "    - type: derive
+      fields:
+        tenth: \"amount / 10\"
+    - type: aggregate
+      group_by: [status]
+      measures:
+        - { name: total, function: sum, field: tenth }
+        - { name: biggest, function: max, field: amount }
+",
+        "status",
     ),
 ];
 
@@ -400,6 +424,59 @@ spec:
     rows
 }
 
+/// Waits for the view to hold exactly the native executor's rows.
+fn matches_native(rw: &str, view: &str, native: &[Vec<String>], case: &str) {
+    let mut client = connectors::pg::connect(rw, &serde_json::Value::Null)
+        .unwrap()
+        .0;
+    let mut found = false;
+    let mut last = (Vec::new(), Vec::new());
+    for _ in 0..60 {
+        let columns: Vec<String> = client
+            .query(
+                "SELECT c.name FROM rw_catalog.rw_columns c JOIN rw_catalog.rw_relations r ON c.relation_id = r.id WHERE r.name = $1 AND NOT c.is_hidden ORDER BY c.name",
+                &[&view.to_owned()],
+            )
+            .unwrap()
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            // RisingWave's own bookkeeping columns start with an underscore.
+            .filter(|name| !name.starts_with('_'))
+            .collect();
+        let select = columns
+            .iter()
+            .map(|c| format!("\"{c}\"::text"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut rows: Vec<Vec<String>> = client
+            .simple_query(&format!("SELECT {select} FROM {view}"))
+            .unwrap()
+            .into_iter()
+            .filter_map(|m| match m {
+                postgres::SimpleQueryMessage::Row(row) => Some(
+                    (0..row.len())
+                        .map(|i| cell(row.get(i).unwrap_or("")))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .collect();
+        rows.sort();
+        last = (columns.clone(), rows.clone());
+        if rows == native {
+            found = true;
+            break;
+        }
+        // The view may still be catching up: look again.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert!(
+        found,
+        "{case}: RisingWave never matched the native result {native:?}; it had columns {:?} rows {:?}",
+        last.0, last.1
+    );
+}
+
 #[test]
 fn the_native_executor_and_risingwave_agree_on_a_bounded_replay() {
     let Some((kafka, rw)) = services() else {
@@ -437,60 +514,21 @@ spec:
         std::fs::write(&file, document).unwrap();
         streaming("deploy", &file, &rw, None);
         let view = format!("cdp_{}_mv", name.replace('-', "_"));
-        // Read the columns in name order, as `native_rows` does.
-        let mut client = connectors::pg::connect(&rw, &serde_json::Value::Null)
-            .unwrap()
-            .0;
-        let mut found = None;
-        let mut last = (Vec::new(), Vec::new());
-        for _ in 0..60 {
-            let columns: Vec<String> = client
-                .query(
-                    "SELECT c.name FROM rw_catalog.rw_columns c JOIN rw_catalog.rw_relations r ON c.relation_id = r.id WHERE r.name = $1 AND NOT c.is_hidden ORDER BY c.name",
-                    &[&view],
-                )
-                .unwrap()
-                .iter()
-                .map(|r| r.get::<_, String>(0))
-                // RisingWave's own bookkeeping columns start with an underscore.
-                .filter(|name| !name.starts_with('_'))
-                .collect();
-            let select = columns
-                .iter()
-                .map(|c| format!("\"{c}\"::text"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut rows: Vec<Vec<String>> = client
-                .simple_query(&format!("SELECT {select} FROM {view}"))
-                .unwrap()
-                .into_iter()
-                .filter_map(|m| match m {
-                    postgres::SimpleQueryMessage::Row(row) => Some(
-                        (0..row.len())
-                            .map(|i| cell(row.get(i).unwrap_or("")))
-                            .collect::<Vec<_>>(),
-                    ),
-                    _ => None,
-                })
-                .collect();
-            rows.sort();
-            last = (columns.clone(), rows.clone());
-            if rows == native {
-                found = Some(rows);
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            found = None;
-            if rows.len() == native.len() && rows != native {
-                // Same size but different values: keep waiting, the view may still be catching up.
-            }
+        matches_native(&rw, &view, &native, case);
+        if case == "aggregate" {
+            // The view is kept up to date as messages arrive: after more
+            // events it equals a fresh native run over the whole topic.
+            let more = [
+                r#"{"id":9,"status":"PAID","amount":1.5}"#,
+                r#"{"id":10,"status":"VOID","amount":2.5}"#,
+                r#"{"id":11,"status":"OPEN","amount":12.0}"#,
+            ];
+            produce(&kafka, &topic, &more);
+            let fresh = native_rows(&dir, &kafka, &topic, "aggregate-later", steps);
+            assert_ne!(fresh, native, "the later events change the result");
+            matches_native(&rw, &view, &fresh, "aggregate after more events");
+            // The other cases read the topic again from the start.
         }
-        assert!(
-            found.is_some(),
-            "{case}: RisingWave never matched the native result {native:?}; it had columns {:?} rows {:?}",
-            last.0,
-            last.1
-        );
         streaming("drop", &file, &rw, None);
     }
 }

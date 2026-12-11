@@ -421,3 +421,100 @@ spec:
         text(&plaintext)
     );
 }
+
+/// Debezium creates, updates and deletes reach a `PostgreSQL` table as the
+/// same changes: the sink's `deletes` marker is the `__op` column.
+#[cfg(feature = "it")]
+#[test]
+fn debezium_changes_are_applied_to_a_table_including_deletes() {
+    let (Some(url), Some(pg)) = (
+        broker(),
+        std::env::var("CDP_IT_PG_URL")
+            .ok()
+            .filter(|u| !u.is_empty()),
+    ) else {
+        return;
+    };
+    let dir = scratch("debezium-table");
+    let id = std::process::id();
+    let topic = format!("cdp-dbz-table-{id}");
+    let table = format!("cdp_dbz_customers_{id}");
+    let mut db = connectors::pg::connect(&pg, &serde_json::Value::Null)
+        .unwrap()
+        .0;
+    db.batch_execute(&format!(
+        "DROP TABLE IF EXISTS {table};
+         CREATE TABLE {table} (id int PRIMARY KEY, name text, __op text, __ts_ms bigint)"
+    ))
+    .unwrap();
+    let names = |db: &mut postgres::Client| -> Vec<String> {
+        db.query(
+            &format!("SELECT id || ':' || name FROM {table} ORDER BY id"),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+    };
+    let file = dir.join("dbz.yaml");
+    std::fs::write(
+        &file,
+        format!(
+            "apiVersion: platform/v2
+kind: Pipeline
+metadata: {{ name: dbz-to-table }}
+spec:
+  lifecycle: one_time
+  state: {{ checkpoint: true }}
+  source:
+    connector: kafka
+    config: {{ url: secret://env/CDP_IT_KAFKA_URL, topic: {topic}, format: debezium, wait_ms: 500 }}
+  sink:
+    connector: postgresql
+    config:
+      url: secret://env/CDP_IT_PG_URL
+      table: {table}
+      mode: upsert
+      keys: [id]
+      deletes: {{ column: __op, value: d }}
+"
+        ),
+    )
+    .unwrap();
+
+    produce(
+        &url,
+        &topic,
+        &[
+            r#"{"before":null,"after":{"id":1,"name":"ada"},"op":"c","ts_ms":1000}"#,
+            r#"{"before":null,"after":{"id":2,"name":"grace"},"op":"c","ts_ms":1001}"#,
+            r#"{"before":null,"after":{"id":3,"name":"edsger"},"op":"c","ts_ms":1002}"#,
+            r#"{"schema":{"type":"struct"},"payload":{"before":{"id":1,"name":"ada"},"after":{"id":1,"name":"ada l"},"op":"u","ts_ms":2000}}"#,
+            r#"{"before":{"id":2,"name":"grace"},"after":null,"op":"d","ts_ms":2001}"#,
+            "",
+        ],
+    );
+    let output = run(&dir, &file);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(names(&mut db), ["1:ada l", "3:edsger"], "{}", text(&output));
+
+    // A later run applies only what is new: a delete, and a re-created key.
+    produce(
+        &url,
+        &topic,
+        &[
+            r#"{"before":{"id":3,"name":"edsger"},"after":null,"op":"d","ts_ms":3000}"#,
+            r#"{"before":null,"after":{"id":2,"name":"grace h"},"op":"c","ts_ms":3001}"#,
+        ],
+    );
+    let output = run(&dir, &file);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        names(&mut db),
+        ["1:ada l", "2:grace h"],
+        "{}",
+        text(&output)
+    );
+    db.batch_execute(&format!("DROP TABLE {table}")).unwrap();
+}

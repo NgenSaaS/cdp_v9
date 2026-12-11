@@ -420,7 +420,7 @@ Limits: one partition per pipeline (run several pipelines for several partitions
 
 ### Debezium change events
 
-`format: debezium` on a `nats` or `kafka` source turns Debezium events into rows. A row holds the image after the change (before it, for a delete) plus `__op` (`c`, `u`, `d`, `r`) and `__ts_ms`. Events with or without the `schema`/`payload` wrapper are read; tombstones and truncates carry no row; anything else stops the run with `PLAT-DBZ-001`. A sink with `keys` applies `c`, `u` and `r` as upserts. A delete arrives as a row with `__op: d`, which an upsert sink does not apply as a delete: filter on `__op` or route deletes to a separate pipeline. Run the Debezium connector itself (MySQL, SQL Server, Oracle) as you already do; this platform reads what it publishes.
+`format: debezium` on a `nats` or `kafka` source turns Debezium events into rows. A row holds the image after the change (before it, for a delete) plus `__op` (`c`, `u`, `d`, `r`) and `__ts_ms`. Events with or without the `schema`/`payload` wrapper are read; tombstones and truncates carry no row; anything else stops the run with `PLAT-DBZ-001`. A sink with `keys` applies `c`, `u` and `r` as upserts. The PostgreSQL sink also applies deletes: give it `mode: upsert`, `keys` and `deletes: { column: __op, value: d }`, and a delete removes its key (the last change to a key within a run decides). Other sinks (MySQL, SQL Server, files) have no `deletes`: they write a delete as an ordinary row with `__op: d`, so filter on `__op` or route deletes to a separate pipeline. The target table needs the `__op` and `__ts_ms` columns when the sink writes them, as in the PostgreSQL example above. Run the Debezium connector itself (MySQL, SQL Server, Oracle) as you already do; this platform reads what it publishes.
 
 ### Capabilities and limitations of every connector
 
@@ -715,12 +715,13 @@ Limits, stated plainly:
 - An aggregate is written to Kafka as an upsert keyed by `group_by`, so it needs one.
 - `update` rebuilds the view's state from the topic; it does not migrate it.
 - Tested against RisingWave v2.8.5 only in CI (`docker compose --profile it`), not locally,
-  and not against other versions. Golden comparison with the native executor (E11-6) is not
-  done yet.
+  and not against other versions. The golden comparison with the native executor is below.
 
 Conformance (E11-6): `apps/pipeline-cli/tests/risingwave.rs` replays the same eight
-messages through the native executor and through RisingWave and compares the results
-for an aggregate (count, sum, avg, min, max), a filter then aggregate, and a filter then
-project with a derived expression. Numbers are compared to six decimals. It runs in CI
-only. It covers bounded replays of these operators; it does not cover late or out-of-order
-events, deletes, or restarts mid-stream.
+messages through the native executor and through RisingWave and compares the results for
+five transformation lists: an aggregate (count, sum, avg, min, max), a filter then aggregate,
+a filter then project with a derived expression, a derive then cast, and a derive then
+aggregate. For the aggregate it then appends three more messages and checks that the view
+catches up to a fresh native run over all eleven. Numbers are compared to six decimals. It
+runs in CI only. It does not cover late or out-of-order events, deletes, joins or restarts
+mid-stream.
