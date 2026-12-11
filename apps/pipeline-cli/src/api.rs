@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 35] = [
+pub const ROUTES: [Route; 36] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -117,6 +117,7 @@ pub const ROUTES: [Route; 35] = [
     route("get", "/v1/datasets", Permission::Read, None),
     route("get", "/v1/datasets/{id}", Permission::Read, None),
     route("get", "/v1/datasets/{id}/lineage", Permission::Read, None),
+    route("get", "/v1/overview", Permission::Read, None),
     route("get", "/v1/sources", Permission::Read, None),
     route("get", "/v1/sources/{name}", Permission::Read, None),
     route(
@@ -351,6 +352,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/datasets", get(datasets))
         .route("/v1/datasets/{id}", get(dataset))
         .route("/v1/datasets/{id}/lineage", get(lineage))
+        .route("/v1/overview", get(overview))
         .route("/v1/sources", get(sources))
         .route(
             "/v1/sources/{name}",
@@ -952,6 +954,13 @@ async fn source_schema(
     })
     .await?;
     Ok(with_detail(ok(found), detail))
+}
+
+async fn overview(State(state): State<Shared>, Query(params): Query<SourceParams>) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    Ok(ok(
+        with_control(&state, move |c| c.overview(&workspace)).await?
+    ))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {

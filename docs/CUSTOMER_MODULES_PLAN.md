@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 42 of 602 points (8 stories done, 4 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 55 of 602 points (11 stories done, 5 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -176,12 +176,12 @@ The frame around the modules: workspaces, permissions, audit, and the landing pa
 
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
-| E17-1 | Navigation config and route guards by permission for the new modules | 3 | M1 | Hidden and blocked for roles without access |  |
-| E17-2 | Workspace model: workspace id on every customer-data row; row-level security in PostgreSQL | 8 | M1 | Cross-workspace read impossible in an isolation test | done: row-level security FORCEd on customer_profiles; raw-connection test shows no leak; every store call sets its workspace |
+| E17-1 | Navigation config and route guards by permission for the new modules | 3 | M1 | Hidden and blocked for roles without access | done: console navigation filtered by role; Overview, Data Sources routes; jump palette uses the same list |
+| E17-2 | Workspace model: workspace id on every customer-data row; row-level security in PostgreSQL | 8 | M1 | Cross-workspace read impossible in an isolation test | done: row-level security FORCEd on customer_profiles and data_sources; tested through a raw connection; holds only when the platform connects as an ordinary role, which Overview reports (isolation_enforced) |
 | E17-3 | Customer-data permissions (pii.read, pii.reveal, segment.publish, export) added to RBAC and the OIDC role map | 5 | M1 | Permission matrix tested per role | partial: customer write (engineer) and pii reveal (admin) done; segment.publish and export not yet |
 | E17-4 | Reveal-PII audit: every unmasked read recorded with actor, reason and record | 5 | M1 | Audit chain verifies; reveal without a reason is refused | done: admin-only reveal with a reason of 8+ characters; denied attempts and reveals are audited; no value in the log |
-| E17-5 | Overview API: counts, health and recent activity from real tables | 5 | M1 | No hard-coded numbers; each tile links to its module |  |
-| E17-6 | Overview page: KPI tiles, activity feed, setup checklist | 5 | M1 | New workspace sees its checklist; numbers match the APIs |  |
+| E17-5 | Overview API: counts, health and recent activity from real tables | 5 | M1 | No hard-coded numbers; each tile links to its module | done: GET /v1/overview from real tables (profiles, sources, runs, checklist); platform-wide vs workspace counts labelled |
+| E17-6 | Overview page: KPI tiles, activity feed, setup checklist | 5 | M1 | New workspace sees its checklist; numbers match the APIs | done: Overview page: KPI tiles and setup checklist. The activity feed is E17-7 |
 | E17-7 | Activity feed and notifications from the audit log | 5 | M2 | Failed syncs and quality breaches appear within a minute |  |
 | E17-8 | Jump palette covers customers, segments and audiences (permission-aware) | 3 | M3 | A user never sees a result they cannot open |  |
 
@@ -194,7 +194,7 @@ Register, test and manage the systems customer data comes from.
 | E18-1 | Source registry: named source configs (type, secret references, owner) in the control database; CRUD API | 8 | M1 | No credential value stored or returned, only secret:// references | done: data_sources table (RLS), PUT/GET/DELETE /v1/sources, inline credentials refused (PLAT-SECRET-001/002), source.* audited |
 | E18-2 | Connection test API: secret resolves, TLS, authentication, read permission; stable diagnostic codes | 5 | M1 | Each failure maps to one remediation message | done: POST /v1/sources/{name}/test: secrets, connect, read; stable codes PLAT-DSRC-102/103, PLAT-PG-001; PostgreSQL and file sources; other connectors answer PLAT-DSRC-100 |
 | E18-3 | Schema discovery API through the connector contract, with masked samples | 8 | M1 | Works for PostgreSQL, MySQL, SQL Server, CSV/SFTP | partial: GET /v1/sources/{name}/schema for PostgreSQL; no samples yet; MySQL, SQL Server, CSV/SFTP not yet |
-| E18-4 | Console: sources list with filters, status and detail drawer | 5 | M1 | Matches the approved mock-up; data from the registry |  |
+| E18-4 | Console: sources list with filters, status and detail drawer | 5 | M1 | Matches the approved mock-up; data from the registry | partial: sources list and detail page with test and schema; filters and detail drawer not yet |
 | E18-5 | Console: eight-step connection wizard (type, credentials by reference, test, schema, mapping, sync, validate, review) | 13 | M2 | A new source can be created end to end without the CLI |  |
 | E18-6 | Source health: last sync, freshness, failure reasons derived from runs | 5 | M2 | Failed run shows its reason on the source |  |
 | E18-7 | Pause, resume, disconnect with an impact preview of dependent pipelines; audited | 5 | M2 | Disconnect lists what will stop before it happens |  |

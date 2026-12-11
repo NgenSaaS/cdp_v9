@@ -38,6 +38,10 @@
     {
       "name": "sources",
       "description": "Data sources: registry, connection test and schema discovery."
+    },
+    {
+      "name": "workspace",
+      "description": "Workspace overview."
     }
   ],
   "paths": {
@@ -2743,6 +2747,79 @@
           },
           "403": {
             "description": "The caller's role is below engineer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The control database or the identity provider is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/overview": {
+      "get": {
+        "operationId": "overview",
+        "summary": "Counts for the Overview page: customers, sources, runs, setup checklist",
+        "tags": [
+          "workspace"
+        ],
+        "x-required-role": "viewer",
+        "description": "Requires the viewer role. Customer and source counts are for the workspace; pipelines and runs are platform-wide.",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The overview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role is below viewer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid workspace.",
             "content": {
               "application/json": {
                 "schema": {
