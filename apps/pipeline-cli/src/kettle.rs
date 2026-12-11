@@ -152,7 +152,7 @@ fn sample_parameters(yaml: &str) -> crate::RunParameters {
         .unwrap_or_default();
     crate::RunParameters {
         values,
-        as_of: None,
+        ..crate::RunParameters::default()
     }
 }
 

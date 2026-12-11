@@ -4,6 +4,7 @@
 //! `lifecycle` and data-movement `execution` are separate settings, and an
 //! optional `solution` template pre-fills them. `platform/v1` and `platform/v0`
 //! documents are migrated on load with a warning diagnostic per rewritten field.
+pub mod overlay;
 pub mod params;
 pub mod schema;
 pub mod validation;
@@ -330,6 +331,9 @@ pub struct Pipeline {
     /// The values the placeholders were rendered with, built-ins included.
     #[serde(skip)]
     pub parameters: BTreeMap<String, String>,
+    /// The environment overlay applied to this run, as (name, hash) (E9-6).
+    #[serde(skip)]
+    pub overlay: Option<(String, String)>,
 }
 
 /// Code of the warning emitted for every field rewritten by a migration.
@@ -419,10 +423,17 @@ impl Pipeline {
             }
         }
         apply_solution_template(&mut value)?;
+        if let Some(overlay) = &run.overlay {
+            overlay.apply(&mut value).map_err(|d| vec![d])?;
+        }
         let parameters = params::render(&mut value, run)?;
         let mut pipeline: Self =
             serde_json::from_value(value).map_err(|e| vec![parse_error(&e)])?;
         pipeline.parameters = parameters;
+        pipeline.overlay = run
+            .overlay
+            .as_ref()
+            .map(|o| (o.environment().to_owned(), o.hash()));
         Ok((pipeline, notes))
     }
 

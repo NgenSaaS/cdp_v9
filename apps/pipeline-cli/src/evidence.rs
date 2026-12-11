@@ -110,6 +110,16 @@ pub struct Evidence {
     pub counts: Counts,
     pub executor: String,
     pub plan_hash: String,
+    /// The environment overlay applied to the document, and its hash (E9-6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay_hash: Option<String>,
+    /// The hash of the registered document the run executed, before any
+    /// overlay or parameters (E9-6): identical in every environment the
+    /// same version was promoted to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_hash: Option<String>,
     /// The run parameter values the document was rendered with (E2-6).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, String>,

@@ -98,3 +98,4 @@ Then install with Compose or Helm as above. With `--registry`, the installer pri
 - **Operate:** [the on-call guide](../runbooks/ON_CALL.md) and [observability](OBSERVABILITY.md).
 - **Upgrade:** [UPGRADE.md](../runbooks/UPGRADE.md).
 - **Secret managers:** [SECRETS.md](SECRETS.md).
+- **Promote between environments:** [PROMOTION.md](PROMOTION.md).

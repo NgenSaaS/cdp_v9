@@ -193,6 +193,9 @@ CREATE INDEX jobs_finished ON {s}.jobs (pipeline, state, finished_at);
     r"
 ALTER TABLE {s}.jobs ADD COLUMN parameters jsonb NOT NULL DEFAULT '{}';
 ",
+    r"
+ALTER TABLE {s}.pipeline_versions ADD COLUMN promoted_from text;
+",
 ];
 
 impl Control {

@@ -527,6 +527,11 @@ fn run_inner(
         crate::plan_yaml_with(input, &options.parameters)
     })?;
     evidence.parameters.clone_from(&planned.pipeline.parameters);
+    if let Some((environment, hash)) = &planned.pipeline.overlay {
+        evidence.environment = Some(environment.clone());
+        evidence.overlay_hash = Some(hash.clone());
+    }
+    evidence.document_hash = Some(crate::document_hash(input));
     evidence.executor = format!("{:?}", planned.plan.executor);
     evidence.plan_hash = planned.plan.hash();
     crate::apply_pushdown(&mut planned);

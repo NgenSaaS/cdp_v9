@@ -67,6 +67,7 @@ pub fn registered(r: &Registered) -> Value {
     json!({
         "name": r.name,
         "version": r.version,
+        "hash": r.hash,
         "changed": r.changed,
         "next_fire_at": r.next_fire_at.map(|t| t.to_rfc3339()),
     })

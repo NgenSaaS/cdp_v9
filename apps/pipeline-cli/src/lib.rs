@@ -1,7 +1,20 @@
 use connectors::files::{CsvBatchReader, JsonBatchReader, ReadStats};
 use data_batch::arrow::record_batch::RecordBatch;
 use pipeline_model::Pipeline;
+pub use pipeline_model::overlay::Overlay;
 pub use pipeline_model::params::RunParameters;
+
+/// Reads an environment overlay file (E9-6).
+///
+/// # Errors
+/// Returns `PLAT-ENV-001` when the file cannot be read or is not an overlay.
+pub fn load_overlay(path: &Path) -> Result<Overlay, Diagnostic> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        Diagnostic::invalid("overlay", format!("cannot read {}: {e}", path.display()))
+            .with_code(pipeline_model::overlay::INVALID)
+    })?;
+    Overlay::parse_yaml(&text)
+}
 use platform_core::Diagnostic;
 use serde_json::Value;
 use std::path::Path;
@@ -255,6 +268,13 @@ pub fn explain_text_yaml_with(
         .map(|planned| platform_core::redact(&explain::explain_text(&planned)))
 }
 
+/// SHA-256 of a pipeline document as registered. It matches the registry's
+/// hash, so a run's evidence names the exact version it executed.
+#[must_use]
+pub fn document_hash(input: &str) -> String {
+    control::registry::document_hash(input)
+}
+
 /// Checks values given for a run (a trigger) against the document's
 /// declared parameters, without running anything.
 pub fn check_parameters(
@@ -263,9 +283,22 @@ pub fn check_parameters(
 ) -> Result<(), Vec<Diagnostic>> {
     let parameters = RunParameters {
         values: values.clone(),
-        as_of: None,
+        ..RunParameters::default()
     };
-    validate_yaml_with_params(input, &parameters).map(|_| ())
+    // The worker's overlay can supply defaults this process does not see.
+    let overlay_elsewhere = std::env::var_os("CDP_OVERLAY").is_some();
+    validate_yaml_with_params(input, &parameters)
+        .map(|_| ())
+        .or_else(|diagnostics| {
+            let only_missing = diagnostics
+                .iter()
+                .all(|d| d.code == pipeline_model::params::MISSING);
+            if overlay_elsewhere && only_missing {
+                Ok(())
+            } else {
+                Err(diagnostics)
+            }
+        })
 }
 
 /// Reads and transforms input according to the plan, without a sink effect.
