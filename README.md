@@ -701,6 +701,6 @@ Limits, stated plainly:
   `parquet` sink means "keep the view only".
 - An aggregate is written to Kafka as an upsert keyed by `group_by`, so it needs one.
 - `update` rebuilds the view's state from the topic; it does not migrate it.
-- Tested against RisingWave v2.1.0 only in CI (`docker compose --profile it`), not locally,
+- Tested against RisingWave v2.8.5 only in CI (`docker compose --profile it`), not locally,
   and not against other versions. Golden comparison with the native executor (E11-6) is not
   done yet.

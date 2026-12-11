@@ -145,7 +145,7 @@ services:
   # over the compose network (kafka:29092).
   risingwave:
     profiles: [it]
-    image: risingwavelabs/risingwave:v2.1.0
+    image: risingwavelabs/risingwave:v2.8.5
     command: single_node
     depends_on:
       kafka:
