@@ -68,6 +68,7 @@ async fn call(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story: write, mask, version, page
 async fn profiles_are_stored_masked_versioned_and_paged() {
     let Some(url) = database() else {
         return;
