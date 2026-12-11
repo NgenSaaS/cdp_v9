@@ -18,6 +18,8 @@
 //!   succeeded job keeps its evidence bundle as artifacts.
 //! * **Catalog:** datasets, owners, classification, schemas, the runs that
 //!   touched them, and dataset and column lineage (E7-4, E7-5).
+//! * **Customers:** profiles under the canonical customer model, with
+//!   personal data classified and masked (E16).
 //! * **Audit:** an append-only, hash-chained log of privileged actions
 //!   (E8-5).
 //!
@@ -25,6 +27,7 @@
 //! migrated on connect.
 pub mod audit;
 pub mod catalog;
+pub mod customers;
 pub mod metrics;
 pub mod queue;
 pub mod registry;
@@ -205,6 +208,18 @@ CREATE TABLE {s}.job_logs (
     message text NOT NULL
 );
 CREATE INDEX job_logs_job ON {s}.job_logs (job_id, id);
+",
+    r"
+CREATE TABLE {s}.customer_profiles (
+    workspace text NOT NULL,
+    profile_id text NOT NULL,
+    attributes jsonb NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    synthetic boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, profile_id)
+);
 ",
 ];
 

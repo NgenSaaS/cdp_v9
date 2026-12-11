@@ -3,6 +3,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modules as m
 
 by_rel, by_epic = m.totals()
+_pts = {i[0]: i[2] for e in m.EPICS for i in e[3]}
+done_pts = sum(_pts[k] for k, v in m.STATUS.items() if v[0] == 'done')
+done_n = sum(1 for v in m.STATUS.values() if v[0] == 'done')
+part_n = sum(1 for v in m.STATUS.values() if v[0] == 'partial')
 total = sum(by_rel.values()); n = sum(len(e[3]) for e in m.EPICS)
 cap = {r[0]: r[4] for r in m.RELEASES}
 o = []; w = o.append
@@ -64,7 +68,7 @@ The plan is therefore scheduled **after GA** so the pilot timeline is not touche
 | Start | Sprint 16 begins Monday 19 Jul 2027, the week after GA. 2-week sprints. |
 | Team | The same 5 engineers (about 35 points a sprint) plus a front-end engineer and a part-time designer from M1. Without these the console stories (about 40% of points) double in length. |
 | Sizing | 1 point ≈ 1 ideal engineer-day, as in the GA plan. |
-| Architecture | ADR-0009/0010/0011 stand. New: ADR-0012 (customer data stores) and ADR-0013 (identity resolution) are the first stories of E16 and E21. |
+| Architecture | ADR-0009 to ADR-0012 stand. New: ADR-0013 (customer data stores, accepted with the first slice of M1) and ADR-0014 (identity resolution) are the first stories of E16 and E21. |
 | Hosting | Self-hosted, as in 1.0. No multi-tenant SaaS. |
 
 ## 4. High-level design
@@ -139,7 +143,7 @@ w("|---|---|---|---|---|---|")
 for rid, name, spr, dates, c, gate in m.RELEASES:
     w(f"| {rid} | {name} | {spr} | {dates} | {by_rel[rid]} / {c} ({round(100*by_rel[rid]/c)}%) | {gate} |")
 w(f"""
-Total {total} points against {sum(cap.values())} of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: {done_pts} of {total} points ({done_n} stories done, {part_n} partly). Total {total} points against {sum(cap.values())} of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 """)
@@ -154,9 +158,10 @@ Priority: M1 is P0 for everything after it. Console stories need the matching AP
 """)
 for eid, name, purpose, items in m.EPICS:
     w(f"### {eid} — {name}\n\n{purpose}\n")
-    w("| ID | Story | Pts | Release | Acceptance |"); w("|---|---|---|---|---|")
+    w("| ID | Story | Pts | Release | Acceptance | Status |"); w("|---|---|---|---|---|---|")
     for sid, t, p, r, a in items:
-        w(f"| {sid} | {t} | {p} | {r} | {a} |")
+        st, note = m.STATUS.get(sid, ("", ""))
+        w(f"| {sid} | {t} | {p} | {r} | {a} | {(st + ': ' + note) if st else ''} |")
     w("")
 w("""## 11. Order of work inside each release
 

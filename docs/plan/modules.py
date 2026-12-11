@@ -16,7 +16,7 @@ RELEASES = [
 # (id, title, points, release, acceptance)
 EPICS = [
  ("E16", "Customer data foundation", "One governed model for people, identities and events that every module reads.", [
-  ("E16-1", "ADR-0012 customer data architecture: profile store, event store, search, identity graph; build vs buy", 3, "M1", "ADR accepted; load-test plan agreed"),
+  ("E16-1", "ADR-0013 customer data architecture: profile store, event store, search, identity graph; build vs buy", 3, "M1", "ADR accepted; load-test plan agreed"),
   ("E16-2", "Canonical customer model v1 (profile, identity, event, consent) as versioned JSON Schema with compatibility rules", 5, "M1", "Schema published; breaking change needs a new version"),
   ("E16-3", "Profile store in PostgreSQL: tables, indexes, upsert path through the existing PostgreSQL sink, migrations", 8, "M1", "10M synthetic profiles load; point read p95 < 50 ms"),
   ("E16-4", "Event store: append-only, partitioned by day, retention policy, Parquet archive through the lakehouse crate", 8, "M1", "Old partitions archived and dropped by policy"),
@@ -65,7 +65,7 @@ EPICS = [
   ("E20-7", "Custom attributes: define, type and classify", 5, "M4", "Custom field appears in Explorer and Segments"),
  ]),
  ("E21", "Identity resolution", "Decide which records are the same person, show why, and allow undoing it.", [
-  ("E21-1", "ADR-0013 identity resolution: deterministic first, probabilistic second, graph in PostgreSQL", 3, "M2", "ADR accepted"),
+  ("E21-1", "ADR-0014 identity resolution: deterministic first, probabilistic second, graph in PostgreSQL", 3, "M2", "ADR accepted"),
   ("E21-2", "Identifier normalisation: email, phone (E.164), address", 5, "M2", "Golden tests per locale"),
   ("E21-3", "Deterministic matching on exact keys; incremental clustering (union-find) with a stable profile id", 13, "M2", "Adding one record touches only its cluster"),
   ("E21-4", "Survivorship rules per attribute (most recent, most trusted source)", 8, "M2", "Winning source recorded for every attribute"),
@@ -125,6 +125,17 @@ EPICS = [
   ("E26-6", "Audience reconciliation report: sent vs received counts", 3, "M4", "Report stored with the run"),
  ]),
 ]
+
+# Progress: story id -> (state, note). Only what is merged and tested is "done".
+STATUS = {
+    "E16-1": ("done", "ADR-0013"),
+    "E16-2": ("done", "crates/control customers.rs; schemas/customer-v1.schema.json (generated, checked in a test)"),
+    "E16-3": ("partial", "store, upsert, paging done; p95 0.54 ms at 1M profiles; 10M not yet measured"),
+    "E16-5": ("done", "pii attributes masked in every response; no reveal path yet"),
+    "E16-6": ("partial", "GET list/one, PUT one, ETag, cursor paging done; batch write not yet"),
+    "E16-7": ("done", "control::customers::synthetic; 32k profiles/s load"),
+    "E17-3": ("partial", "CustomerWrite permission (engineer) added; pii.reveal, segment.publish, export not yet"),
+}
 
 def totals():
     by_rel = {r[0]: 0 for r in RELEASES}

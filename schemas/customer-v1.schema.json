@@ -1,0 +1,94 @@
+{
+  "$id": "https://cdp.local/schemas/customer-v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Attributes of a customer profile. Unknown attributes are refused. Attributes classified pii are masked in API responses.",
+  "properties": {
+    "acquisition_channel": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "open"
+    },
+    "address_line": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "pii"
+    },
+    "birth_date": {
+      "format": "date",
+      "type": "string",
+      "x-classification": "pii"
+    },
+    "city": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "open"
+    },
+    "country": {
+      "pattern": "^[A-Za-z]{2}$",
+      "type": "string",
+      "x-classification": "open"
+    },
+    "email": {
+      "format": "email",
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "pii"
+    },
+    "email_verified": {
+      "type": "boolean",
+      "x-classification": "open"
+    },
+    "external_id": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "open"
+    },
+    "first_name": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "pii"
+    },
+    "language": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "open"
+    },
+    "last_name": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "pii"
+    },
+    "lifecycle_stage": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "open"
+    },
+    "lifetime_value": {
+      "type": "number",
+      "x-classification": "open"
+    },
+    "loyalty_tier": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "open"
+    },
+    "phone": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "pii"
+    },
+    "postal_code": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "pii"
+    },
+    "region": {
+      "maxLength": 256,
+      "type": "string",
+      "x-classification": "open"
+    }
+  },
+  "title": "Customer profile attributes, model v1",
+  "type": "object"
+}
