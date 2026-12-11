@@ -2,6 +2,8 @@
 
 The DataFusion executor runs `join`, `lookup`, `aggregate`, `window`, `normalize` and `denormalize`, plus `sort` and `deduplicate`. Plans that use them need a build with `--features datafusion` (the container image is one) and the `standard`, `analytical` or `enterprise` profile. The `lean` profile refuses them with `PLAT-PLAN-004` before it reads anything.
 
+Prefer SQL? [A `type: sql` step](sql.md) is rewritten into these steps.
+
 The row-level transformations (`filter`, `project`, `derive`, `cast`, `quality`) behave the same on both executors. They are described in [expressions.md](expressions.md).
 
 ```yaml

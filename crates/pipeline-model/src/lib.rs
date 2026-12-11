@@ -7,6 +7,7 @@
 pub mod overlay;
 pub mod params;
 pub mod schema;
+pub mod sql;
 pub mod validation;
 use platform_core::{
     API_VERSION_CURRENT, API_VERSION_V1, API_VERSION_V2, Diagnostic, Identifier, SecretProvider,
@@ -427,6 +428,7 @@ impl Pipeline {
             overlay.apply(&mut value).map_err(|d| vec![d])?;
         }
         let parameters = params::render(&mut value, run)?;
+        sql::expand(&mut value).map_err(|d| vec![d])?;
         let mut pipeline: Self =
             serde_json::from_value(value).map_err(|e| vec![parse_error(&e)])?;
         pipeline.parameters = parameters;

@@ -195,6 +195,31 @@ mod tests {
         assert_eq!(compile_pipeline(&p).unwrap(), compile_pipeline(&p).unwrap());
     }
     #[test]
+    fn sql_and_yaml_versions_compile_to_the_same_ir() {
+        let head = "apiVersion: platform/v1\nkind: Pipeline\nmetadata: { name: p }\nspec:\n  profile: lean\n  source: { connector: csv }\n  sink: { connector: postgresql }\n  transformations:\n";
+        let sql = format!(
+            "{head}    - type: sql\n      query: \"SELECT dept, count(*) AS n, sum(pay) AS total FROM input WHERE active = true AND pay > 10 GROUP BY dept HAVING count(*) > 1 ORDER BY total DESC, dept\"\n"
+        );
+        let yaml = format!(
+            "{head}    - {{ type: filter, expression: 'active = true AND pay > 10' }}\n    - {{ type: aggregate, group_by: [dept], measures: [{{ name: n, function: count }}, {{ name: total, function: sum, field: pay }}] }}\n    - {{ type: filter, expression: '`n` > 1' }}\n    - {{ type: sort, field: dept, order: asc }}\n    - {{ type: sort, field: total, order: desc }}\n"
+        );
+        let a = compile_pipeline(&Pipeline::parse_yaml(&sql).unwrap()).unwrap();
+        let b = compile_pipeline(&Pipeline::parse_yaml(&yaml).unwrap()).unwrap();
+        assert_eq!(a, b);
+    }
+    #[test]
+    fn a_case_expression_in_sql_is_a_derived_column() {
+        let doc = "apiVersion: platform/v1\nkind: Pipeline\nmetadata: { name: p }\nspec:\n  profile: lean\n  source: { connector: csv }\n  sink: { connector: postgresql }\n  transformations:\n    - type: sql\n      query: \"SELECT *, CASE WHEN pay > 10 THEN 'high' ELSE 'low' END AS band FROM input\"\n";
+        let ir = compile_pipeline(&Pipeline::parse_yaml(doc).unwrap()).unwrap();
+        assert_eq!(ir.nodes[1].operator, Operator::Project);
+        assert!(
+            ir.nodes[1].properties["mapping"]["band"]["expression"]
+                .as_str()
+                .unwrap()
+                .contains("CASE WHEN")
+        );
+    }
+    #[test]
     fn rejects_duplicate_node_identifier() {
         let node = IrNode {
             node_id: Identifier::parse("scan").unwrap(),
