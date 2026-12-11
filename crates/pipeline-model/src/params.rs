@@ -65,6 +65,8 @@ pub struct RunParameters {
     /// UTC; `None` means now. A scheduled job passes its fire time, so a retry
     /// renders the same values.
     pub as_of: Option<NaiveDateTime>,
+    /// The environment's overlay, applied before the placeholders (E9-6).
+    pub overlay: Option<crate::overlay::Overlay>,
 }
 
 impl RunParameters {
@@ -420,6 +422,7 @@ mod tests {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
             as_of: Some(RunParameters::parse_as_of("2026-12-11 05:43:21").unwrap()),
+            overlay: None,
         }
     }
 

@@ -1698,7 +1698,8 @@
         "required": [
           "name",
           "version",
-          "changed"
+          "changed",
+          "hash"
         ],
         "properties": {
           "name": {
@@ -1717,6 +1718,10 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "hash": {
+            "type": "string",
+            "description": "SHA-256 of the registered document; the same document has the same hash in every environment it is promoted to."
           }
         }
       },

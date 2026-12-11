@@ -410,6 +410,36 @@ pipeline-cli trigger sales --param from=2026-11-01    # checked now, applied by 
 - **Safety:** string values may not contain quotes, semicolons, backslashes or line breaks, so a value cannot change the shape of a SQL statement. Parameters are not for secrets: their values are recorded in the plan and in the evidence's `parameters`. Use `secret://` for credentials.
 - **Registered pipelines** need a default or `env` for every parameter, so scheduled runs can render. A trigger can override any of them; each job keeps the values it was given.
 
+### Environments and promotion
+
+Each environment (dev, test, prod) has its own control database. A pipeline is promoted between them as **the same document**, and each environment's **overlay** says where it reads and writes. Nothing is edited on the way, so what was tested is what runs.
+
+```sh
+# dev
+pipeline-cli export orders --environment dev --out orders.bundle.json
+# test, then prod
+pipeline-cli import orders.bundle.json --overlay overlays/prod.yaml
+pipeline-cli worker --overlay overlays/prod.yaml      # or CDP_OVERLAY=overlays/prod.yaml
+```
+
+```yaml
+apiVersion: platform/v2
+kind: Overlay
+metadata: { name: prod }
+spec:
+  parameters: { minimum: 1000 }          # defaults for parameters the pipeline declares
+  defaults:                              # patched into every pipeline
+    sink: { config: { schema: prod } }
+  pipelines:
+    orders:
+      source: { config: { path: /data/prod/orders.csv } }
+```
+
+- **What an overlay can change:** `source.config` and `sink.config` (a JSON merge patch: objects merge, `null` removes) and the defaults of declared parameters. It cannot touch transformations, lifecycle, schedule or connectors (`PLAT-ENV-001`), so the logic cannot drift between environments. Credentials stay `secret://` references, resolved by each environment's own secret provider.
+- **Bundles:** `export` packs a version with its SHA-256. `import` refuses a bundle whose document no longer matches its hash (`PLAT-ENV-002`), checks the document with this environment's overlay, and registers it. Importing the same bundle again changes nothing, and each imported version records where it came from.
+- **Same version everywhere:** the registry's hash for a promoted document is identical in every environment. Every run's evidence records `document_hash` (the version that ran), `environment` and `overlay_hash`, so a run can be tied to the version and the overlay that produced it.
+- **Overlays on every command:** `--overlay` (or `CDP_OVERLAY`) works on `validate`, `explain`, `dry-run`, `run`, `backfill`, `register`, `import` and `worker`. A missing or invalid overlay file is an error, never a silent run against the wrong settings.
+
 ### Scheduling and workers
 
 ```yaml

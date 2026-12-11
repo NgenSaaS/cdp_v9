@@ -107,6 +107,38 @@ enum Command {
         /// Print JSON, as the REST API answers.
         #[arg(long)]
         json: bool,
+        /// This environment's overlay, used when checking the document.
+        #[arg(long, env = "CDP_OVERLAY", value_name = "FILE")]
+        overlay: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Packs a registered version into a bundle to promote to another
+    /// environment (dev to test to prod): the same document, unedited.
+    Export {
+        pipeline: String,
+        /// The version to pack (default: the current one).
+        #[arg(long)]
+        version: Option<i32>,
+        /// Bundle file to write (default: standard output).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// This environment's name, recorded in the bundle.
+        #[arg(long, env = "CDP_ENVIRONMENT", default_value = "")]
+        environment: String,
+        #[command(flatten)]
+        db: DbArgs,
+    },
+    /// Registers the version in a promotion bundle here, after checking that
+    /// the document is the one that was exported.
+    Import {
+        bundle: std::path::PathBuf,
+        /// Print JSON, as the REST API answers.
+        #[arg(long)]
+        json: bool,
+        /// This environment's overlay, used when checking the document.
+        #[arg(long, env = "CDP_OVERLAY", value_name = "FILE")]
+        overlay: Option<std::path::PathBuf>,
         #[command(flatten)]
         db: DbArgs,
     },
@@ -176,6 +208,9 @@ enum Command {
         /// Exit when no job is runnable.
         #[arg(long)]
         once: bool,
+        /// This environment's overlay file, applied to every job it runs.
+        #[arg(long, env = "CDP_OVERLAY", value_name = "FILE")]
+        overlay: Option<std::path::PathBuf>,
         #[command(flatten)]
         db: DbArgs,
     },
@@ -267,6 +302,10 @@ struct ParamArgs {
     /// for; default now.
     #[arg(long, value_name = "DATE|TIMESTAMP")]
     as_of: Option<String>,
+    /// This environment's overlay file (connection settings and parameter
+    /// defaults applied to the document without editing it).
+    #[arg(long, env = "CDP_OVERLAY", value_name = "FILE")]
+    overlay: Option<std::path::PathBuf>,
 }
 
 impl ParamArgs {
@@ -277,7 +316,14 @@ impl ParamArgs {
             pipeline_cli::RunParameters::parse_as_of(text)
                 .unwrap_or_else(|error| fail(vec![error], json))
         });
-        pipeline_cli::RunParameters { values, as_of }
+        let overlay = self.overlay.as_deref().map(|path| {
+            pipeline_cli::load_overlay(path).unwrap_or_else(|error| fail(vec![error], json))
+        });
+        pipeline_cli::RunParameters {
+            values,
+            as_of,
+            overlay,
+        }
     }
 }
 
@@ -372,10 +418,121 @@ fn print_jobs(jobs: Result<Vec<control::queue::JobRow>, platform_core::Diagnosti
     }
 }
 
-fn register(file: &std::path::Path, db: &DbArgs, json: bool) {
+fn checked_with_overlay(
+    input: &str,
+    overlay: Option<&std::path::Path>,
+    json: bool,
+) -> pipeline_model::Pipeline {
+    let parameters = pipeline_cli::RunParameters {
+        overlay: overlay.map(|path| {
+            pipeline_cli::load_overlay(path).unwrap_or_else(|error| fail(vec![error], json))
+        }),
+        ..pipeline_cli::RunParameters::default()
+    };
+    pipeline_cli::validate_yaml_with_params(input, &parameters).map_or_else(
+        |diagnostics| fail(diagnostics, json),
+        |(pipeline, _)| pipeline,
+    )
+}
+
+fn export(
+    pipeline: &str,
+    version: Option<i32>,
+    out: Option<&std::path::Path>,
+    environment: &str,
+    db: &DbArgs,
+) {
+    let mut control = db.connect_or_fail(false);
+    match audited(
+        &mut control,
+        "pipeline.export",
+        pipeline,
+        |c| c.export(pipeline, version, environment, chrono::Utc::now()),
+        |b| format!("v{} {}", b.version, &b.hash[..12]),
+    ) {
+        Ok(bundle) => {
+            let text = serde_json::to_string_pretty(&bundle).unwrap_or_default();
+            match out {
+                Some(path) => {
+                    if let Err(error) = std::fs::write(path, format!("{text}\n")) {
+                        eprintln!("cannot write {}: {error}", path.display());
+                        std::process::exit(pipeline_cli::exit::INTERNAL);
+                    }
+                    println!(
+                        "exported pipeline={} version={} hash={} to {}",
+                        bundle.pipeline,
+                        bundle.version,
+                        bundle.hash,
+                        path.display()
+                    );
+                }
+                None => println!("{text}"),
+            }
+        }
+        Err(error) => fail(vec![error], false),
+    }
+}
+
+fn import(bundle: &std::path::Path, overlay: Option<&std::path::Path>, db: &DbArgs, json: bool) {
+    let text = read_input(bundle);
+    let bundle: control::registry::Bundle = serde_json::from_str(&text).unwrap_or_else(|e| {
+        fail(
+            vec![
+                platform_core::Diagnostic::invalid(
+                    "bundle",
+                    format!("not a promotion bundle: {e}"),
+                )
+                .with_code("PLAT-ENV-002"),
+            ],
+            json,
+        )
+    });
+    bundle
+        .verify()
+        .unwrap_or_else(|error| fail(vec![error], json));
+    let pipeline = checked_with_overlay(&bundle.yaml, overlay, json);
+    if pipeline.metadata.name.as_str() != bundle.pipeline {
+        fail(
+            vec![
+                platform_core::Diagnostic::invalid(
+                    "bundle",
+                    "the bundle names a different pipeline than its document",
+                )
+                .with_code("PLAT-ENV-002"),
+            ],
+            json,
+        );
+    }
+    match audited(
+        &mut db.connect_or_fail(json),
+        "pipeline.import",
+        &bundle.pipeline,
+        |c| {
+            c.register_from(
+                &pipeline,
+                &bundle.yaml,
+                chrono::Utc::now(),
+                Some(&bundle.origin()),
+            )
+        },
+        |r| format!("{} v{} from {}", r.name, r.version, bundle.origin()),
+    ) {
+        Ok(r) if json => print_json(&pipeline_cli::views::registered(&r)),
+        Ok(r) => println!(
+            "imported pipeline={} version={} hash={} changed={} from={}",
+            r.name,
+            r.version,
+            r.hash,
+            r.changed,
+            bundle.origin()
+        ),
+        Err(error) => fail(vec![error], json),
+    }
+}
+
+fn register(file: &std::path::Path, overlay: Option<&std::path::Path>, db: &DbArgs, json: bool) {
     let input = read_input(file);
-    let pipeline =
-        pipeline_cli::validate_yaml(&input).unwrap_or_else(|diagnostics| fail(diagnostics, json));
+    let pipeline = checked_with_overlay(&input, overlay, json);
     let name = pipeline.metadata.name.as_str().to_owned();
     match audited(
         &mut db.connect_or_fail(json),
@@ -440,7 +597,12 @@ fn trigger(pipeline: &str, param: &[String], db: &DbArgs, json: bool) {
 
 fn control_command(command: Command) {
     match command {
-        Command::Register { file, db, json } => register(&file, &db, json),
+        Command::Register {
+            file,
+            db,
+            json,
+            overlay,
+        } => register(&file, overlay.as_deref(), &db, json),
         Command::Trigger {
             pipeline,
             param,
@@ -503,6 +665,7 @@ fn control_command(command: Command) {
             concurrency,
             lease,
             once,
+            overlay,
             db,
         } => {
             let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "worker".into());
@@ -513,6 +676,9 @@ fn control_command(command: Command) {
             options.concurrency = concurrency;
             options.lease_seconds = lease;
             options.once = once;
+            options.run.parameters.overlay = overlay.as_deref().map(|path| {
+                pipeline_cli::load_overlay(path).unwrap_or_else(|error| fail(vec![error], false))
+            });
             // The first SIGTERM or Ctrl-C stops claiming; runs in flight finish.
             for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
                 if let Err(error) = signal_hook::flag::register(signal, options.stop.clone()) {
@@ -831,6 +997,26 @@ fn validate(file: &std::path::Path, json: bool, params: &pipeline_cli::RunParame
     }
 }
 
+/// `export` and `import` (E9-6).
+fn promotion_command(command: Command) {
+    match command {
+        Command::Export {
+            pipeline,
+            version,
+            out,
+            environment,
+            db,
+        } => export(&pipeline, version, out.as_deref(), &environment, &db),
+        Command::Import {
+            bundle,
+            json,
+            overlay,
+            db,
+        } => import(&bundle, overlay.as_deref(), &db, json),
+        _ => unreachable!("only the promotion commands are routed here"),
+    }
+}
+
 /// `run`, or `backfill` when given a range.
 fn run(
     file: &std::path::Path,
@@ -934,6 +1120,7 @@ fn main() {
         | Command::Audit { .. }) => control_command(command),
         Command::Catalog(args) => catalog_command(args),
         Command::Probe { url } => probe(&url),
+        command @ (Command::Export { .. } | Command::Import { .. }) => promotion_command(command),
         Command::Run { file, json, params } => run(&file, None, json, &params),
         Command::Backfill {
             file,

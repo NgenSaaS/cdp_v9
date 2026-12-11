@@ -213,6 +213,8 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
         parameters: crate::RunParameters {
             values: job.parameters.clone(),
             as_of: Some(job.scheduled_for.naive_utc()),
+            // This worker's environment.
+            overlay: options.run.parameters.overlay.clone(),
         },
         ..options.run.clone()
     };
