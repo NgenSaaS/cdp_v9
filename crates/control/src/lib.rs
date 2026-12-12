@@ -48,6 +48,7 @@ pub mod registry;
 pub mod rules;
 pub mod runs;
 pub mod schedule;
+pub mod searches;
 pub mod sources;
 pub mod suggest;
 pub mod writekeys;
@@ -495,6 +496,26 @@ ALTER TABLE {s}.data_sources
     ADD COLUMN paused_at timestamptz,
     ADD COLUMN paused_by text,
     ADD COLUMN paused_schedules jsonb NOT NULL DEFAULT '[]';
+",
+    // Saved searches (E23-3): a filter and a sort kept under a name, private
+    // to the owner or shared with the workspace.
+    r"
+CREATE TABLE {s}.saved_searches (
+    workspace text NOT NULL,
+    name text NOT NULL,
+    owner text NOT NULL,
+    shared boolean NOT NULL DEFAULT false,
+    description text,
+    definition jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, name)
+);
+ALTER TABLE {s}.saved_searches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.saved_searches FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.saved_searches
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 

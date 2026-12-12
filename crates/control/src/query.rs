@@ -393,6 +393,37 @@ pub struct Sort {
 }
 
 impl Sort {
+    /// The default order: by profile id.
+    #[must_use]
+    pub fn by_id() -> Self {
+        Self {
+            field: "profile_id".to_owned(),
+            descending: false,
+        }
+    }
+
+    /// Reads `{"field": .., "direction": "asc"|"desc"}`; `None` or null is the default.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad direction or a field that cannot be sorted on.
+    pub fn parse(value: Option<&Value>) -> Result<Self, Diagnostic> {
+        let Some(v) = value.filter(|v| !v.is_null()) else {
+            return Ok(Self::by_id());
+        };
+        let descending = match v.get("direction").and_then(Value::as_str) {
+            None | Some("asc") => false,
+            Some("desc") => true,
+            Some(_) => return Err(invalid("sort: direction is asc or desc")),
+        };
+        let field = v
+            .get("field")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        sort_column(&field)?;
+        Ok(Self { field, descending })
+    }
+
     fn key(&self) -> String {
         format!(
             "{}:{}",
