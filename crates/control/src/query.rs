@@ -1,0 +1,611 @@
+//! The customer query model (E23-1): nested AND/OR filters, written as JSON,
+//! compiled to one parameterised SQL condition over the profile table.
+//!
+//! ```json
+//! {"and": [{"field": "country", "op": "eq", "value": "IN"},
+//!          {"or": [{"field": "lifetime_value", "op": "gte", "value": 500},
+//!                  {"field": "loyalty_tier", "op": "in", "value": ["gold", "platinum"]}]}]}
+//! ```
+//!
+//! Safety rests on two rules. Field names come only from the customer model
+//! ([`ATTRIBUTES`]) and are written into the SQL from that static list; every
+//! value travels as a bound parameter and never appears in the SQL text.
+//! Personal-data fields can be tested only for presence unless the caller may
+//! reveal personal data, so a filter cannot be used to guess masked values.
+
+use crate::customers::{ATTRIBUTES, Class, Kind, valid_workspace};
+use crate::{Control, db_error};
+use chrono::NaiveDate;
+use platform_core::Diagnostic;
+use serde_json::Value;
+
+/// How deep filters nest.
+pub const MAX_DEPTH: usize = 6;
+/// How many conditions one filter holds.
+pub const MAX_NODES: usize = 100;
+/// How many values an `in` list holds.
+pub const MAX_LIST: usize = 500;
+/// The longest text value.
+const MAX_TEXT: usize = 256;
+
+fn invalid(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::invalid("filter", message).with_code("PLAT-QRY-001")
+}
+
+/// A bound value. The SQL casts each placeholder to the matching type.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Param {
+    Text(String),
+    Number(f64),
+    Bool(bool),
+    Date(NaiveDate),
+    Texts(Vec<String>),
+    Numbers(Vec<f64>),
+    Dates(Vec<NaiveDate>),
+}
+
+/// A compiled filter: a condition and the values it binds, `$1` first.
+#[derive(Debug, PartialEq)]
+pub struct Compiled {
+    pub sql: String,
+    pub params: Vec<Param>,
+}
+
+struct Ctx {
+    reveal: bool,
+    nodes: usize,
+    params: Vec<Param>,
+    first: usize,
+}
+
+impl Ctx {
+    /// Binds a value and returns its placeholder with a type cast.
+    fn bind(&mut self, p: Param, cast: &str) -> String {
+        self.params.push(p);
+        format!("${}::{cast}", self.first + self.params.len() - 1)
+    }
+}
+
+fn field(name: &str) -> Result<(Kind, Class), Diagnostic> {
+    ATTRIBUTES
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, k, c)| (*k, *c))
+        .ok_or_else(|| invalid(format!("field '{name}' is not in the customer model")))
+}
+
+/// The SQL expression for a field, typed by its kind. The name is one of the
+/// model's own and is checked by [`field`] before it gets here.
+fn column(name: &str, kind: Kind) -> String {
+    match kind {
+        Kind::Number => format!("(attributes->>'{name}')::float8"),
+        Kind::Bool => format!("(attributes->>'{name}')::boolean"),
+        Kind::Date => format!("(attributes->>'{name}')::date"),
+        Kind::Text | Kind::Email | Kind::Country => format!("(attributes->>'{name}')"),
+    }
+}
+
+fn cast(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Number => "float8",
+        Kind::Bool => "boolean",
+        Kind::Date => "date",
+        Kind::Text | Kind::Email | Kind::Country => "text",
+    }
+}
+
+fn one(kind: Kind, name: &str, v: &Value) -> Result<Param, Diagnostic> {
+    let bad = |what: &str| invalid(format!("{name}: expected {what}"));
+    match kind {
+        Kind::Number => v
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(Param::Number)
+            .ok_or_else(|| bad("a number")),
+        Kind::Bool => v
+            .as_bool()
+            .map(Param::Bool)
+            .ok_or_else(|| bad("true or false")),
+        Kind::Date => v
+            .as_str()
+            .and_then(|t| NaiveDate::parse_from_str(t, "%Y-%m-%d").ok())
+            .map(Param::Date)
+            .ok_or_else(|| bad("a date as YYYY-MM-DD")),
+        Kind::Country => v
+            .as_str()
+            .filter(|t| t.len() == 2 && t.bytes().all(|b| b.is_ascii_uppercase()))
+            .map(|t| Param::Text(t.to_owned()))
+            .ok_or_else(|| bad("two upper-case letters")),
+        Kind::Email => v
+            .as_str()
+            .filter(|t| !t.is_empty() && t.len() <= MAX_TEXT)
+            .map(|t| Param::Text(t.to_lowercase()))
+            .ok_or_else(|| bad("text up to 256 characters")),
+        Kind::Text => v
+            .as_str()
+            .filter(|t| !t.is_empty() && t.chars().count() <= MAX_TEXT)
+            .map(|t| Param::Text(t.to_owned()))
+            .ok_or_else(|| bad("text up to 256 characters")),
+    }
+}
+
+fn list(kind: Kind, name: &str, v: &Value) -> Result<Param, Diagnostic> {
+    let items = v
+        .as_array()
+        .filter(|a| !a.is_empty() && a.len() <= MAX_LIST)
+        .ok_or_else(|| invalid(format!("{name}: expected a list of 1 to {MAX_LIST} values")))?;
+    let params = items
+        .iter()
+        .map(|i| one(kind, name, i))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match kind {
+        Kind::Number => Param::Numbers(
+            params
+                .into_iter()
+                .filter_map(|p| {
+                    if let Param::Number(n) = p {
+                        Some(n)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        ),
+        Kind::Date => Param::Dates(
+            params
+                .into_iter()
+                .filter_map(|p| {
+                    if let Param::Date(d) = p {
+                        Some(d)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        ),
+        Kind::Bool => {
+            return Err(invalid(format!(
+                "{name}: 'in' does not apply to true/false; use eq"
+            )));
+        }
+        _ => Param::Texts(
+            params
+                .into_iter()
+                .filter_map(|p| {
+                    if let Param::Text(t) = p {
+                        Some(t)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        ),
+    })
+}
+
+/// Escapes `%`, `_` and `\` so a value is matched literally by `ILIKE`.
+fn like_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn leaf(obj: &serde_json::Map<String, Value>, ctx: &mut Ctx) -> Result<String, Diagnostic> {
+    let name = obj
+        .get("field")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("a condition needs a 'field'"))?;
+    let op = obj
+        .get("op")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("{name}: a condition needs an 'op'")))?;
+    let (kind, class) = field(name)?;
+    let col = column(name, kind);
+    let presence = format!("attributes ? '{name}'");
+    if op == "is_null" {
+        return match obj.get("value").and_then(Value::as_bool) {
+            Some(true) => Ok(format!("NOT ({presence})")),
+            Some(false) => Ok(presence),
+            None => Err(invalid(format!("{name}: is_null takes true or false"))),
+        };
+    }
+    if class == Class::Pii && !ctx.reveal {
+        return Err(invalid(format!(
+            "{name} is personal data: it can only be tested with is_null unless you may reveal personal data"
+        )));
+    }
+    let value = obj
+        .get("value")
+        .ok_or_else(|| invalid(format!("{name}: '{op}' needs a 'value'")))?;
+    let text_kind = matches!(kind, Kind::Text | Kind::Email);
+    match op {
+        "eq" | "ne" | "gt" | "gte" | "lt" | "lte" => {
+            let ordered = matches!(op, "gt" | "gte" | "lt" | "lte");
+            if ordered && !matches!(kind, Kind::Number | Kind::Date) {
+                return Err(invalid(format!(
+                    "{name}: '{op}' applies to numbers and dates"
+                )));
+            }
+            let p = ctx.bind(one(kind, name, value)?, cast(kind));
+            Ok(match op {
+                "eq" => format!("{col} = {p}"),
+                "ne" => format!("{col} IS DISTINCT FROM {p}"),
+                "gt" => format!("{col} > {p}"),
+                "gte" => format!("{col} >= {p}"),
+                "lt" => format!("{col} < {p}"),
+                _ => format!("{col} <= {p}"),
+            })
+        }
+        "in" => {
+            let p = ctx.bind(list(kind, name, value)?, &format!("{}[]", cast(kind)));
+            Ok(format!("{col} = ANY({p})"))
+        }
+        "contains" | "starts_with" => {
+            if !text_kind && kind != Kind::Country {
+                return Err(invalid(format!("{name}: '{op}' applies to text")));
+            }
+            let Param::Text(t) = one(Kind::Text, name, value)? else {
+                unreachable!("text")
+            };
+            let escaped = like_escape(&t);
+            let pattern = if op == "contains" {
+                format!("%{escaped}%")
+            } else {
+                format!("{escaped}%")
+            };
+            let p = ctx.bind(Param::Text(pattern), "text");
+            Ok(format!("{col} ILIKE {p} ESCAPE '\\'"))
+        }
+        other => Err(invalid(format!("{name}: unknown operator '{other}'"))),
+    }
+}
+
+fn node(v: &Value, depth: usize, ctx: &mut Ctx) -> Result<String, Diagnostic> {
+    if depth > MAX_DEPTH {
+        return Err(invalid(format!("filters nest at most {MAX_DEPTH} levels")));
+    }
+    ctx.nodes += 1;
+    if ctx.nodes > MAX_NODES {
+        return Err(invalid(format!(
+            "a filter holds at most {MAX_NODES} conditions"
+        )));
+    }
+    let obj = v
+        .as_object()
+        .ok_or_else(|| invalid("a filter is an object"))?;
+    let groups: Vec<&str> = ["and", "or", "not"]
+        .into_iter()
+        .filter(|k| obj.contains_key(*k))
+        .collect();
+    match groups.as_slice() {
+        [] => leaf(obj, ctx),
+        [g @ ("and" | "or")] if obj.len() == 1 => {
+            let items = obj[*g]
+                .as_array()
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| invalid(format!("'{g}' takes a non-empty list")))?;
+            let parts = items
+                .iter()
+                .map(|i| node(i, depth + 1, ctx))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(format!(
+                "({})",
+                parts.join(if *g == "and" { " AND " } else { " OR " })
+            ))
+        }
+        ["not"] if obj.len() == 1 => Ok(format!(
+            "NOT COALESCE({}, false)",
+            node(&obj["not"], depth + 1, ctx)?
+        )),
+        _ => Err(invalid("a group has exactly one of 'and', 'or' or 'not'")),
+    }
+}
+
+/// Compiles a filter. `reveal` says whether the caller may reveal personal
+/// data; `first` is the number of the first placeholder (so the condition can
+/// follow other parameters).
+///
+/// # Errors
+/// `PLAT-QRY-001` for an unknown field or operator, a value of the wrong type,
+/// a filter that is too deep or large, or a personal-data test the caller may
+/// not make.
+pub fn compile(filter: &Value, reveal: bool, first: usize) -> Result<Compiled, Diagnostic> {
+    let mut ctx = Ctx {
+        reveal,
+        nodes: 0,
+        params: Vec::new(),
+        first,
+    };
+    let sql = node(filter, 1, &mut ctx)?;
+    Ok(Compiled {
+        sql,
+        params: ctx.params,
+    })
+}
+
+impl Param {
+    fn as_sql(&self) -> &(dyn postgres::types::ToSql + Sync) {
+        match self {
+            Self::Text(v) => v,
+            Self::Number(v) => v,
+            Self::Bool(v) => v,
+            Self::Date(v) => v,
+            Self::Texts(v) => v,
+            Self::Numbers(v) => v,
+            Self::Dates(v) => v,
+        }
+    }
+}
+
+impl Control {
+    /// How many profiles in a workspace match a filter.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad filter or workspace; a database diagnostic.
+    pub fn count_customers(
+        &mut self,
+        workspace: &str,
+        filter: &Value,
+        reveal: bool,
+    ) -> Result<i64, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        let compiled = compile(filter, reveal, 2)?;
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let mut args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace];
+        args.extend(compiled.params.iter().map(Param::as_sql));
+        let sql = format!(
+            "SELECT count(*) FROM {s}.customer_profiles WHERE workspace = $1 AND {}",
+            compiled.sql
+        );
+        self.client
+            .query_one(&sql, &args)
+            .map(|r| r.get(0))
+            .map_err(|e| db_error("count customers", &e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ok(f: &Value) -> Compiled {
+        compile(f, false, 1).unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    fn refused(f: &Value, reveal: bool) -> String {
+        format!("{:?}", compile(f, reveal, 1).unwrap_err())
+    }
+
+    #[test]
+    fn nested_filters_compile_to_one_parameterised_condition() {
+        let c = ok(&json!({"and": [
+            {"field": "country", "op": "eq", "value": "IN"},
+            {"or": [{"field": "lifetime_value", "op": "gte", "value": 500},
+                    {"field": "loyalty_tier", "op": "in", "value": ["gold", "platinum"]}]}]}));
+        assert_eq!(
+            c.sql,
+            "((attributes->>'country') = $1::text AND ((attributes->>'lifetime_value')::float8 >= $2::float8 OR (attributes->>'loyalty_tier') = ANY($3::text[])))"
+        );
+        assert_eq!(c.params.len(), 3);
+        assert_eq!(c.params[1], Param::Number(500.0));
+    }
+
+    #[test]
+    fn values_never_reach_the_sql_text() {
+        let c = ok(
+            &json!({"field": "city", "op": "eq", "value": "x'; DROP TABLE customer_profiles; --"}),
+        );
+        assert!(!c.sql.contains("DROP") && !c.sql.contains("--"));
+        assert_eq!(
+            c.params,
+            [Param::Text(
+                "x'; DROP TABLE customer_profiles; --".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn placeholders_start_where_asked() {
+        let c = compile(
+            &json!({"field": "city", "op": "eq", "value": "Pune"}),
+            false,
+            4,
+        )
+        .unwrap();
+        assert!(c.sql.contains("$4::text"));
+    }
+
+    #[test]
+    fn like_patterns_are_matched_literally() {
+        let c = ok(&json!({"field": "city", "op": "contains", "value": "50%_off\\"}));
+        assert_eq!(c.params, [Param::Text("%50\\%\\_off\\\\%".to_owned())]);
+    }
+
+    #[test]
+    fn personal_data_is_testable_only_for_presence_without_reveal() {
+        assert!(
+            compile(
+                &json!({"field": "email", "op": "is_null", "value": false}),
+                false,
+                1
+            )
+            .is_ok()
+        );
+        assert!(
+            refused(
+                &json!({"field": "email", "op": "eq", "value": "a@b.org"}),
+                false
+            )
+            .contains("personal data")
+        );
+        assert!(
+            refused(
+                &json!({"field": "last_name", "op": "starts_with", "value": "S"}),
+                false
+            )
+            .contains("personal data")
+        );
+        assert!(
+            compile(
+                &json!({"field": "email", "op": "eq", "value": "A@B.org"}),
+                true,
+                1
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn mistakes_are_refused_with_the_field_named() {
+        for (f, needle) in [
+            (
+                json!({"field": "password", "op": "eq", "value": "x"}),
+                "not in the customer model",
+            ),
+            (
+                json!({"field": "city", "op": "regex", "value": "x"}),
+                "unknown operator",
+            ),
+            (
+                json!({"field": "lifetime_value", "op": "eq", "value": "5"}),
+                "a number",
+            ),
+            (
+                json!({"field": "birth_date", "op": "is_null", "value": "yes"}),
+                "true or false",
+            ),
+            (
+                json!({"field": "country", "op": "eq", "value": "in"}),
+                "two upper-case",
+            ),
+            (
+                json!({"field": "city", "op": "gt", "value": "a"}),
+                "numbers and dates",
+            ),
+            (
+                json!({"field": "email_verified", "op": "in", "value": [true]}),
+                "use eq",
+            ),
+            (json!({"and": []}), "non-empty"),
+            (json!({"and": [], "or": []}), "exactly one"),
+            (
+                json!({"and": [{"field": "city"}], "extra": 1}),
+                "exactly one",
+            ),
+            (json!([1]), "an object"),
+            (
+                json!({"field": "city", "op": "in", "value": []}),
+                "1 to 500",
+            ),
+        ] {
+            let message = refused(&f, true);
+            assert!(message.contains(needle), "{f}: {message}");
+        }
+    }
+
+    #[test]
+    fn size_and_depth_are_bounded() {
+        let mut deep = json!({"field": "city", "op": "eq", "value": "x"});
+        for _ in 0..MAX_DEPTH {
+            deep = json!({"not": deep});
+        }
+        assert!(refused(&deep, false).contains("nest at most"));
+        let wide = json!({"or": (0..=MAX_NODES).map(|_| json!({"field": "city", "op": "eq", "value": "x"})).collect::<Vec<_>>()});
+        assert!(refused(&wide, false).contains("at most 100"));
+    }
+
+    /// A seeded fuzz: random filters, valid or not, never panic, never put a
+    /// value in the SQL, and always bind exactly the placeholders they write.
+    #[test]
+    fn random_filters_are_safe() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+                &items[usize::try_from(self.next() % items.len() as u64).unwrap()]
+            }
+        }
+        fn value(r: &mut Rng) -> Value {
+            let evil = [
+                "'; DROP TABLE x; --",
+                "%",
+                "\\",
+                "\u{0}",
+                "é",
+                "$1",
+                "IN",
+                "2026-02-30",
+                "2026-12-01",
+            ];
+            match r.next() % 6 {
+                0 => json!(f64::from(u32::try_from(r.next() % 1_000_000).unwrap()) / 7.0),
+                1 => json!(r.next().is_multiple_of(2)),
+                2 => json!(r.pick(&evil)),
+                3 => json!([r.pick(&evil), r.pick(&evil)]),
+                4 => Value::Null,
+                _ => json!({"x": 1}),
+            }
+        }
+        fn filter(r: &mut Rng, depth: usize) -> Value {
+            let names: Vec<&str> = ATTRIBUTES.iter().map(|a| a.0).chain(["nope"]).collect();
+            let ops = [
+                "eq",
+                "ne",
+                "gt",
+                "gte",
+                "lt",
+                "lte",
+                "in",
+                "contains",
+                "starts_with",
+                "is_null",
+                "bogus",
+            ];
+            match if depth < 5 { r.next() % 4 } else { 3 } {
+                0 => {
+                    json!({"and": (0..=r.next() % 3).map(|_| filter(r, depth + 1)).collect::<Vec<_>>()})
+                }
+                1 => {
+                    json!({"or": (0..=r.next() % 3).map(|_| filter(r, depth + 1)).collect::<Vec<_>>()})
+                }
+                2 => json!({"not": filter(r, depth + 1)}),
+                _ => json!({"field": r.pick(&names), "op": r.pick(&ops), "value": value(r)}),
+            }
+        }
+        let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut compiled = 0;
+        for _ in 0..20_000 {
+            let f = filter(&mut r, 0);
+            for reveal in [false, true] {
+                if let Ok(c) = compile(&f, reveal, 1) {
+                    compiled += 1;
+                    let marks = (1..=c.params.len())
+                        .filter(|i| c.sql.contains(&format!("${i}::")))
+                        .count();
+                    assert_eq!(marks, c.params.len(), "{f}: {}", c.sql);
+                    for bad in ["DROP", "--", "\u{0}"] {
+                        assert!(!c.sql.contains(bad), "{f}: {}", c.sql);
+                    }
+                }
+            }
+        }
+        assert!(
+            compiled > 500,
+            "the fuzz should reach valid filters too: {compiled}"
+        );
+    }
+}

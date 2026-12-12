@@ -42,6 +42,7 @@ pub mod normalise;
 pub mod overview;
 pub mod quality;
 pub mod quarantine;
+pub mod query;
 pub mod queue;
 pub mod registry;
 pub mod rules;

@@ -1,0 +1,181 @@
+//! The customer query model (E23-1) against `PostgreSQL`: filters count the
+//! right profiles, stay inside their workspace, and every filter the compiler
+//! accepts is valid SQL.
+#![cfg(feature = "it")]
+use control::Control;
+use serde_json::{Map, Value, json};
+
+fn put(c: &mut Control, ws: &str, id: &str, attrs: &Value) {
+    let map: Map<String, Value> = attrs.as_object().unwrap().clone();
+    c.put_profile(ws, id, &map)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn filters_count_the_right_profiles_and_stay_in_their_workspace() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_qry_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    put(
+        &mut c,
+        "acme",
+        "a",
+        &json!({"country": "IN", "lifetime_value": 900, "loyalty_tier": "gold", "city": "Pune", "email": "a@mail.org", "birth_date": "1990-05-01"}),
+    );
+    put(
+        &mut c,
+        "acme",
+        "b",
+        &json!({"country": "IN", "lifetime_value": 100, "loyalty_tier": "silver", "city": "100% Chennai"}),
+    );
+    put(
+        &mut c,
+        "acme",
+        "c",
+        &json!({"country": "GB", "lifetime_value": 700, "loyalty_tier": "platinum", "email_verified": true}),
+    );
+    put(
+        &mut c,
+        "other",
+        "z",
+        &json!({"country": "IN", "lifetime_value": 5000}),
+    );
+
+    let n = |c: &mut Control, f: Value, reveal: bool| {
+        c.count_customers("acme", &f, reveal)
+            .unwrap_or_else(|e| panic!("{f}: {e:?}"))
+    };
+    let leaf =
+        |field: &str, op: &str, value: Value| json!({"field": field, "op": op, "value": value});
+    assert_eq!(n(&mut c, leaf("country", "eq", json!("IN")), false), 2);
+    assert_eq!(
+        n(&mut c, leaf("country", "ne", json!("IN")), false),
+        1,
+        "ne counts a missing value as different"
+    );
+    assert_eq!(
+        n(&mut c, leaf("lifetime_value", "gte", json!(700)), false),
+        2
+    );
+    assert_eq!(
+        n(
+            &mut c,
+            leaf("loyalty_tier", "in", json!(["gold", "platinum"])),
+            false
+        ),
+        2
+    );
+    assert_eq!(
+        n(&mut c, leaf("city", "contains", json!("100%")), false),
+        1,
+        "% is matched literally"
+    );
+    assert_eq!(
+        n(&mut c, leaf("city", "starts_with", json!("pun")), false),
+        1,
+        "case-insensitive"
+    );
+    assert_eq!(
+        n(&mut c, leaf("email_verified", "eq", json!(true)), false),
+        1
+    );
+    assert_eq!(n(&mut c, leaf("email", "is_null", json!(true)), false), 2);
+    assert_eq!(
+        n(&mut c, leaf("birth_date", "lt", json!("2000-01-01")), true),
+        1
+    );
+    assert_eq!(
+        n(&mut c, leaf("email", "eq", json!("A@mail.org")), true),
+        1,
+        "email compares lower-cased"
+    );
+    assert_eq!(
+        n(
+            &mut c,
+            json!({"and": [leaf("country", "eq", json!("IN")), {"not": leaf("loyalty_tier", "eq", json!("gold"))}]}),
+            false
+        ),
+        1
+    );
+    assert_eq!(
+        n(
+            &mut c,
+            json!({"or": [leaf("country", "eq", json!("GB")), leaf("city", "eq", json!("Pune"))]}),
+            false
+        ),
+        2
+    );
+    assert!(
+        c.count_customers("acme", &leaf("email", "eq", json!("a@mail.org")), false)
+            .is_err(),
+        "no reveal, no guessing"
+    );
+    assert_eq!(
+        c.count_customers("other", &leaf("country", "eq", json!("IN")), false)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        c.count_customers("nobody", &leaf("country", "eq", json!("IN")), false)
+            .unwrap(),
+        0
+    );
+
+    // Whatever the compiler accepts, the database accepts.
+    let injection = leaf("city", "eq", json!("x'); DROP TABLE x; --"));
+    assert_eq!(n(&mut c, injection, false), 0);
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let fields = [
+        ("country", json!("IN")),
+        ("lifetime_value", json!(300)),
+        ("birth_date", json!("1999-01-01")),
+        ("email_verified", json!(true)),
+        ("city", json!("a_b")),
+        ("loyalty_tier", json!("gold")),
+    ];
+    for _ in 0..300 {
+        let mut parts = Vec::new();
+        for _ in 0..=next() % 3 {
+            let (field, value) = &fields[usize::try_from(next() % 6).unwrap()];
+            let ops: &[&str] = match field {
+                &"lifetime_value" | &"birth_date" => &["eq", "ne", "gt", "gte", "lt", "lte"],
+                &"email_verified" => &["eq", "ne"],
+                _ => &["eq", "ne", "contains", "starts_with"],
+            };
+            let op = ops[usize::try_from(next() % ops.len() as u64).unwrap()];
+            let value = if matches!(op, "contains" | "starts_with") {
+                json!("a")
+            } else {
+                value.clone()
+            };
+            parts.push(leaf(field, op, value));
+        }
+        let f = match next() % 3 {
+            0 => json!({"and": parts}),
+            1 => json!({"or": parts}),
+            _ => json!({"not": {"or": parts}}),
+        };
+        n(&mut c, f, true);
+    }
+
+    drop(c);
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
