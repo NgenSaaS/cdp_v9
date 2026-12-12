@@ -57,7 +57,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 52] = [
+pub const ROUTES: [Route; 53] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -209,6 +209,7 @@ pub const ROUTES: [Route; 52] = [
     ),
     route("get", "/v1/customers/{id}/identity", Permission::Read, None),
     route("get", "/v1/identity/stats", Permission::Read, None),
+    route("get", "/v1/sources/{name}/quality", Permission::Read, None),
     route("get", "/v1/identity/survivorship", Permission::Read, None),
     route(
         "put",
@@ -453,6 +454,7 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/customers/{id}/identity", get(customer_identity))
         .route("/v1/identity/stats", get(identity_stats))
+        .route("/v1/sources/{name}/quality", get(source_quality))
         .route(
             "/v1/identity/survivorship",
             get(get_survivorship).put(put_survivorship),
@@ -1704,6 +1706,16 @@ async fn put_survivorship(
     .await?;
     let rules = with_control(&state, move |c| c.survivorship(&workspace)).await?;
     Ok(with_detail(ok(json!({ "rules": rules })), detail))
+}
+
+async fn source_quality(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let scores = with_control(&state, move |c| c.quality(&workspace, &name)).await?;
+    Ok(ok(scores))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {

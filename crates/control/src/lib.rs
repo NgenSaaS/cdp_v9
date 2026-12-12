@@ -37,6 +37,7 @@ pub mod mappings;
 pub mod metrics;
 pub mod normalise;
 pub mod overview;
+pub mod quality;
 pub mod queue;
 pub mod registry;
 pub mod runs;
