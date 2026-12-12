@@ -6270,6 +6270,24 @@
           }
         }
       }
+    },
+    "/v1/customers/indexes": {
+      "get": {
+        "summary": "The attributes of the customer store that have an index",
+        "responses": {
+          "200": {
+            "description": "Attribute names"
+          }
+        }
+      },
+      "post": {
+        "summary": "Build an index on one non-personal attribute (admin; body: attribute) so filters, counts and sorts stay fast at scale; audited",
+        "responses": {
+          "200": {
+            "description": "The index and whether it was new"
+          }
+        }
+      }
     }
   },
   "components": {

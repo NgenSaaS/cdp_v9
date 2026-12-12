@@ -74,6 +74,9 @@ fn field(name: &str) -> Result<(Kind, Class), Diagnostic> {
 /// The SQL expression for a field, typed by its kind. The name is one of the
 /// model's own and is checked by [`field`] before it gets here.
 fn column(name: &str, kind: Kind) -> String {
+    if crate::customers::is_indexed(name) {
+        return format!("{INDEXED_PREFIX}{name}");
+    }
     match kind {
         Kind::Number => format!("(attributes->>'{name}')::float8"),
         Kind::Bool => format!("(attributes->>'{name}')::boolean"),
@@ -743,6 +746,93 @@ fn sort_column(field: &str) -> Result<(Kind, String), Diagnostic> {
         )));
     }
     Ok((kind, column(field, kind)))
+}
+
+/// The prefix of the stored columns [`Control::index_attribute`] adds.
+const INDEXED_PREFIX: &str = "ix_";
+
+impl Control {
+    /// Gives one non-personal attribute a stored column and two b-tree indexes, so filters,
+    /// counts and sorts on it stay fast on a large profile table (E23-7).
+    ///
+    /// Why a column: the table is under row-level security, and `PostgreSQL` will not use an index
+    /// on `attributes ->> 'x'` there (that operator is not leakproof); a plain column compares
+    /// with leakproof operators and can use one. The column is `GENERATED ... STORED`, so it
+    /// follows the attribute with no change to how profiles are written. Adding it rewrites the
+    /// table (a lock for the time that takes); the indexes are built `CONCURRENTLY`. Dates
+    /// cannot be indexed (the text-to-date cast is not immutable). Repeating the call is harmless.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for an attribute that is not in the model, is personal data or is a date.
+    pub fn index_attribute(&mut self, workspace: &str, name: &str) -> Result<Value, Diagnostic> {
+        self.scope(workspace)?;
+        let (kind, class) =
+            field(name).map_err(|_| invalid(format!("{name} is not in the customer model")))?;
+        if class == Class::Pii {
+            return Err(invalid(format!(
+                "{name} is personal data: its values are never indexed"
+            )));
+        }
+        if kind == Kind::Date {
+            return Err(invalid(format!(
+                "{name} is a date: dates cannot be indexed"
+            )));
+        }
+        let s = self.s().to_owned();
+        let existed = self.indexed_attributes()?.iter().any(|i| i == name);
+        let (col, ty) = (format!("{INDEXED_PREFIX}{name}"), cast(kind));
+        // The expression is the plain one: the stored column must not refer to itself.
+        let source = match kind {
+            Kind::Number => format!("(attributes->>'{name}')::float8"),
+            Kind::Bool => format!("(attributes->>'{name}')::boolean"),
+            _ => format!("(attributes->>'{name}')"),
+        };
+        let db = |e: postgres::Error| db_error("index attribute", &e);
+        self.client
+            .batch_execute(&format!(
+                "ALTER TABLE {s}.customer_profiles ADD COLUMN IF NOT EXISTS {col} {ty} GENERATED ALWAYS AS ({source}) STORED"
+            ))
+            .map_err(db)?;
+        // One statement per call: CREATE INDEX CONCURRENTLY cannot run inside a transaction.
+        self.client
+            .batch_execute(&format!(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS cp_{col} ON {s}.customer_profiles (workspace, {col}, profile_id)"
+            ))
+            .map_err(db)?;
+        self.client
+            .batch_execute(&format!(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS cp_{col}_desc ON {s}.customer_profiles (workspace, {col} DESC NULLS LAST, profile_id)"
+            ))
+            .map_err(db)?;
+        self.scope(workspace)?;
+        Ok(json!({ "attribute": name, "column": col, "created": !existed }))
+    }
+
+    /// The attributes that have a stored, indexed column.
+    ///
+    /// # Errors
+    /// Database failures.
+    pub fn indexed_attributes(&mut self) -> Result<Vec<String>, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT attname::text FROM pg_attribute WHERE attrelid = '{s}.customer_profiles'::regclass \
+                     AND attgenerated = 's' AND NOT attisdropped AND attname LIKE 'ix\\_%' ORDER BY 1"
+                ),
+                &[],
+            )
+            .map_err(|e| db_error("list indexed attributes", &e))?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                r.get::<_, String>(0)
+                    .strip_prefix(INDEXED_PREFIX)
+                    .map(str::to_owned)
+            })
+            .collect())
+    }
 }
 
 impl Control {

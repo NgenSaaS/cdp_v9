@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 113] = [
+pub const ROUTES: [Route; 115] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -404,6 +404,13 @@ pub const ROUTES: [Route; 113] = [
         Some("customer.erase"),
     ),
     route("get", "/v1/erasures", Permission::Audit, None),
+    route(
+        "post",
+        "/v1/customers/indexes",
+        Permission::Tune,
+        Some("customer.index"),
+    ),
+    route("get", "/v1/customers/indexes", Permission::Read, None),
     route("get", "/v1/quality/profile", Permission::Read, None),
     route(
         "post",
@@ -751,6 +758,10 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/backfills", get(list_backfills).post(request_backfill))
         .route("/v1/customers/{id}/erase", post(erase_customer))
         .route("/v1/erasures", get(list_erasures))
+        .route(
+            "/v1/customers/indexes",
+            get(list_indexes).post(create_index),
+        )
         .route("/v1/quality/profile", get(quality_profile))
         .route("/v1/backfills/{id}/decision", post(decide_backfill))
         .route("/v1/exports/{id}", get(get_export))
@@ -3478,6 +3489,29 @@ async fn erase_customer(
     // The audit entry names the erasure, never the id.
     let detail = format!("{workspace}: erasure {}", out["erasure_id"]);
     Ok(with_detail(ok(out), detail))
+}
+
+/// Builds an index on one attribute of the customer store (E23-7).
+async fn create_index(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-QRY-001")?;
+    let name = d
+        .get("attribute")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let out = with_control(&state, move |c| c.index_attribute(&workspace, &name)).await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn list_indexes(State(state): State<Shared>) -> ApiResult {
+    let out = with_control(&state, control::Control::indexed_attributes).await?;
+    Ok(ok(json!({ "indexed": out })))
 }
 
 async fn list_erasures(
