@@ -6250,6 +6250,26 @@
           }
         }
       }
+    },
+    "/v1/customers/{id}/erase": {
+      "post": {
+        "summary": "Erase a customer, and everyone merged into them, from every store (admin; body: confirm = the id, reason); audited by erasure number, never the id",
+        "responses": {
+          "200": {
+            "description": "Counts per store and what the erasure does not cover"
+          }
+        }
+      }
+    },
+    "/v1/erasures": {
+      "get": {
+        "summary": "The erasures of a workspace (hash of the id, actor, reason, counts)",
+        "responses": {
+          "200": {
+            "description": "Erasure records"
+          }
+        }
+      }
     }
   },
   "components": {

@@ -36,6 +36,7 @@ pub mod catalog;
 pub mod consent;
 pub mod customers;
 pub mod customfields;
+pub mod erasure;
 pub mod events;
 pub mod exports;
 pub mod identity;
@@ -786,6 +787,44 @@ CREATE INDEX backfill_requests_recent ON {s}.backfill_requests (id DESC);
     // 31: which run loaded a source record (E24-9), so an attribute's lineage can open the run.
     r"
 ALTER TABLE {s}.customer_records ADD COLUMN job_id bigint;
+",
+    // 32: erasure (E16-9). The record of an erasure holds a hash, never the id; the decision log
+    // stays append-only except inside an erasure transaction, which may redact it.
+    r"
+CREATE TABLE {s}.erasure_log (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    subject_hash text NOT NULL,
+    actor text NOT NULL,
+    reason text NOT NULL,
+    counts jsonb NOT NULL,
+    at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX erasure_log_workspace ON {s}.erasure_log (workspace, id DESC);
+CREATE OR REPLACE FUNCTION {s}.identity_merges_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND current_setting('cdp.erasing', true) = 'on' THEN
+        RETURN NULL;
+    END IF;
+    RAISE EXCEPTION 'the identity decision log is append-only';
+END
+$$;
+-- The histories that name a profile may be cleared of it, but only inside an erasure.
+CREATE OR REPLACE FUNCTION {s}.consent_history_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('cdp.erasing', true) = 'on' THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'consent_history is append-only';
+END;
+$$;
+CREATE OR REPLACE FUNCTION {s}.segment_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('cdp.erasing', true) = 'on' THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'segment versions and history are append-only';
+END $f$;
 ",
 ];
 

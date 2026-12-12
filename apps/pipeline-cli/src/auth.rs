@@ -103,6 +103,8 @@ pub enum Permission {
     Export,
     /// Approve a backfill before it runs (`backfill.decide`).
     Approve,
+    /// Erase a customer from every store (`customer.erase`, E16-9).
+    Erase,
 }
 
 impl Permission {
@@ -118,7 +120,9 @@ impl Permission {
             Self::Register | Self::CustomerWrite | Self::SourceManage | Self::SegmentPublish => {
                 Some(Role::Engineer)
             }
-            Self::Audit | Self::RevealPii | Self::Export | Self::Approve => Some(Role::Admin),
+            Self::Audit | Self::RevealPii | Self::Export | Self::Approve | Self::Erase => {
+                Some(Role::Admin)
+            }
         }
     }
 }
@@ -498,6 +502,7 @@ mod tests {
             (Permission::RevealPii, Role::Admin),
             (Permission::Export, Role::Admin),
             (Permission::Approve, Role::Admin),
+            (Permission::Erase, Role::Admin),
         ] {
             for role in Role::ALL {
                 assert_eq!(
