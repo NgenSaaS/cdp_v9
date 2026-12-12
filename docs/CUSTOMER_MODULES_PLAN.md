@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 141 of 602 points (25 stories done, 46 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 141 of 602 points (25 stories done, 47 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -183,7 +183,7 @@ The frame around the modules: workspaces, permissions, audit, and the landing pa
 | E17-5 | Overview API: counts, health and recent activity from real tables | 5 | M1 | No hard-coded numbers; each tile links to its module | done: GET /v1/overview from real tables (profiles, sources, runs, checklist); platform-wide vs workspace counts labelled |
 | E17-6 | Overview page: KPI tiles, activity feed, setup checklist | 5 | M1 | New workspace sees its checklist; numbers match the APIs | done: Overview page: KPI tiles and setup checklist. The activity feed is E17-7 |
 | E17-7 | Activity feed and notifications from the audit log | 5 | M2 | Failed syncs and quality breaches appear within a minute | partial: GET /v1/activity merges audit events (changes, refusals, failures; reads and names excluded), failed ingestion syncs with their reason, and open failed records from the last 24 h per source; newest first; shown on the Overview page. Computed on request, so a failure appears at once. Not yet: no push or email notifications, no per-user read state, the audit entries are not filtered by workspace, and a quality breach is only 'records waiting', not a score threshold |
-| E17-8 | Jump palette covers customers, segments and audiences (permission-aware) | 3 | M3 | A user never sees a result they cannot open |  |
+| E17-8 | Jump palette covers customers, segments and audiences (permission-aware) | 3 | M3 | A user never sees a result they cannot open | partial: The jump palette (Ctrl K, /) finds pages, pipelines, runs, segments, audiences and a customer by exact id. Lists come from the role-checked API, so a role never sees a result it cannot open. Customer lookup is exact id only (masked read, no reveal), not a free-text search. Checked by hand in headless Chrome; no CI browser test. |
 
 ### E18 — Data sources
 
