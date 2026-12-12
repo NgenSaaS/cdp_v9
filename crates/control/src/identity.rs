@@ -339,33 +339,54 @@ impl Control {
             }
         }
 
-        // The unified profile: the most recent record's value for each
-        // attribute (E21-4 replaces this with per-attribute rules).
+        // The unified profile: each attribute follows its survivorship rule
+        // (default: the most recent record's value), and the winning record
+        // is kept as provenance.
+        let rule_rows = tx
+            .query(
+                &format!("SELECT attribute, strategy, sources FROM {s}.survivorship_rules WHERE workspace = $1"),
+                &[&workspace],
+            )
+            .map_err(|e| fail("read rules", &e))?;
+        let rules: Vec<(String, String, Vec<String>)> = rule_rows
+            .iter()
+            .map(|r| {
+                let sources: Value = r.get(2);
+                (
+                    r.get::<_, String>(0),
+                    r.get::<_, String>(1),
+                    sources
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
         let rows = tx
             .query(
-                &format!("SELECT attributes FROM {s}.customer_records WHERE workspace = $1 AND profile_id = $2 ORDER BY updated_at, source, record_id"),
+                &format!("SELECT source, record_id, attributes FROM {s}.customer_records WHERE workspace = $1 AND profile_id = $2 ORDER BY updated_at DESC, source, record_id"),
                 &[&workspace, &survivor],
             )
             .map_err(|e| fail("read cluster", &e))?;
-        let mut unified = Map::new();
-        for row in &rows {
-            let v: Value = row.get(0);
-            if let Some(map) = v.as_object() {
-                for (name, _, _) in ATTRIBUTES {
-                    if let Some(value) = map.get(name) {
-                        unified.insert(name.to_owned(), value.clone());
-                    }
-                }
-            }
-        }
+        let records: Vec<(String, String, Value)> = rows
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect();
+        let (unified, provenance) = survive(&records, &rules);
         tx.execute(
             &format!(
-                "INSERT INTO {s}.customer_profiles AS p (workspace, profile_id, attributes) VALUES ($1, $2, $3)
+                "INSERT INTO {s}.customer_profiles AS p (workspace, profile_id, attributes, provenance) VALUES ($1, $2, $3, $4)
                  ON CONFLICT (workspace, profile_id) DO UPDATE
-                   SET attributes = EXCLUDED.attributes, version = p.version + 1, updated_at = now()
-                   WHERE p.attributes IS DISTINCT FROM EXCLUDED.attributes"
+                   SET attributes = EXCLUDED.attributes, provenance = EXCLUDED.provenance,
+                       version = CASE WHEN p.attributes IS DISTINCT FROM EXCLUDED.attributes THEN p.version + 1 ELSE p.version END,
+                       updated_at = CASE WHEN p.attributes IS DISTINCT FROM EXCLUDED.attributes THEN now() ELSE p.updated_at END
+                   WHERE p.attributes IS DISTINCT FROM EXCLUDED.attributes OR p.provenance IS DISTINCT FROM EXCLUDED.provenance"
             ),
-            &[&workspace, &survivor, &Value::Object(unified)],
+            &[&workspace, &survivor, &Value::Object(unified), &Value::Object(provenance)],
         )
         .map_err(|e| fail("write profile", &e))?;
         tx.commit().map_err(|e| fail("commit", &e))?;
@@ -377,6 +398,132 @@ impl Control {
             blocked,
             oversized,
         })
+    }
+
+    /// Replaces the workspace's survivorship rules. `rules` maps an
+    /// attribute to `("recent", [])` or `("trusted", [sources in order])`.
+    /// Rules apply when a profile is next resolved.
+    ///
+    /// # Errors
+    /// An unknown attribute or strategy, a trusted rule with no sources, a
+    /// bad workspace; a database diagnostic.
+    pub fn put_survivorship(
+        &mut self,
+        workspace: &str,
+        rules: &[(String, String, Vec<String>)],
+    ) -> Result<(), Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid(
+                "workspace: use lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        let mut problems = Vec::new();
+        for (attribute, strategy, sources) in rules {
+            if !ATTRIBUTES.iter().any(|(n, _, _)| n == attribute) {
+                problems.push(format!("'{attribute}' is not a customer attribute"));
+            }
+            match strategy.as_str() {
+                "recent" => {}
+                "trusted" if sources.is_empty() => {
+                    problems.push(format!(
+                        "'{attribute}': a trusted rule needs sources, in order"
+                    ));
+                }
+                "trusted" => {
+                    if sources.iter().any(|x| !valid_name(x)) {
+                        problems.push(format!("'{attribute}': a source name is not valid"));
+                    }
+                }
+                other => problems.push(format!(
+                    "'{attribute}': strategy '{other}' is not 'recent' or 'trusted'"
+                )),
+            }
+        }
+        if let Some(first) = problems.first() {
+            return Err(invalid(format!("rules: {first}")).with_code("PLAT-ID-001"));
+        }
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("write rules", &e);
+        let mut tx = self.client.transaction().map_err(db)?;
+        tx.execute(
+            "SELECT set_config('cdp.workspace', $1, true)",
+            &[&workspace],
+        )
+        .map_err(db)?;
+        tx.execute(
+            &format!("DELETE FROM {s}.survivorship_rules WHERE workspace = $1"),
+            &[&workspace],
+        )
+        .map_err(db)?;
+        for (attribute, strategy, sources) in rules {
+            tx.execute(
+                &format!("INSERT INTO {s}.survivorship_rules (workspace, attribute, strategy, sources) VALUES ($1, $2, $3, $4)"),
+                &[&workspace, attribute, strategy, &json!(sources)],
+            )
+            .map_err(db)?;
+        }
+        tx.commit().map_err(db)
+    }
+
+    /// The workspace's survivorship rules, as `{attribute: {strategy, sources}}`.
+    ///
+    /// # Errors
+    /// A bad workspace; a database diagnostic.
+    pub fn survivorship(&mut self, workspace: &str) -> Result<Value, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid(
+                "workspace: use lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        self.client
+            .execute(
+                "SELECT set_config('cdp.workspace', $1, false)",
+                &[&workspace],
+            )
+            .map_err(|e| db_error("set workspace", &e))?;
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!("SELECT attribute, strategy, sources FROM {s}.survivorship_rules WHERE workspace = $1 ORDER BY attribute"),
+                &[&workspace],
+            )
+            .map_err(|e| db_error("read rules", &e))?;
+        let mut out = Map::new();
+        for r in &rows {
+            out.insert(
+                r.get::<_, String>(0),
+                json!({"strategy": r.get::<_, String>(1), "sources": r.get::<_, Value>(2)}),
+            );
+        }
+        Ok(Value::Object(out))
+    }
+
+    /// Where each attribute of a profile came from: `{attribute: {source, record_id, rule}}`.
+    ///
+    /// # Errors
+    /// A bad workspace; a database diagnostic.
+    pub fn provenance(&mut self, workspace: &str, profile_id: &str) -> Result<Value, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid(
+                "workspace: use lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        self.client
+            .execute(
+                "SELECT set_config('cdp.workspace', $1, false)",
+                &[&workspace],
+            )
+            .map_err(|e| db_error("set workspace", &e))?;
+        let s = self.s().to_owned();
+        let row = self
+            .client
+            .query_opt(
+                &format!("SELECT provenance FROM {s}.customer_profiles WHERE workspace = $1 AND profile_id = $2"),
+                &[&workspace, &profile_id],
+            )
+            .map_err(|e| db_error("read provenance", &e))?;
+        Ok(row.map_or_else(|| json!({}), |r| r.get(0)))
     }
 
     /// The profile id an alias was merged into, if it is one.
@@ -457,6 +604,7 @@ impl Control {
                 &[&workspace, &profile_id],
             )
             .map_err(db)?;
+        let provenance = self.provenance(workspace, profile_id)?;
         Ok(Some(json!({
             "profile_id": profile_id,
             "records": records.iter().map(|r| json!({
@@ -470,6 +618,7 @@ impl Control {
                 "absorbed": r.get::<_, Option<String>>(5),
             })).collect::<Vec<_>>(),
             "aliases": aliases.iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>(),
+            "provenance": provenance,
         })))
     }
 
@@ -515,6 +664,53 @@ impl Control {
             oversized_keys: row.get(5),
         })
     }
+}
+
+/// Chooses each attribute's value from a cluster's records, newest first.
+/// A `trusted` rule takes the value from the first listed source that has
+/// one, falling back to the newest record; the default is the newest.
+fn survive(
+    records: &[(String, String, Value)],
+    rules: &[(String, String, Vec<String>)],
+) -> (Map<String, Value>, Map<String, Value>) {
+    let mut unified = Map::new();
+    let mut provenance = Map::new();
+    for (name, _, _) in ATTRIBUTES {
+        let value_of = |rec: &(String, String, Value)| -> Option<Value> {
+            rec.2
+                .as_object()
+                .and_then(|m| m.get(name))
+                .filter(|v| !v.is_null())
+                .cloned()
+        };
+        let rule = rules.iter().find(|(a, _, _)| a == name);
+        let mut chosen = None;
+        if let Some((_, strategy, sources)) = rule
+            && strategy == "trusted"
+        {
+            'sources: for wanted in sources {
+                for rec in records.iter().filter(|r| &r.0 == wanted) {
+                    if let Some(v) = value_of(rec) {
+                        chosen = Some((rec, v, "trusted"));
+                        break 'sources;
+                    }
+                }
+            }
+        }
+        if chosen.is_none() {
+            chosen = records
+                .iter()
+                .find_map(|rec| value_of(rec).map(|v| (rec, v, "recent")));
+        }
+        if let Some((rec, value, how)) = chosen {
+            unified.insert((*name).to_owned(), value);
+            provenance.insert(
+                (*name).to_owned(),
+                json!({"source": rec.0, "record_id": rec.1, "rule": how}),
+            );
+        }
+    }
+    (unified, provenance)
 }
 
 #[cfg(test)]
@@ -568,6 +764,40 @@ mod tests {
             keys("crm", &attrs(&[("first_name", "Ada"), ("city", "London")])),
             none,
             "names never link"
+        );
+    }
+
+    #[test]
+    fn survivorship_picks_by_rule_and_falls_back_to_the_newest() {
+        let rec = |s: &str, id: &str, v: Value| (s.to_owned(), id.to_owned(), v);
+        // Newest first, as the query returns them.
+        let records = vec![
+            rec("shop", "9", json!({"city": "Leeds", "first_name": null})),
+            rec("crm", "1", json!({"city": "London", "first_name": "Ada"})),
+        ];
+        let (u, p) = survive(&records, &[]);
+        assert_eq!(u["city"], "Leeds");
+        assert_eq!(u["first_name"], "Ada", "a null never wins");
+        assert_eq!(p["first_name"]["source"], "crm");
+        let trusted = vec![(
+            "city".to_owned(),
+            "trusted".to_owned(),
+            vec!["crm".to_owned()],
+        )];
+        let (u, p) = survive(&records, &trusted);
+        assert_eq!(
+            (u["city"].as_str(), p["city"]["rule"].as_str()),
+            (Some("London"), Some("trusted"))
+        );
+        let ghost = vec![(
+            "city".to_owned(),
+            "trusted".to_owned(),
+            vec!["ghost".to_owned()],
+        )];
+        let (u, p) = survive(&records, &ghost);
+        assert_eq!(
+            (u["city"].as_str(), p["city"]["rule"].as_str()),
+            (Some("Leeds"), Some("recent"))
         );
     }
 

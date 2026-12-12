@@ -261,3 +261,90 @@ fn records_that_share_a_key_become_one_profile_and_the_guards_hold() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn survivorship_rules_pick_each_attribute_and_record_where_it_came_from() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = format!("cdp_it_surv_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let ws = "acme";
+    let both = |c: &mut Control| {
+        c.resolve_record(
+            ws,
+            "crm",
+            "1",
+            &attrs(&[("email", "ada@example.test"), ("city", "London")]),
+        )
+        .unwrap();
+        // The shop record is newer and shares the email.
+        c.resolve_record(
+            ws,
+            "shop",
+            "9",
+            &attrs(&[("email", "ada@example.test"), ("city", "Leeds")]),
+        )
+        .unwrap()
+    };
+    let r = both(&mut c);
+    let id = r.profile_id;
+    let city = |c: &mut Control| {
+        let p = c.identity_of(ws, &id).unwrap().unwrap();
+        p["provenance"]["city"].clone()
+    };
+    // No rules: the newest record wins, and the source is recorded.
+    assert_eq!(city(&mut c)["source"], "shop");
+    assert_eq!(city(&mut c)["rule"], "recent");
+
+    // Bad rules are refused with a clear code.
+    for rules in [
+        vec![("nonsense".to_owned(), "recent".to_owned(), vec![])],
+        vec![("city".to_owned(), "best".to_owned(), vec![])],
+        vec![("city".to_owned(), "trusted".to_owned(), vec![])],
+    ] {
+        let err = c.put_survivorship(ws, &rules).unwrap_err();
+        assert_eq!(err.code, "PLAT-ID-001", "{err:?}");
+    }
+
+    // Trust the CRM for city; the next resolve applies it.
+    c.put_survivorship(
+        ws,
+        &[(
+            "city".to_owned(),
+            "trusted".to_owned(),
+            vec!["crm".to_owned()],
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        c.survivorship(ws).unwrap()["city"]["sources"],
+        json!(["crm"])
+    );
+    both(&mut c);
+    assert_eq!(city(&mut c)["source"], "crm");
+    assert_eq!(city(&mut c)["rule"], "trusted");
+    let profile = c.profile(ws, &id).unwrap().unwrap();
+    assert_eq!(profile.attributes["city"], "London");
+
+    // A trusted source with no value falls back to the newest record.
+    c.put_survivorship(
+        ws,
+        &[(
+            "city".to_owned(),
+            "trusted".to_owned(),
+            vec!["ghost".to_owned()],
+        )],
+    )
+    .unwrap();
+    both(&mut c);
+    assert_eq!(city(&mut c)["rule"], "recent");
+
+    // Another workspace sees none of these rules.
+    assert_eq!(c.survivorship("other").unwrap(), json!({}));
+
+    drop(c);
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

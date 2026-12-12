@@ -402,6 +402,21 @@ CREATE POLICY workspace_isolation ON {s}.identity_merges
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    r"
+CREATE TABLE {s}.survivorship_rules (
+    workspace text NOT NULL,
+    attribute text NOT NULL,
+    strategy text NOT NULL,
+    sources jsonb NOT NULL DEFAULT '[]',
+    PRIMARY KEY (workspace, attribute)
+);
+ALTER TABLE {s}.survivorship_rules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.survivorship_rules FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.survivorship_rules
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.customer_profiles ADD COLUMN provenance jsonb NOT NULL DEFAULT '{}';
+",
 ];
 
 impl Control {
