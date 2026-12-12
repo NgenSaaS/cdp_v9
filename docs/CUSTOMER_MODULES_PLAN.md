@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 90 of 602 points (17 stories done, 32 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 98 of 602 points (18 stories done, 35 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -296,14 +296,14 @@ Define groups of customers once, keep them current, and know how big they are.
 
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
-| E25-1 | Segment definition: model, versions, validation (reuses the Explorer query model) | 8 | M4 | Invalid definitions refused with a diagnostic |  |
-| E25-2 | Scheduled evaluation into a membership table; incremental where possible | 13 | M4 | 10M profiles, 50 segments evaluated within the refresh window |  |
+| E25-1 | Segment definition: model, versions, validation (reuses the Explorer query model) | 8 | M4 | Invalid definitions refused with a diagnostic | done: Segments are named, versioned filters using the Explorer query model; bad definitions and personal-field comparisons are refused with a diagnostic; versions are append-only. |
+| E25-2 | Scheduled evaluation into a membership table; incremental where possible | 13 | M4 | 10M profiles, 50 segments evaluated within the refresh window | partial: Evaluation into a membership table works on request (POST evaluate) and logs only the differences. Not yet: a schedule, incremental evaluation, and the 10M-profile / 50-segment timing. |
 | E25-3 | Audience-size estimate on a sample with a confidence interval | 8 | M4 | Estimate within 5% of the exact count at 95% confidence |  |
 | E25-4 | Behavioural conditions: did or did not do an event N times in a window | 13 | M4 | Matches a hand-computed reference set |  |
 | E25-5 | Console builder: nested groups, reorder, estimate, preview, overlap | 13 | M4 | Matches the mock-up; every edit re-estimates |  |
 | E25-6 | Read-only SQL view of the definition (editing is out of scope for M4) | 3 | M4 | Generated SQL equals the executed query |  |
-| E25-7 | Publish workflow: draft, review, live; audit and rollback | 5 | M4 | Publish needs segment.publish |  |
-| E25-8 | Membership history: entered and exited | 5 | M4 | Counts reconcile with snapshots |  |
+| E25-7 | Publish workflow: draft, review, live; audit and rollback | 5 | M4 | Publish needs segment.publish | partial: Edits make new versions; publishing needs the engineer role (segment.publish) and is audited; rollback publishes a copy of an older version. Not yet: a separate review step. |
+| E25-8 | Membership history: entered and exited | 5 | M4 | Counts reconcile with snapshots | partial: Entries and exits are logged with the version that caused them, paged, and entries minus exits equals the member count (tested). No snapshots yet to reconcile against. |
 
 ### E26 — Audiences
 

@@ -359,7 +359,7 @@ pub fn compile(filter: &Value, reveal: bool, first: usize) -> Result<Compiled, D
 }
 
 impl Param {
-    fn as_sql(&self) -> &(dyn postgres::types::ToSql + Sync) {
+    pub(crate) fn as_sql(&self) -> &(dyn postgres::types::ToSql + Sync) {
         match self {
             Self::Text(v) => v,
             Self::Number(v) => v,

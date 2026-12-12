@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 77] = [
+pub const ROUTES: [Route; 85] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -247,6 +247,34 @@ pub const ROUTES: [Route; 77] = [
         Permission::Read,
         None,
     ),
+    route("get", "/v1/segments", Permission::Read, None),
+    route("get", "/v1/segments/{name}", Permission::Read, None),
+    route(
+        "put",
+        "/v1/segments/{name}",
+        Permission::CustomerWrite,
+        Some("segment.write"),
+    ),
+    route(
+        "post",
+        "/v1/segments/{name}/publish",
+        Permission::SegmentPublish,
+        Some("segment.publish"),
+    ),
+    route(
+        "post",
+        "/v1/segments/{name}/rollback",
+        Permission::SegmentPublish,
+        Some("segment.rollback"),
+    ),
+    route(
+        "post",
+        "/v1/segments/{name}/evaluate",
+        Permission::CustomerWrite,
+        Some("segment.evaluate"),
+    ),
+    route("get", "/v1/segments/{name}/members", Permission::Read, None),
+    route("get", "/v1/segments/{name}/history", Permission::Read, None),
     route("get", "/v1/customers/{id}/consent", Permission::Read, None),
     route(
         "put",
@@ -557,6 +585,13 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/{id}/identity", get(customer_identity))
         .route("/v1/customers/{id}/aggregate", get(customer_aggregate))
         .route("/v1/customers/{id}/identity/graph", get(customer_graph))
+        .route("/v1/segments", get(list_segments))
+        .route("/v1/segments/{name}", get(get_segment).put(put_segment))
+        .route("/v1/segments/{name}/publish", post(publish_segment))
+        .route("/v1/segments/{name}/rollback", post(rollback_segment))
+        .route("/v1/segments/{name}/evaluate", post(evaluate_segment))
+        .route("/v1/segments/{name}/members", get(segment_members))
+        .route("/v1/segments/{name}/history", get(segment_history))
         .route("/v1/customers/{id}/consent", get(customer_consent))
         .route("/v1/customers/{id}/consent/{purpose}", put(set_consent))
         .route("/v1/identity/stats", get(identity_stats))
@@ -1776,6 +1811,162 @@ async fn customer_graph(
             .with_code("PLAT-CTL-003")
             .into()
     })
+}
+
+fn no_segment(name: &str) -> ApiError {
+    Diagnostic::invalid("segment", format!("no segment '{name}'"))
+        .with_code("PLAT-CTL-003")
+        .into()
+}
+
+async fn list_segments(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, move |c| c.segments(&workspace)).await?;
+    Ok(ok(json!({ "segments": found })))
+}
+
+async fn get_segment(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.segment(&workspace, &name)
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| no_segment(&name))
+}
+
+async fn put_segment(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-QRY-001")?;
+    let definition = document.get("definition").cloned().unwrap_or(json!({}));
+    let description = document
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let me = principal.subject;
+    let (saved, created) = with_control(&state, move |c| {
+        c.put_segment(&workspace, &name, &me, description.as_deref(), &definition)
+    })
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok(with_detail(
+        (status, axum::Json(saved)).into_response(),
+        detail,
+    ))
+}
+
+async fn publish_segment(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-QRY-001")?
+    };
+    let version = document
+        .get("version")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok());
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let me = principal.subject;
+    let saved = with_control(&state, move |c| {
+        c.publish_segment(&workspace, &name, &me, version)
+    })
+    .await?;
+    Ok(with_detail(ok(saved), detail))
+}
+
+async fn rollback_segment(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-QRY-001")?;
+    let to = document
+        .get("version")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or_else(|| {
+            ApiError::from(
+                Diagnostic::invalid("segment", "version: the version to go back to")
+                    .with_code("PLAT-QRY-001"),
+            )
+        })?;
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}: back to version {to}");
+    let me = principal.subject;
+    let saved = with_control(&state, move |c| {
+        c.rollback_segment(&workspace, &name, &me, to)
+    })
+    .await?;
+    Ok(with_detail(ok(saved), detail))
+}
+
+async fn evaluate_segment(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let done = with_control(&state, move |c| c.evaluate_segment(&workspace, &name)).await?;
+    Ok(with_detail(ok(done), detail))
+}
+
+async fn segment_members(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let (limit, after) = (params.limit.unwrap_or(100), params.after);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.segment_members(&workspace, &name, limit, after.as_deref())
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| no_segment(&name))
+}
+
+async fn segment_history(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(100);
+    let before = params.after.and_then(|a| a.parse::<i64>().ok());
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.segment_history(&workspace, &name, limit, before)
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| no_segment(&name))
 }
 
 /// A customer's consent and its history (E24-4).

@@ -50,6 +50,7 @@ pub mod rules;
 pub mod runs;
 pub mod schedule;
 pub mod searches;
+pub mod segments;
 pub mod sources;
 pub mod suggest;
 pub mod writekeys;
@@ -557,6 +558,64 @@ END;
 $$;
 CREATE TRIGGER consent_history_no_change BEFORE UPDATE OR DELETE ON {s}.consent_history
     FOR EACH ROW EXECUTE FUNCTION {s}.consent_history_append_only();
+",
+    // Segments (E25): a named, versioned filter. Editing makes a new version;
+    // publishing picks the one that is evaluated. Membership is a table, and
+    // every entry and exit is logged.
+    r"
+CREATE TABLE {s}.segments (
+    workspace text NOT NULL, name text NOT NULL,
+    description text, owner text NOT NULL,
+    version integer NOT NULL, published_version integer,
+    published_by text, published_at timestamptz,
+    evaluated_at timestamptz, member_count bigint,
+    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, name)
+);
+CREATE TABLE {s}.segment_versions (
+    workspace text NOT NULL, name text NOT NULL, version integer NOT NULL,
+    definition jsonb NOT NULL, created_by text NOT NULL, note text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, name, version)
+);
+CREATE TABLE {s}.segment_members (
+    workspace text NOT NULL, segment text NOT NULL, profile_id text NOT NULL,
+    entered_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, segment, profile_id)
+);
+CREATE TABLE {s}.segment_history (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL, segment text NOT NULL, profile_id text NOT NULL,
+    change text NOT NULL CHECK (change IN ('entered', 'exited')),
+    version integer NOT NULL, at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX segment_history_segment ON {s}.segment_history (workspace, segment, id DESC);
+CREATE FUNCTION {s}.segment_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN RAISE EXCEPTION 'segment versions and history are append-only'; END $f$;
+CREATE TRIGGER segment_versions_no_change BEFORE UPDATE OR DELETE ON {s}.segment_versions
+    FOR EACH ROW EXECUTE FUNCTION {s}.segment_log_append_only();
+CREATE TRIGGER segment_history_no_change BEFORE UPDATE OR DELETE ON {s}.segment_history
+    FOR EACH ROW EXECUTE FUNCTION {s}.segment_log_append_only();
+ALTER TABLE {s}.segments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.segments FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.segments
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.segment_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.segment_versions FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.segment_versions
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.segment_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.segment_members FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.segment_members
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.segment_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.segment_history FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.segment_history
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 
