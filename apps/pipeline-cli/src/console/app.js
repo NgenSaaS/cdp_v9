@@ -490,7 +490,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 // [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -1538,6 +1538,7 @@ async function qualityView(name) {
   view.replaceChildren(h('h1', {}, 'Data Quality'),
     h('p', { class: 'lead' }, 'How good a source\'s customer data is, which checks run on it, and the records that failed them. Scores cover records landed with identity resolution on.'),
     h('div', { class: 'row' }, picker));
+  await profilePanel();
   if (!name) { view.append(h('div', { class: 'empty' }, sources.length ? 'Choose a source.' : 'No data sources yet.')); return; }
   const base = '/v1/sources/' + encodeURIComponent(name);
   const engineer = can('engineer');
@@ -1599,6 +1600,56 @@ async function qualityView(name) {
   await drawFailed();
 }
 
+// What the customer attributes hold, from a sample (E22-7). Personal attributes show counts only.
+async function profilePanel() {
+  const box = h('div', {});
+  const draw = async () => {
+    box.replaceChildren(h('div', { class: 'sk', style: 'width:100%;height:60px' }));
+    try {
+      const p = await get(ws('/v1/quality/profile?limit=20000'));
+      box.replaceChildren(
+        h('p', { class: 'mute' }, 'Sampled ' + p.profiles_in_sample + ' profiles' + (p.sampled ? ' (a ' + p.sample_percent + '% sample of the table)' : ' (all of them)') + '.'),
+        p.profiles_in_sample ? table(['Attribute', 'Type', 'Filled', 'Distinct', 'Values'], p.attributes.map((a) => ({ cells: [
+          a.name + (a.classification === 'pii' ? ' (personal)' : ''), a.type, p.profiles_in_sample ? pct(1 - a.null_rate) : '', a.distinct_in_sample,
+          a.top_values ? a.top_values.slice(0, 4).map((v) => v.value + ' ×' + v.count).join(', ')
+            : a.min != null ? a.min + ' to ' + a.max + (a.mean != null ? ', mean ' + Number(a.mean).toFixed(2) : '')
+              : a.true_count != null ? a.true_count + ' true' : '',
+        ] }))) : h('div', { class: 'empty' }, 'No profiles yet.'));
+    } catch (e) { box.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  view.append(h('div', { class: 'pn' }, h('h3', {}, 'What the attributes hold'), h('div', { class: 'pb' }, box)));
+  await draw();
+}
+
+// Export requests, with approve and reject for people who may (E23-5).
+async function exportsView() {
+  const out = await get(ws('/v1/exports?limit=100'));
+  view.replaceChildren(h('h1', {}, 'Exports'),
+    h('p', { class: 'lead' }, 'Customer exports. One that includes personal data waits here until someone other than its requester approves it, and its file is removed when it expires.'));
+  const msg = h('div', {});
+  const decide = async (id, approve) => {
+    try { await post(ws('/v1/exports/' + id + '/decision'), JSON.stringify({ approve })); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  const approver = can('admin');
+  view.append(msg, out.exports.length ? table(['#', 'Requested by', 'Format', 'Personal data', 'Reason', 'Status', 'Rows', 'When', ''], out.exports.map((x) => ({ cells: [
+    x.id, x.requested_by, x.format, x.include_pii ? 'yes' : 'no', x.reason,
+    h('span', { class: 'badge ' + (x.status === 'awaiting_approval' ? 'queued' : x.status === 'failed' || x.status === 'rejected' ? 'failed' : 'succeeded') }, x.status.replace('_', ' ')),
+    x.rows == null ? '' : x.rows, when(x.created_at) + (x.approved_by ? ' · decided by ' + x.approved_by : ''),
+    x.status === 'awaiting_approval' && approver ? h('span', { class: 'row' }, h('button', { class: 'primary', onclick: () => decide(x.id, true) }, 'Approve'), h('button', { onclick: () => decide(x.id, false) }, 'Reject')) : '',
+  ] }))) : h('div', { class: 'empty' }, 'No exports yet.'));
+}
+
+// The erasure record: when, who, why and what was removed. Never the customer's id (E16-9).
+async function erasuresView() {
+  const out = await get(ws('/v1/erasures?limit=100'));
+  view.replaceChildren(h('h1', {}, 'Erasures'),
+    h('p', { class: 'lead' }, 'Customers erased on request. The record keeps a one-way hash of the customer, never the id, and counts of what was removed.'),
+    out.erasures.length ? table(['#', 'When', 'By', 'Reason', 'Customer (hash)', 'Removed'], out.erasures.map((x) => ({ cells: [
+      x.id, when(x.at), x.actor, x.reason, x.subject.slice(0, 12) + '…',
+      Object.entries(x.erased).filter(([, n]) => n).map(([k, n]) => k + ' ' + n).join(', '),
+    ] }))) : h('div', { class: 'empty' }, 'No erasures.'));
+}
+
 function detail(key, d) {
   if (key === 'validity') return d.records + ' landed · ' + d.rejected_rows + ' rejected';
   if (key === 'completeness') return d.attributes.length + ' attributes seen';
@@ -1612,7 +1663,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   loading();
   try {
@@ -1631,6 +1682,8 @@ async function route() {
     else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
     else if (parts[0] === 'ingestion') { crumbs(['Data management', '#/sources'], ['Data Ingestion']); await ingestionView(parts[1]); }
+    else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
+    else if (parts[0] === 'erasures') { crumbs(['Data management', '#/sources'], ['Erasures']); await erasuresView(); }
     else if (parts[0] === 'quality') { crumbs(['Data management', '#/sources'], ['Data Quality']); await qualityView(parts[1]); }
     else if (parts[0] === 'sources') { crumbs(['Data management', '#/sources'], ['Data Sources']); await sourcesView(); }
     else if (parts[0] === 'runs') { crumbs(['Workspace', '#/'], ['Runs']); await runsView(new URLSearchParams((parts[1] || '').replace(/^\?/, '')).get('p')); }
