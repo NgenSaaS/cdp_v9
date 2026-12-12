@@ -923,8 +923,50 @@ async function customer360(id) {
       throw e;
     }
     const label = Object.fromEntries(g.nodes.map((nd) => [nd.id, nd.type === 'record' ? nd.source + ' · ' + nd.record_id : (nd.label || nd.id)]));
-    return h('div', {},
-      table(['From', 'To', 'Rule', 'Confidence', 'Why'], g.edges.map((e) => ({ cells: [label[e.from] || e.from, label[e.to] || e.to, e.rule, String(e.confidence), e.explanation || ''] }))),
+    const detail = h('div', { class: 'pn' }, h('p', { class: 'mute' }, 'Select a line or a circle to see why it is there.'));
+    const explain = (e) => {
+      const parts = [h('h3', {}, (label[e.from] || e.from) + ' → ' + (label[e.to] || e.to)),
+        h('p', {}, e.explanation || ''),
+        h('p', { class: 'mute' }, 'Rule ' + e.rule + ' · confidence ' + e.confidence + (e.at ? ' · ' + when(e.at) : ''))];
+      if (e.merge_id && can('engineer')) {
+        const why = h('input', { type: 'text', placeholder: 'why this merge was wrong (at least 8 characters)', maxlength: '300', 'aria-label': 'Reason' });
+        const msg = h('span', { class: 'mute' });
+        parts.push(h('div', { class: 'row' }, why, h('button', { onclick: async (ev) => {
+          ev.target.disabled = true;
+          try {
+            await post(ws('/v1/identity/merges/' + e.merge_id + '/unmerge'), JSON.stringify({ reason: why.value.trim() }));
+            show('Identity');
+          } catch (err) { msg.textContent = err.message; ev.target.disabled = false; }
+        } }, 'Request unmerge'), msg));
+      } else if (e.merge_id) {
+        parts.push(h('p', { class: 'mute' }, 'Undoing a merge needs the engineer role.'));
+      }
+      detail.replaceChildren(...parts);
+    };
+    // The profile sits in the middle; records and absorbed profiles sit on a ring around it.
+    const W = 640, H = 360, cx = W / 2, cy = H / 2, R = 135;
+    const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', style: 'max-height:360px', role: 'img', 'aria-label': 'Identity graph of this customer' });
+    const others = g.nodes.filter((nd) => nd.type !== 'profile');
+    const at = {};
+    for (const nd of g.nodes) at[nd.id] = nd.type === 'profile' ? [cx, cy] : [cx + R * 1.5 * Math.cos((2 * Math.PI * others.indexOf(nd)) / others.length - Math.PI / 2), cy + R * Math.sin((2 * Math.PI * others.indexOf(nd)) / others.length - Math.PI / 2)];
+    for (const e of g.edges) {
+      const [x1, y1] = at[e.from] || [cx, cy], [x2, y2] = at[e.to] || [cx, cy];
+      const line = svgEl('line', { x1, y1, x2, y2, class: 'ge' + (e.merge_id ? ' merged' : ''), 'stroke-width': 1 + 2 * (Number(e.confidence) || 0), tabindex: '0', role: 'button', 'aria-label': 'Why: ' + (label[e.from] || e.from) });
+      line.addEventListener('click', () => explain(e));
+      line.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') explain(e); });
+      svg.append(line);
+    }
+    for (const nd of g.nodes) {
+      const [x, y] = at[nd.id];
+      const c = svgEl('circle', { cx: x, cy: y, r: nd.type === 'profile' ? 18 : 12, class: 'gn ' + nd.type });
+      c.addEventListener('click', () => {
+        const e = g.edges.find((k) => k.from === nd.id);
+        if (e) explain(e); else detail.replaceChildren(h('h3', {}, label[nd.id] || nd.id), h('p', { class: 'mute' }, 'The current profile; everything else was linked into it.'));
+      });
+      svg.append(c, svgEl('text', { x, y: y + (nd.type === 'profile' ? 32 : 26), 'text-anchor': 'middle', class: 'gl' }, (label[nd.id] || nd.id).slice(0, 28)));
+    }
+    return h('div', {}, svg, detail,
+      table(['From', 'To', 'Rule', 'Confidence', 'Why'], g.edges.map((e) => ({ edge: e, cells: [label[e.from] || e.from, label[e.to] || e.to, e.rule, String(e.confidence), e.explanation || ''] })), (r) => explain(r.edge)),
       g.refused_merges.length ? h('div', { class: 'pn' }, h('h3', {}, 'Merges refused'), table(['When', 'Reason', 'Other profile'], g.refused_merges.map((r) => ({ cells: [when(r.at), r.reason, r.other || ''] })))) : null);
   };
 

@@ -139,6 +139,19 @@ fn records_that_share_a_key_become_one_profile_and_the_guards_hold() {
         c.resolve_alias(ws, "shop:3").unwrap().as_deref(),
         Some("crm:3")
     );
+    // The graph hands the console the merge's id, so it can offer an unmerge.
+    let graph = c.identity_graph(ws, "crm:3").unwrap().unwrap();
+    let merge_edges: Vec<_> = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["rule"] != "record")
+        .collect();
+    assert!(!merge_edges.is_empty(), "{graph}");
+    assert!(
+        merge_edges.iter().all(|e| e["merge_id"].is_i64()),
+        "{graph}"
+    );
     let why = c.identity_of(ws, "crm:3").unwrap().unwrap();
     assert_eq!(why["records"].as_array().unwrap().len(), 3);
     assert_eq!(why["aliases"], json!(["shop:3"]));

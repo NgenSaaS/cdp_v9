@@ -741,7 +741,7 @@ impl Control {
                         }
                         edges.push(json!({
                             "from": node, "to": me, "rule": rule, "confidence": 1.0, "at": d["at"],
-                            "key_fingerprint": d["key"],
+                            "key_fingerprint": d["key"], "merge_id": d["id"],
                             "explanation": if rule == "record" {
                                 format!("{old} was merged in because one record linked both")
                             } else {
