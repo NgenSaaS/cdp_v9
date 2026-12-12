@@ -468,6 +468,7 @@ const ICONS = {
   pipes: 'M4 6h6v4H4zM14 14h6v4h-6zM10 8h4v8h0M7 10v0',
   data: 'M4 6c0-2 16-2 16 0v12c0 2-16 2-16 0zM4 12c0 2 16 2 16 0',
   segments: 'M4 6h16M4 12h10M4 18h6',
+  audiences: 'M3 12l18-8-6 16-3-7-9-1z',
   explore: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5',
   overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
   sources: 'M12 3v8M8 7l4 4 4-4M5 14h14v6H5zM8 17h.01',
@@ -477,7 +478,7 @@ const ICONS = {
 const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(svgEl('path', { d })); return s; };
 // [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
-  ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
+  ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
   ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
@@ -1036,6 +1037,66 @@ async function segmentView(name) {
   paint(); refresh();
 }
 
+// --- audiences ------------------------------------------------------------
+
+async function audiencesView() {
+  const found = (await get(ws('/v1/audiences'))).audiences;
+  const engineer = can('engineer');
+  const name = h('input', { type: 'text', maxlength: '64', placeholder: 'audience-name', 'aria-label': 'New audience name' });
+  const msg = h('span', { class: 'mute' });
+  const create = h('button', { class: 'primary', onclick: () => {
+    const v = name.value.trim();
+    if (!/^[a-z0-9_-]{1,64}$/.test(v)) { msg.textContent = 'Name: lower-case letters, digits, - or _.'; return; }
+    location.hash = '#/audience/' + encodeURIComponent(v);
+  } }, 'New audience');
+  view.replaceChildren(h('h1', {}, 'Audiences'),
+    h('p', { class: 'lead' }, 'An audience sends a segment to a destination, only for customers who have agreed to the purpose. Each sync sends the differences.'),
+    engineer ? h('div', { class: 'row' }, name, create, msg) : h('p', { class: 'mute' }, 'Creating an audience needs the engineer role.'),
+    found.length
+      ? table(['Audience', 'Segment', 'Purpose', 'Holds', 'Last sync'], found.map((a) => ({ name: a.name, cells: [a.name, a.segment, a.purpose, n(a.held), a.last_sync ? h('span', {}, badge(a.last_sync === 'succeeded' ? 'succeeded' : 'failed'), ' ' + when(a.last_sync_at)) : 'never'] })), (r) => { location.hash = '#/audience/' + encodeURIComponent(r.name); })
+      : h('div', { class: 'empty' }, 'No audiences yet.'));
+}
+
+async function audienceView(name) {
+  const segments = (await get(ws('/v1/segments'))).segments;
+  const engineer = can('engineer');
+  const admin = can('admin');
+  let aud = null;
+  try { aud = await get(ws('/v1/audiences/' + encodeURIComponent(name))); } catch (e) { if (e.status !== 404) throw e; }
+  const msg = h('p', { class: 'mute', id: 'aud-status' });
+  const segSel = h('select', { 'aria-label': 'Segment', disabled: !engineer }, segments.map((x) => h('option', { value: x.name, selected: aud && aud.segment === x.name }, x.name + (x.published_version ? '' : ' (draft)'))));
+  const purpose = h('input', { type: 'text', value: aud ? aud.purpose : '', placeholder: 'marketing_email', 'aria-label': 'Consent purpose', disabled: !engineer });
+  const act = async (label, fn) => {
+    msg.textContent = '';
+    let note;
+    try { note = await fn(); } catch (e) { msg.textContent = label + ': ' + e.message; return; }
+    await audienceView(name);
+    const p = document.getElementById('aud-status');
+    if (p && typeof note === 'string') p.textContent = note;
+  };
+  const save = h('button', { class: 'primary', onclick: () => act('Save', () => call('PUT', ws('/v1/audiences/' + encodeURIComponent(name)),
+    JSON.stringify({ segment: segSel.value, purpose: purpose.value.trim(), destination: { kind: 'pull' } }))) }, aud ? 'Save as new version' : 'Create audience');
+  const sync = aud ? h('button', { onclick: () => act('Sync', async () => {
+    const r = await post(ws('/v1/audiences/' + encodeURIComponent(name) + '/sync'), JSON.stringify({}));
+    return r.added + ' to add, ' + r.removed + ' to remove, ' + r.excluded_no_consent + ' left out for no consent; the destination should now hold ' + r.held + '.';
+  }) }, 'Sync now') : null;
+  const syncRows = aud ? aud.syncs.map((x) => ({ cells: [
+    '#' + x.id, badge(x.status === 'succeeded' ? 'succeeded' : 'failed'), when(x.started_at),
+    x.status === 'succeeded' ? '+' + n(x.added) + ' / −' + n(x.removed) : '',
+    x.status === 'succeeded' ? n(x.excluded_no_consent) : '',
+    x.status === 'succeeded' ? n(x.held) : '',
+    x.status !== 'succeeded' ? (x.error || 'failed') : (x.received == null ? 'not reported' : (x.reconciled ? 'matches (' + n(x.received) + ')' : 'MISMATCH: destination holds ' + n(x.received))),
+  ] })) : [];
+  view.replaceChildren(h('h1', {}, name),
+    h('p', { class: 'lead' }, aud ? 'Version ' + aud.version + ' · holds ' + n(aud.held) + ' · destination: read the changes through the API (pull)' : 'New audience, not saved yet.'),
+    !engineer ? h('p', { class: 'mute' }, 'Editing an audience needs the engineer role.') : null,
+    h('div', { class: 'pn' }, h('h3', {}, 'Definition'), h('div', { class: 'pb' }, h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Segment '), segSel, h('label', { class: 'mute' }, ' Purpose '), purpose), engineer ? h('div', { class: 'row' }, save) : null)),
+    aud ? h('div', { class: 'row' }, admin ? sync : h('span', { class: 'mute' }, 'Syncing needs the admin role.')) : null,
+    msg,
+    aud ? h('div', { class: 'pn' }, h('h3', {}, 'Sync history'), syncRows.length ? table(['Sync', 'Result', 'Started', 'Changes', 'No consent', 'Holds', 'Reason or reconciliation'], syncRows) : h('div', { class: 'empty' }, 'Never synced.')) : null,
+    aud ? h('div', { class: 'pn' }, h('h3', {}, 'Versions'), table(['Version', 'Segment', 'Purpose', 'By', 'When'], aud.versions.map((v) => ({ cells: ['v' + v.version, v.segment, v.purpose, v.created_by, when(v.created_at)] })))) : null);
+}
+
 async function overviewView() {
   const o = await get(ws('/v1/overview'));
   const p = o.platform, s = o.sources;
@@ -1406,7 +1467,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   loading();
   try {
@@ -1417,6 +1478,8 @@ async function route() {
     else if (parts[0] === 'datasets') { crumbs(['Data', '#/datasets'], ['Datasets']); await datasetsView(); }
     else if (parts[0] === 'customer' && parts[1]) { crumbs(['Workspace', '#/'], ['Customer Explorer', '#/customers'], [parts[1]]); await customer360(parts[1]); }
     else if (parts[0] === 'segment' && parts[1]) { crumbs(['Workspace', '#/'], ['Segments', '#/segments'], [parts[1]]); await segmentView(parts[1]); }
+    else if (parts[0] === 'audience' && parts[1]) { crumbs(['Workspace', '#/'], ['Audiences', '#/audiences'], [parts[1]]); await audienceView(parts[1]); }
+    else if (parts[0] === 'audiences') { crumbs(['Workspace', '#/'], ['Audiences']); await audiencesView(); }
     else if (parts[0] === 'segments') { crumbs(['Workspace', '#/'], ['Segments']); await segmentsView(); }
     else if (parts[0] === 'customers') { crumbs(['Workspace', '#/'], ['Customer Explorer']); await customersView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }

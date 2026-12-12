@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 138 of 602 points (24 stories done, 37 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 138 of 602 points (24 stories done, 38 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -315,7 +315,7 @@ Hand a segment to another system, with consent applied, and prove what was sent.
 | E26-2 | Consent and suppression applied by purpose at sync time | 8 | M4 | Withdrawn customers never leave; excluded count reported | done: A sync keeps only customers with a recorded grant for the audience's purpose; a withdrawal turns into a removal; each sync reports how many were left out for want of consent. Tested with granted, withdrawn and never-asked customers. |
 | E26-3 | Destination sync through existing sinks (files/SFTP, PostgreSQL, Kafka, REST) with run evidence | 13 | M4 | Each sync has evidence, lineage and a plan |  |
 | E26-4 | Sync diff (adds and removes only) and idempotency | 8 | M4 | Replay does not duplicate | done: A sync writes only adds and removes against what the destination holds; syncing again changes nothing; a repeated key returns the first answer without a new sync (tested). Changes are append-only. |
-| E26-5 | Console: audiences list, sync status and history, manual sync | 8 | M4 | Failure reason visible |  |
+| E26-5 | Console: audiences list, sync status and history, manual sync | 8 | M4 | Failure reason visible | partial: Console Audiences list and page (#/audiences, #/audience/<name>): create or save a version (segment and purpose), manual sync (admin), sync history with changes, left-out count, holds, failure reason or reconciliation result. Create, sync and list were driven in headless Chrome; the failure display was not driven in the browser (the API records it, tested). Not in CI. |
 | E26-6 | Audience reconciliation report: sent vs received counts | 3 | M4 | Report stored with the run | done: The destination reports how many members it holds (POST .../ack); the count is stored with the run and flagged when it differs from what was sent. The received count is self-reported by the destination. |
 
 ## 11. Order of work inside each release
