@@ -3841,6 +3841,36 @@
         }
       }
     },
+    "/v1/sources/{name}/mapping/diff": {
+      "get": {
+        "summary": "Difference between two mapping versions (from, to)",
+        "responses": {
+          "200": {
+            "description": "Attributes added, removed or changed, and the id column"
+          }
+        }
+      }
+    },
+    "/v1/sources/{name}/mapping/impact": {
+      "get": {
+        "summary": "What going back to a version would change and which pipelines read the mapping (version)",
+        "responses": {
+          "200": {
+            "description": "The change, the next version number and the affected pipelines"
+          }
+        }
+      }
+    },
+    "/v1/sources/{name}/mapping/rollback": {
+      "post": {
+        "summary": "Go back to an earlier mapping by saving it as the next version (audited)",
+        "responses": {
+          "200": {
+            "description": "The version now latest; created is false when it already matched"
+          }
+        }
+      }
+    },
     "/v1/sources/{name}/mapping/suggest": {
       "post": {
         "operationId": "suggestMapping",

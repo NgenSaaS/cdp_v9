@@ -212,3 +212,132 @@ impl Control {
             .map_err(|e| db_error("mark mapping used", &e))
     }
 }
+
+/// What differs between two versions of a mapping: customer attributes
+/// added, removed or pointed at another column, and a changed id column.
+#[must_use]
+pub fn diff(from: &Mapping, to: &Mapping) -> Value {
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
+    for (attribute, column) in &to.mapping {
+        match from.mapping.get(attribute) {
+            None => added.push(json!({"attribute": attribute, "column": column})),
+            Some(before) if before != column => {
+                changed.push(json!({"attribute": attribute, "from": before, "to": column}))
+            }
+            Some(_) => {}
+        }
+    }
+    let removed: Vec<Value> = from
+        .mapping
+        .iter()
+        .filter(|(attribute, _)| !to.mapping.contains_key(*attribute))
+        .map(|(attribute, column)| json!({"attribute": attribute, "column": column}))
+        .collect();
+    let id_changed = from.id_column != to.id_column;
+    json!({
+        "from": from.version, "to": to.version,
+        "id_column": if id_changed { json!({"from": from.id_column, "to": to.id_column}) } else { Value::Null },
+        "added": added, "removed": removed, "changed": changed,
+        "identical": added.is_empty() && removed.is_empty() && changed.is_empty() && !id_changed,
+    })
+}
+
+fn no_version(source: &str, version: i32) -> Diagnostic {
+    Diagnostic::invalid(
+        "mapping",
+        format!("source '{source}' has no mapping version {version}"),
+    )
+    .with_code("PLAT-CTL-003")
+}
+
+impl Control {
+    /// The difference between two stored versions.
+    ///
+    /// # Errors
+    /// `PLAT-CTL-003` when a version does not exist; a database diagnostic.
+    pub fn mapping_diff(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        from: i32,
+        to: i32,
+    ) -> Result<Value, Diagnostic> {
+        let a = self
+            .mapping(workspace, source, Some(from))?
+            .ok_or_else(|| no_version(source, from))?;
+        let b = self
+            .mapping(workspace, source, Some(to))?
+            .ok_or_else(|| no_version(source, to))?;
+        Ok(diff(&a, &b))
+    }
+
+    /// What going back to `version` would change, before anything is
+    /// changed (E20-6): the difference from the latest version, and the
+    /// pipelines that read this mapping with their last successful run.
+    ///
+    /// # Errors
+    /// `PLAT-CTL-003` when the source has no such version; a database diagnostic.
+    pub fn mapping_impact(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        version: i32,
+    ) -> Result<Value, Diagnostic> {
+        let target = self
+            .mapping(workspace, source, Some(version))?
+            .ok_or_else(|| no_version(source, version))?;
+        let latest = self
+            .mapping(workspace, source, None)?
+            .ok_or_else(|| no_version(source, version))?;
+        let s = self.s().to_owned();
+        let pipeline = format!("ingest-{workspace}-{source}");
+        let registered = self
+            .client
+            .query_opt(
+                &format!("SELECT 1 FROM {s}.pipelines WHERE name = $1"),
+                &[&pipeline],
+            )
+            .map_err(|e| db_error("mapping impact", &e))?
+            .is_some();
+        let last: Option<DateTime<Utc>> = self
+            .client
+            .query_opt(
+                &format!(
+                    "SELECT max(finished_at) FROM {s}.jobs WHERE pipeline = $1 AND state = 'succeeded'"
+                ),
+                &[&pipeline],
+            )
+            .map_err(|e| db_error("mapping impact", &e))?
+            .and_then(|r| r.get(0));
+        Ok(json!({
+            "source": source, "target_version": version, "latest_version": latest.version,
+            "change": diff(&latest, &target),
+            "creates_version": latest.version + 1,
+            "affected_pipelines": [{
+                "pipeline": pipeline, "registered": registered,
+                "last_success": last.map(|t| t.to_rfc3339()),
+            }],
+        }))
+    }
+
+    /// Goes back to an earlier mapping by saving its content as the next
+    /// version; the history is kept. The bool is false when the latest
+    /// version already has that content.
+    ///
+    /// # Errors
+    /// `PLAT-CTL-003` when the source has no such version; `PLAT-MAP-001`
+    /// when the stored content no longer passes the checks.
+    pub fn rollback_mapping(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        version: i32,
+    ) -> Result<(Mapping, bool), Vec<Diagnostic>> {
+        let target = self
+            .mapping(workspace, source, Some(version))
+            .map_err(|d| vec![d])?
+            .ok_or_else(|| vec![no_version(source, version)])?;
+        self.put_mapping(workspace, source, &target.id_column, &target.mapping)
+    }
+}
