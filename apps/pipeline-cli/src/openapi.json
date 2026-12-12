@@ -4544,6 +4544,54 @@
         }
       }
     },
+    "/v1/exports": {
+      "get": {
+        "summary": "The workspace's exports, newest first",
+        "responses": {
+          "200": {
+            "description": "Export records"
+          }
+        }
+      },
+      "post": {
+        "summary": "Ask for an export of the customers a filter matches (masked unless include_pii, which waits for approval); audited",
+        "responses": {
+          "202": {
+            "description": "The export record; it runs in the background"
+          }
+        }
+      }
+    },
+    "/v1/exports/{id}": {
+      "get": {
+        "summary": "One export's status",
+        "responses": {
+          "200": {
+            "description": "The export record"
+          }
+        }
+      }
+    },
+    "/v1/exports/{id}/decision": {
+      "post": {
+        "summary": "Approve or reject an export that includes personal data (admin, audited; body: approve)",
+        "responses": {
+          "200": {
+            "description": "The export record"
+          }
+        }
+      }
+    },
+    "/v1/exports/{id}/download": {
+      "get": {
+        "summary": "The finished file until it expires after 24 hours (audited; clear personal data needs admin)",
+        "responses": {
+          "200": {
+            "description": "CSV or JSON Lines"
+          }
+        }
+      }
+    },
     "/v1/quality/results": {
       "get": {
         "summary": "Quality rule outcomes per run (checked, failed, pass rate) from each run's evidence, with a trend per rule",

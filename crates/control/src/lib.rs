@@ -34,6 +34,7 @@ pub mod catalog;
 pub mod consent;
 pub mod customers;
 pub mod events;
+pub mod exports;
 pub mod identity;
 pub mod ingest;
 pub mod ingestlog;
@@ -711,6 +712,34 @@ CREATE TABLE {s}.identity_separations (
 ALTER TABLE {s}.identity_separations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.identity_separations FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.identity_separations
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Exports (E23-5): a file of customers built by a background job, kept
+    // for a day. A clear (unmasked) export waits for an administrator.
+    r"
+CREATE TABLE {s}.exports (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    requested_by text NOT NULL,
+    filter jsonb NOT NULL,
+    columns jsonb NOT NULL,
+    format text NOT NULL CHECK (format IN ('csv', 'jsonl')),
+    include_pii boolean NOT NULL DEFAULT false,
+    reason text NOT NULL,
+    status text NOT NULL CHECK (status IN ('awaiting_approval', 'queued', 'running', 'done', 'failed', 'rejected', 'expired')),
+    approved_by text,
+    rows bigint,
+    content text,
+    error text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz,
+    expires_at timestamptz
+);
+CREATE INDEX exports_workspace ON {s}.exports (workspace, id DESC);
+ALTER TABLE {s}.exports ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.exports FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.exports
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
