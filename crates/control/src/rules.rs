@@ -298,13 +298,13 @@ mod tests {
             );
         }
         // Absent optional values are not failures for the value rules.
-        assert!(
+        assert_eq!(
             check(
                 &names(&["email_valid", "phone_valid", "country_known"]),
                 &row(&[("city", "x")]),
                 today()
-            )
-            .is_empty()
+            ),
+            Vec::<String>::new()
         );
     }
 

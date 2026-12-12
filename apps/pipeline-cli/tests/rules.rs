@@ -25,7 +25,7 @@ fn a_bundle_switched_on_for_a_source_quarantines_the_rows_that_break_it() {
         .put_source_rules(ws, "crm", &["nope".to_owned()])
         .unwrap_err();
     assert_eq!(err.code, "PLAT-DSRC-001");
-    assert!(c.source_rules(ws, "crm").unwrap().is_empty());
+    assert_eq!(c.source_rules(ws, "crm").unwrap(), Vec::<String>::new());
     let on = c
         .put_source_rules(ws, "crm", &["customer_basics".to_owned()])
         .unwrap();
@@ -38,7 +38,10 @@ fn a_bundle_switched_on_for_a_source_quarantines_the_rows_that_break_it() {
             "phone_valid"
         ]
     );
-    assert!(c.source_rules("other", "crm").unwrap().is_empty());
+    assert_eq!(
+        c.source_rules("other", "crm").unwrap(),
+        Vec::<String>::new()
+    );
 
     // Three landed rows: one good, one with an unreal country and a
     // future birth date, one with a placeholder phone.
