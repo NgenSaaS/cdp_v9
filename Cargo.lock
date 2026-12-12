@@ -5346,6 +5346,7 @@ dependencies = [
  "postgres",
  "ring",
  "rskafka",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -6150,6 +6151,15 @@ checksum = "796e8d2b6696392a43bea58116b667fb4c29727dc5abd27d6acf338bb4f688c7"
 dependencies = [
  "cfg-if",
  "ordered-multimap",
+]
+
+[[package]]
+name = "rust_xlsxwriter"
+version = "0.105.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eedbb371a442ed16337a70bcbe143a1a4a2ecea6b0339dd0a62aa763a10604a"
+dependencies = [
+ "zip",
 ]
 
 [[package]]
