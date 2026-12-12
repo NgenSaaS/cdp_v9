@@ -42,13 +42,14 @@ pub fn state(
     failing: bool,
     last_sync: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
+    sla_hours: i64,
 ) -> &'static str {
     if paused {
         "paused"
     } else if failing {
         "failing"
     } else if let Some(at) = last_sync {
-        if now - at > Duration::hours(STALE_AFTER_HOURS) {
+        if now - at > Duration::hours(sla_hours) {
             "stale"
         } else {
             "healthy"
@@ -59,6 +60,43 @@ pub fn state(
 }
 
 impl Control {
+    /// Sets how many hours a source may go without data before it counts as
+    /// late, or clears it (the default is 24).
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name or a value outside 1 to 720 hours;
+    /// `PLAT-CTL-003` for no such source.
+    pub fn set_freshness_sla(
+        &mut self,
+        workspace: &str,
+        name: &str,
+        hours: Option<i32>,
+    ) -> Result<Value, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(name) {
+            return Err(bad(
+                "workspace and source: lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        if hours.is_some_and(|h| !(1..=720).contains(&h)) {
+            return Err(bad("hours: 1 to 720, or null for the default of 24"));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let changed = self
+            .client
+            .execute(
+                &format!("UPDATE {s}.data_sources SET freshness_sla_hours = $3, updated_at = now() WHERE workspace = $1 AND name = $2"),
+                &[&workspace, &name, &hours],
+            )
+            .map_err(|e| db_error("set freshness SLA", &e))?;
+        if changed == 0 {
+            return Err(missing(name));
+        }
+        Ok(
+            json!({ "source": name, "freshness_sla_hours": hours.map_or(STALE_AFTER_HOURS, i64::from), "custom": hours.is_some() }),
+        )
+    }
+
     /// Refuses work on a paused source.
     ///
     /// # Errors
@@ -266,9 +304,26 @@ impl Control {
             } else {
                 None
             };
+            let sla: Option<i32> = self
+                .client
+                .query_opt(
+                    &format!("SELECT freshness_sla_hours FROM {s}.data_sources WHERE workspace = $1 AND name = $2"),
+                    &[&workspace, &src.name],
+                )
+                .map_err(db)?
+                .and_then(|r| r.get(0));
+            let sla_hours = sla.map_or(STALE_AFTER_HOURS, i64::from);
+            let health = state(src.paused, failing, last_sync, now, sla_hours);
+            let overdue_hours = last_sync
+                .filter(|_| health == "stale")
+                .map(|at| (now - at).num_hours() - sla_hours);
             out.push(json!({
                 "name": src.name,
-                "state": state(src.paused, failing, last_sync, now),
+                "state": health,
+                "freshness_sla_hours": sla_hours,
+                "sla_custom": sla.is_some(),
+                "sla_breached": health == "stale",
+                "overdue_hours": overdue_hours,
                 "paused": src.paused,
                 "last_sync_at": last_sync.map(|t| t.to_rfc3339()),
                 "last_run_ok_at": run_ok.map(|t| t.to_rfc3339()),
@@ -276,7 +331,7 @@ impl Control {
                 "failure": reason,
                 "open_failed_records": open_rejects,
                 "last_test": src.last_test.as_ref().map(|t| json!({"at": t["at"], "ok": t["ok"]})),
-                "stale_after_hours": STALE_AFTER_HOURS,
+                "stale_after_hours": sla_hours,
             }));
         }
         Ok(out)
@@ -292,11 +347,18 @@ mod tests {
         let now = Utc::now();
         let fresh = Some(now - Duration::hours(1));
         let old = Some(now - Duration::hours(30));
-        assert_eq!(state(true, true, fresh, now), "paused");
-        assert_eq!(state(false, true, fresh, now), "failing");
-        assert_eq!(state(false, false, None, now), "never_synced");
-        assert_eq!(state(false, false, old, now), "stale");
-        assert_eq!(state(false, false, fresh, now), "healthy");
+        assert_eq!(state(true, true, fresh, now, 24), "paused");
+        assert_eq!(state(false, true, fresh, now, 24), "failing");
+        assert_eq!(state(false, false, None, now, 24), "never_synced");
+        assert_eq!(state(false, false, old, now, 24), "stale");
+        assert_eq!(state(false, false, fresh, now, 24), "healthy");
+        // The same age is late under a tight SLA and fine under a loose one.
+        assert_eq!(state(false, false, old, now, 48), "healthy");
+        assert_eq!(state(false, false, fresh, now, 1), "healthy");
+        assert_eq!(
+            state(false, false, Some(now - Duration::hours(3)), now, 2),
+            "stale"
+        );
     }
 
     #[test]

@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 138 of 602 points (24 stories done, 38 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 141 of 602 points (25 stories done, 38 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -258,7 +258,7 @@ Build on the platform's quality rules and evidence; add scores, quarantine and a
 | E22-5 | Console: scores, rule editor, failed records, reprocess and dismiss | 13 | M2 | Dismiss is audited | partial: Data Quality page in the console (#/quality/<source>): five score cards with the counts behind them, rule switches with one-click bundles (engineer role), failed records with rule, masked value, status filter and an audited dismiss that needs a note; checked in headless Chrome in dark and light themes and at phone width (rules switched on, dismiss refused without a note, dismissed record shown with its note). Not yet: no reprocess button (E22-6), no rule editor for custom expressions, no score history chart, no automated browser test in CI |
 | E22-6 | Reprocess quarantined records through their pipeline | 5 | M3 | Fixed records land; still-failing ones stay |  |
 | E22-7 | Profiling job: nulls, distinct counts, distributions | 5 | M4 | Sampled profile for a 100M-row table in bounded memory |  |
-| E22-8 | Freshness SLAs and alerts | 3 | M4 | Breach raises an alert and a feed entry |  |
+| E22-8 | Freshness SLAs and alerts | 3 | M4 | Breach raises an alert and a feed entry | done: PUT /v1/sources/{name}/freshness (engineer, audited) sets hours 1-720 or clears to the default of 24; a source quiet for longer is stale in /v1/sources/health (sla_breached, overdue_hours) and appears in the activity feed as a freshness_breach with its SLA; a paused source is not late (tested through the API, including clearing and bad input). The alert is the health state plus the feed entry: no push, email or webhook. Setting field added to the source page in the console (syntax-checked only). |
 
 ### E23 — Customer Explorer
 

@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 94] = [
+pub const ROUTES: [Route; 95] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -171,6 +171,12 @@ pub const ROUTES: [Route; 94] = [
     route("get", "/v1/sources/health", Permission::Read, None),
     route("get", "/v1/sources/{name}", Permission::Read, None),
     route("get", "/v1/sources/{name}/impact", Permission::Read, None),
+    route(
+        "put",
+        "/v1/sources/{name}/freshness",
+        Permission::SourceManage,
+        Some("source.freshness"),
+    ),
     route(
         "post",
         "/v1/sources/{name}/pause",
@@ -599,6 +605,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/searches/{name}/run", post(run_search))
         .route("/v1/sources/health", get(sources_health))
         .route("/v1/sources/{name}/impact", get(source_impact))
+        .route("/v1/sources/{name}/freshness", put(set_freshness))
         .route("/v1/sources/{name}/pause", post(pause_source))
         .route("/v1/sources/{name}/resume", post(resume_source))
         .route("/v1/sources/{name}/test", post(test_source))
@@ -1577,6 +1584,39 @@ async fn set_paused(
     })
     .await?;
     Ok(with_detail(ok(result), detail))
+}
+
+/// Sets or clears the hours a source may go without data (E22-8).
+async fn set_freshness(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-DSRC-001")?;
+    let hours = match document.get("hours") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .and_then(|h| i32::try_from(h).ok())
+                .ok_or_else(|| {
+                    ApiError::from(
+                        Diagnostic::invalid(
+                            "freshness",
+                            "hours: a whole number, or null for the default",
+                        )
+                        .with_code("PLAT-DSRC-001"),
+                    )
+                })?,
+        ),
+    };
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}: {hours:?}");
+    let done = with_control(&state, move |c| {
+        c.set_freshness_sla(&workspace, &name, hours)
+    })
+    .await?;
+    Ok(with_detail(ok(done), detail))
 }
 
 async fn pause_source(

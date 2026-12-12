@@ -141,9 +141,45 @@ impl Control {
             ));
         }
 
+        items.extend(self.freshness_items(workspace)?);
+
         items.sort_by_key(|i| std::cmp::Reverse(i.0));
         items.truncate(limit);
         Ok(items.into_iter().map(|i| i.1).collect())
+    }
+
+    /// One feed item for each source that has gone quiet for longer than its
+    /// freshness SLA, dated from when it became late.
+    fn freshness_items(
+        &mut self,
+        workspace: &str,
+    ) -> Result<Vec<(DateTime<Utc>, Value)>, Diagnostic> {
+        let mut items = Vec::new();
+        // Sources that have gone quiet for longer than their freshness SLA.
+        for h in self.source_health(workspace)? {
+            if h["sla_breached"] != true {
+                continue;
+            }
+            let (Some(source), Some(last), Some(sla)) = (
+                h["name"].as_str(),
+                h["last_sync_at"]
+                    .as_str()
+                    .and_then(|t| t.parse::<DateTime<Utc>>().ok()),
+                h["freshness_sla_hours"].as_i64(),
+            ) else {
+                continue;
+            };
+            let late = last + chrono::Duration::hours(sla);
+            items.push((
+                late,
+                json!({
+                    "kind": "freshness_breach", "level": "warning", "at": late.to_rfc3339(),
+                    "text": format!("{source} has had no data for over {sla} hours"),
+                    "source": source, "sla_hours": sla, "overdue_hours": h["overdue_hours"],
+                }),
+            ));
+        }
+        Ok(items)
     }
 }
 
