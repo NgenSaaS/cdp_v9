@@ -123,3 +123,6 @@ main>dl{background:var(--bg2);border:1px solid var(--line);padding:12px 14px;mar
 #theme{white-space:nowrap}
 @media (max-width:760px){.srch{min-width:0;padding:0 8px}.srch .kbd{display:none}.crumbs{flex:1}}
 main>h3{font-size:11px;font-weight:500;letter-spacing:.16em;text-transform:uppercase;color:var(--mute);margin:1.4rem 0 .4rem}
+
+.rt td input[type=text]{min-width:11rem}
+.rt td code{font-size:12px;word-break:break-word}

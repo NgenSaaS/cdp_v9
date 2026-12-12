@@ -333,3 +333,79 @@ pub fn sample_columns(
     }
     Ok(out)
 }
+
+/// One source row as the mapping would read it: the profile id and each
+/// mapped attribute's value as text.
+pub type PreviewRow = (Option<String>, Map<String, Value>);
+
+/// The first `limit` rows of a `PostgreSQL` source's table, read through a
+/// mapping (E20-4). The mapping must already have passed
+/// `control::ingest::check_mapping`, so every name is a plain identifier.
+///
+/// # Errors
+/// As for [`sample_columns`].
+pub fn preview_rows(
+    source: &Source,
+    id_column: &str,
+    mapping: &Map<String, Value>,
+    limit: usize,
+    secrets: &PlatformSecrets,
+) -> Result<Vec<PreviewRow>, Diagnostic> {
+    let table = source.config.get("table").and_then(Value::as_str);
+    let (true, Some(table)) = (source.connector == "postgresql", table) else {
+        return Err(failure(
+            "PLAT-DSRC-100",
+            "a preview needs a PostgreSQL source with a configured table",
+            "set config.table to a table name, or schema.table",
+        ));
+    };
+    let (schema, name) = table
+        .split_once('.')
+        .map_or(("public", table), |(s, t)| (s, t));
+    let columns: Vec<(&String, &str)> = mapping
+        .iter()
+        .filter_map(|(a, c)| c.as_str().map(|c| (a, c)))
+        .collect();
+    if !plain(schema) || !plain(name) || !plain(id_column) || columns.iter().any(|(_, c)| !plain(c))
+    {
+        return Err(failure(
+            "PLAT-DSRC-101",
+            "table and column names: use letters, digits and underscores",
+            "name them plainly",
+        ));
+    }
+    let list = columns
+        .iter()
+        .map(|(_, c)| format!(", \"{c}\"::text"))
+        .collect::<Vec<_>>()
+        .concat();
+    let url = config_text(&source.config, "url", secrets)?;
+    let (mut client, _) = connectors::pg::connect(&url, &source.config)?;
+    let rows = client
+        .query(
+            &format!(
+                "SELECT \"{id_column}\"::text{list} FROM \"{schema}\".\"{name}\" LIMIT {limit}"
+            ),
+            &[],
+        )
+        .map_err(|e| {
+            failure(
+                "PLAT-DSRC-103",
+                e.as_db_error()
+                    .map_or_else(|| e.to_string(), |d| d.message().to_owned()),
+                "check the column names and the account's read access",
+            )
+        })?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let mut values = Map::new();
+            for (i, (attribute, _)) in columns.iter().enumerate() {
+                if let Some(v) = r.get::<_, Option<String>>(i + 1) {
+                    values.insert((*attribute).clone(), Value::String(v));
+                }
+            }
+            (r.get::<_, Option<String>>(0), values)
+        })
+        .collect())
+}

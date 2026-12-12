@@ -158,6 +158,31 @@ fn typed(kind: Kind, text: &str) -> Result<Value, String> {
     }
 }
 
+/// Types and checks one row's values, given as text by attribute name: the
+/// typed attributes, and every reason the row cannot be a profile. Promotion
+/// and the mapping preview both use this, so a preview shows what a run does.
+pub fn check_row(text: impl Fn(&str) -> Option<String>) -> (Map<String, Value>, Vec<String>) {
+    let mut attributes = Map::new();
+    let mut reasons = Vec::new();
+    for (name, kind, _) in ATTRIBUTES {
+        if let Some(value) = text(name).filter(|t| !t.trim().is_empty()) {
+            match typed(kind, &value) {
+                Ok(v) => {
+                    attributes.insert(name.to_owned(), v);
+                }
+                Err(why) => reasons.push(format!("{name}: {why}")),
+            }
+        }
+    }
+    if reasons.is_empty() {
+        match crate::customers::normalise(&attributes) {
+            Ok(clean) => attributes = clean,
+            Err(diagnostics) => reasons.extend(diagnostics.into_iter().map(|d| d.message)),
+        }
+    }
+    (attributes, reasons)
+}
+
 impl Control {
     /// Creates the landing table (and the rejects table) for a source.
     ///
@@ -230,19 +255,7 @@ impl Control {
         for row in &rows {
             out.read += 1;
             let id: Option<String> = row.get("profile_id");
-            let mut attributes = Map::new();
-            let mut reasons = Vec::new();
-            for (name, kind, _) in ATTRIBUTES {
-                let text: Option<String> = row.get(name);
-                if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
-                    match typed(kind, &text) {
-                        Ok(v) => {
-                            attributes.insert(name.to_owned(), v);
-                        }
-                        Err(why) => reasons.push(format!("{name}: {why}")),
-                    }
-                }
-            }
+            let (attributes, mut reasons) = check_row(|name| row.get::<_, Option<String>>(name));
             let Some(id) = id.filter(|i| !i.is_empty()) else {
                 reasons.push("profile_id: missing".to_owned());
                 self.reject(workspace, source, "", &attributes, &reasons)?;

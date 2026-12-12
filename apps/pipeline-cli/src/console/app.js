@@ -674,6 +674,90 @@ async function sourcesView() {
       : h('div', { class: 'empty' }, 'No data sources yet.'));
 }
 
+// The mapping editor (E20-4): which source column feeds each customer
+// attribute. Suggestions are only suggestions; nothing is saved until Save.
+async function mappingPanel(name, connector, engineer) {
+  const base = '/v1/sources/' + encodeURIComponent(name) + '/mapping';
+  const model = (await get('/v1/customer-model')).attributes;
+  let saved = null;
+  try { saved = await get(ws(base)); } catch (e) { if (e.status !== 404) throw e; }
+  const state = { id: saved ? saved.id_column : '', links: Object.assign({}, saved ? saved.mapping : {}), hints: {} };
+  const columns = new Set(Object.values(state.links).concat(state.id ? [state.id] : []));
+  const listId = 'cols-' + name.replace(/[^a-z0-9_-]/gi, '');
+  const datalist = h('datalist', { id: listId });
+  const refreshList = () => datalist.replaceChildren(...[...columns].sort().map((c) => h('option', { value: c })));
+  const status = h('div', {});
+  const preview = h('div', {});
+  const idInput = h('input', { type: 'text', list: listId, value: state.id, placeholder: 'profile id column', 'aria-label': 'Profile id column', onchange: (e) => { state.id = e.target.value.trim(); } });
+  const inputs = {};
+  const rows = model.map((a) => {
+    const input = h('input', { type: 'text', list: listId, value: state.links[a.name] || '', placeholder: '(not mapped)', 'aria-label': 'Source column for ' + a.name, disabled: !engineer,
+      onchange: (e) => { const v = e.target.value.trim(); if (v) state.links[a.name] = v; else delete state.links[a.name]; delete state.hints[a.name]; hint(a.name); } });
+    inputs[a.name] = input;
+    const note = h('span', { class: 'mute' });
+    note.dataset.for = a.name;
+    return { cells: [a.name, a.classification === 'pii' ? 'personal' : 'open', a.type, input, note] };
+  });
+  const hint = (attribute) => {
+    const el = view.querySelector('[data-for="' + attribute + '"]');
+    const s = state.hints[attribute];
+    if (el) el.textContent = s ? 'suggested · ' + Math.round(s.confidence * 100) + '% · ' + s.reasons.join('; ') : '';
+  };
+  const body = () => ({ id_column: state.id, mapping: state.links });
+  const failure = (e) => status.replaceChildren(h('div', { class: 'error' }, e.message));
+  const versionsLine = async () => {
+    const list = await get(ws(base + '/versions'));
+    return list.length ? 'Versions: ' + list.map((v) => 'v' + v.version + (v.used_at ? ' (used)' : '')).join(', ') : 'No version saved yet.';
+  };
+  const versions = h('p', { class: 'mute' }, saved ? await versionsLine() : 'No version saved yet.');
+  const suggestBtn = h('button', { onclick: async () => {
+    suggestBtn.disabled = true;
+    try {
+      const out = await post(ws(base + '/suggest'));
+      for (const l of out.links) columns.add(l.column);
+      for (const c of out.unmapped_columns) columns.add(c);
+      if (out.id_column) columns.add(out.id_column);
+      refreshList();
+      if (!state.id && out.id_column) { state.id = out.id_column; idInput.value = state.id; }
+      let filled = 0;
+      for (const l of out.links) {
+        if (state.links[l.attribute]) continue;
+        state.links[l.attribute] = l.column; state.hints[l.attribute] = l;
+        inputs[l.attribute].value = l.column; hint(l.attribute); filled += 1;
+      }
+      status.replaceChildren(h('p', { class: 'mute' }, filled + ' suggestions filled in. They are suggestions: check each one, then Save. Columns you already linked were left alone.'));
+    } catch (e) { failure(e); }
+    suggestBtn.disabled = false;
+  } }, 'Suggest mapping');
+  const previewBtn = h('button', { onclick: async () => {
+    previewBtn.disabled = true;
+    try {
+      const out = await post(ws(base + '/preview'), JSON.stringify(body()));
+      preview.replaceChildren(h('h3', {}, 'Preview · first ' + out.rows.length + ' rows, personal values masked'),
+        table(['Profile id', 'Result', 'Attributes', 'Reasons'], out.rows.map((r) => ({ cells: [r.profile_id || '', h('span', { class: 'badge ' + (r.ok ? 'succeeded' : 'failed') }, r.ok ? 'accepted' : 'refused'), h('code', {}, JSON.stringify(r.attributes)), r.reasons.join('; ')] }))));
+      status.replaceChildren();
+    } catch (e) { failure(e); }
+    previewBtn.disabled = false;
+  } }, 'Preview');
+  const saveBtn = h('button', { class: 'primary', onclick: async () => {
+    saveBtn.disabled = true;
+    try {
+      const r = await call('PUT', ws(base), JSON.stringify(body()));
+      status.replaceChildren(h('p', {}, 'Saved as version ' + r.version + (r.used_at ? ' (already used by a plan).' : '.')));
+      versions.textContent = await versionsLine();
+    } catch (e) { failure(e); }
+    saveBtn.disabled = false;
+  } }, 'Save mapping');
+  refreshList();
+  const tbl = table(['Attribute', 'Class', 'Type', 'Source column', 'Suggestion'], rows);
+  return h('div', {}, h('h2', {}, 'Mapping'), h('p', { class: 'mute' }, 'Link each customer attribute to a column of the source table. Saving creates a new version only when something changed.'),
+    datalist,
+    h('div', { class: 'row' }, h('label', {}, 'Profile id column '), idInput),
+    tbl,
+    engineer ? h('div', { class: 'row' }, connector === 'postgresql' ? suggestBtn : null, connector === 'postgresql' ? previewBtn : null, saveBtn) : h('p', { class: 'mute' }, 'Editing a mapping needs the engineer role.'),
+    status, preview, versions);
+}
+
 async function sourceView(name) {
   const src = await get(ws('/v1/sources/' + encodeURIComponent(name)));
   const out = h('div', {});
@@ -700,7 +784,7 @@ async function sourceView(name) {
   view.replaceChildren(h('h1', {}, src.name), h('p', { class: 'lead' }, src.connector + (src.description ? ' · ' + src.description : '') + (src.owner ? ' · owner ' + src.owner : '')),
     h('div', { class: 'pn' }, h('h3', {}, 'Configuration (secret references only)'), h('div', { class: 'pb' }, h('pre', {}, JSON.stringify(src.config, null, 2)))),
     engineer ? h('div', { class: 'row' }, testBtn, src.connector === 'postgresql' ? schemaBtn : null) : h('p', { class: 'mute' }, 'Testing a connection needs the engineer role.'),
-    out, schemaBox);
+    out, schemaBox, await mappingPanel(name, src.connector, engineer));
 }
 
 async function route() {
