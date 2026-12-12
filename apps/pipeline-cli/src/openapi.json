@@ -5147,6 +5147,101 @@
           }
         }
       }
+    },
+    "/v1/customers/{id}/consent": {
+      "get": {
+        "operationId": "customerConsent",
+        "summary": "A customer's consent per purpose and its history",
+        "tags": [
+          "customers"
+        ],
+        "description": "`purposes` is the current state; `history` is every change, newest first, with who and why. A purpose with no entry means the customer was never asked, which is not consent.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Consent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such customer."
+          }
+        }
+      }
+    },
+    "/v1/customers/{id}/consent/{purpose}": {
+      "put": {
+        "operationId": "setConsent",
+        "summary": "Grant or withdraw a purpose (audited)",
+        "tags": [
+          "customers"
+        ],
+        "x-required-role": "engineer",
+        "description": "Body: `status` (granted or withdrawn), optional `reason`. The same status again changes nothing and writes no history. Segments filtered with `{\"consent\": {\"purpose\": ..., \"status\": \"granted\"}}` honour it at once.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`changed` says whether anything was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Bad purpose, status or customer."
+          }
+        }
+      }
     }
   },
   "components": {

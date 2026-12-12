@@ -197,7 +197,35 @@ fn like_escape(text: &str) -> String {
     out
 }
 
+/// `{"consent": {"purpose": "marketing_email", "status": "granted"}}`: the
+/// customer's explicit consent state. `granted` needs a recorded grant, so a
+/// withdrawal, or never having been asked, keeps a customer out.
+fn consent_leaf(spec: &Value, ctx: &mut Ctx) -> Result<String, Diagnostic> {
+    let purpose = spec
+        .get("purpose")
+        .and_then(Value::as_str)
+        .filter(|p| crate::consent::valid_purpose(p))
+        .ok_or_else(|| invalid("consent: needs a purpose (lower-case letters, digits, '_')"))?;
+    let status = spec
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|s| ["granted", "withdrawn"].contains(s))
+        .ok_or_else(|| invalid("consent: status is granted or withdrawn"))?;
+    let p = ctx.bind(Param::Text(purpose.to_owned()), "text");
+    let st = ctx.bind(Param::Text(status.to_owned()), "text");
+    Ok(format!(
+        "EXISTS (SELECT 1 FROM {{s}}.consent_records c WHERE c.workspace = customer_profiles.workspace AND c.profile_id = customer_profiles.profile_id AND c.purpose = {p} AND c.status = {st})"
+    ))
+}
+
 fn leaf(obj: &serde_json::Map<String, Value>, ctx: &mut Ctx) -> Result<String, Diagnostic> {
+    if let Some(spec) = obj.get("consent") {
+        return if obj.len() == 1 {
+            consent_leaf(spec, ctx)
+        } else {
+            Err(invalid("a consent condition has only a 'consent' key"))
+        };
+    }
     let name = obj
         .get("field")
         .and_then(Value::as_str)
@@ -365,7 +393,7 @@ impl Control {
         args.extend(compiled.params.iter().map(Param::as_sql));
         let sql = format!(
             "SELECT count(*) FROM {s}.customer_profiles WHERE workspace = $1 AND {}",
-            compiled.sql
+            compiled.sql.replace("{s}", &s)
         );
         self.client
             .query_one(&sql, &args)
@@ -499,7 +527,7 @@ impl Control {
         };
         let mut params: Vec<Param> = compiled.params.clone();
         let mut next_no = 2 + params.len();
-        let mut condition = compiled.sql.clone();
+        let mut condition = compiled.sql.replace("{s}", self.s());
         if let Some(text) = cursor {
             let bad = || invalid("cursor: not a cursor from this search");
             let doc: Value = unhex(text)
@@ -566,7 +594,7 @@ impl Control {
         let total = if want_total {
             let count_sql = format!(
                 "SELECT count(*) FROM {s}.customer_profiles WHERE workspace = $1 AND {}",
-                compiled.sql
+                compiled.sql.replace("{s}", &s)
             );
             let mut count_args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace];
             count_args.extend(compiled.params.iter().map(Param::as_sql));

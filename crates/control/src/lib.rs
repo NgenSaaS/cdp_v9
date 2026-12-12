@@ -30,6 +30,7 @@
 pub mod activity;
 pub mod audit;
 pub mod catalog;
+pub mod consent;
 pub mod customers;
 pub mod events;
 pub mod identity;
@@ -516,6 +517,46 @@ ALTER TABLE {s}.saved_searches FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.saved_searches
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Consent and preferences (E24-4): the current state per customer and
+    // purpose, and an append-only history of every change.
+    r"
+CREATE TABLE {s}.consent_records (
+    workspace text NOT NULL,
+    profile_id text NOT NULL,
+    purpose text NOT NULL,
+    status text NOT NULL CHECK (status IN ('granted', 'withdrawn')),
+    changed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, profile_id, purpose)
+);
+CREATE TABLE {s}.consent_history (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    profile_id text NOT NULL,
+    purpose text NOT NULL,
+    status text NOT NULL,
+    at timestamptz NOT NULL DEFAULT now(),
+    actor text NOT NULL,
+    reason text
+);
+CREATE INDEX consent_history_profile ON {s}.consent_history (workspace, profile_id, id DESC);
+ALTER TABLE {s}.consent_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.consent_records FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.consent_records
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.consent_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.consent_history FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.consent_history
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+CREATE FUNCTION {s}.consent_history_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'consent_history is append-only';
+END;
+$$;
+CREATE TRIGGER consent_history_no_change BEFORE UPDATE OR DELETE ON {s}.consent_history
+    FOR EACH ROW EXECUTE FUNCTION {s}.consent_history_append_only();
 ",
 ];
 
