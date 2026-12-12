@@ -5667,6 +5667,31 @@
           }
         }
       }
+    },
+    "/v1/customers/sql": {
+      "post": {
+        "operationId": "customersSql",
+        "summary": "The query a filter runs as (read-only)",
+        "tags": [
+          "customers"
+        ],
+        "description": "Body: `filter`. Returns the SQL text that counts the matches, with `{s}` standing for the schema, and the values bound to $2, $3, ... in order ($1 is the workspace). Values never appear in the text.",
+        "responses": {
+          "200": {
+            "description": "SQL and bound values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Bad filter."
+          }
+        }
+      }
     }
   },
   "components": {

@@ -419,6 +419,24 @@ pub fn compile(filter: &Value, reveal: bool, first: usize) -> Result<Compiled, D
 }
 
 impl Param {
+    /// The value for display, with its type.
+    #[must_use]
+    pub fn describe(&self) -> Value {
+        let (kind, value) = match self {
+            Self::Text(v) => ("text", Value::from(v.as_str())),
+            Self::Number(v) => ("number", Value::from(*v)),
+            Self::Bool(v) => ("bool", Value::from(*v)),
+            Self::Date(v) => ("date", Value::from(v.to_string())),
+            Self::Texts(v) => ("text[]", Value::from(v.clone())),
+            Self::Numbers(v) => ("number[]", Value::from(v.clone())),
+            Self::Dates(v) => (
+                "date[]",
+                Value::from(v.iter().map(ToString::to_string).collect::<Vec<_>>()),
+            ),
+        };
+        serde_json::json!({ "type": kind, "value": value })
+    }
+
     pub(crate) fn as_sql(&self) -> &(dyn postgres::types::ToSql + Sync) {
         match self {
             Self::Text(v) => v,
@@ -451,15 +469,41 @@ impl Control {
         let s = self.s().to_owned();
         let mut args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace];
         args.extend(compiled.params.iter().map(Param::as_sql));
-        let sql = format!(
-            "SELECT count(*) FROM {s}.customer_profiles WHERE workspace = $1 AND {}",
-            compiled.sql.replace("{s}", &s)
-        );
+        let sql = explain_text(&compiled.sql).replace("{s}", &s);
         self.client
             .query_one(&sql, &args)
             .map(|r| r.get(0))
             .map_err(|e| db_error("count customers", &e))
     }
+}
+
+/// The query a filter runs as (E25-6): the text `count_customers` executes,
+/// with the table unqualified, and the values bound to `$2`, `$3`, ... in
+/// order (`$1` is the workspace). Nothing is written into the text but
+/// placeholders.
+///
+/// # Errors
+/// `PLAT-QRY-001` for a bad filter.
+pub fn explain(filter: &Value) -> Result<(String, Vec<Value>), Diagnostic> {
+    let compiled = if filter.is_null() {
+        None
+    } else {
+        Some(compile(filter, false, 2)?)
+    };
+    let condition = compiled
+        .as_ref()
+        .map_or_else(|| "TRUE".to_owned(), |c| c.sql.clone());
+    Ok((
+        explain_text(&condition),
+        compiled
+            .iter()
+            .flat_map(|c| c.params.iter().map(Param::describe))
+            .collect(),
+    ))
+}
+
+fn explain_text(condition: &str) -> String {
+    format!("SELECT count(*) FROM {{s}}.customer_profiles WHERE workspace = $1 AND {condition}")
 }
 
 /// The most profiles an estimate reads.
