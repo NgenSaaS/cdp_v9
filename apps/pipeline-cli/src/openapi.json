@@ -4583,6 +4583,167 @@
           }
         }
       }
+    },
+    "/v1/sources/health": {
+      "get": {
+        "operationId": "sourcesHealth",
+        "summary": "Health of every source: last sync, freshness, failure reason",
+        "tags": [
+          "sources"
+        ],
+        "description": "State is one of healthy, stale (no data for 24 h), failing, paused, never_synced. A failure shows the reason from the run or connection test.",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "description": "The workspace; default `default`.",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sources/{name}/impact": {
+      "get": {
+        "operationId": "sourceImpact",
+        "summary": "What disconnecting or pausing a source stops",
+        "tags": [
+          "sources"
+        ],
+        "description": "Lists the pipelines that depend on the source, their schedules and queued or running jobs.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The source name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "description": "The workspace; default `default`.",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sources/{name}/pause": {
+      "post": {
+        "operationId": "pauseSource",
+        "summary": "Pause a source (audited)",
+        "tags": [
+          "sources"
+        ],
+        "description": "Refuses ingestion on the source and pauses the schedules of its dependent pipelines. Queued and running jobs are left alone.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The source name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "description": "The workspace; default `default`.",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "x-required-role": "engineer"
+      }
+    },
+    "/v1/sources/{name}/resume": {
+      "post": {
+        "operationId": "resumeSource",
+        "summary": "Resume a source (audited)",
+        "tags": [
+          "sources"
+        ],
+        "description": "Resumes the schedules pausing stopped, continuing from now.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "The source name.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "description": "The workspace; default `default`.",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "x-required-role": "engineer"
+      }
     }
   },
   "components": {

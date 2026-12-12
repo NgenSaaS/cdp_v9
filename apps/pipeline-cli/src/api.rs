@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 62] = [
+pub const ROUTES: [Route; 66] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -122,7 +122,21 @@ pub const ROUTES: [Route; 62] = [
     route("get", "/v1/datasets/{id}/lineage", Permission::Read, None),
     route("get", "/v1/overview", Permission::Read, None),
     route("get", "/v1/sources", Permission::Read, None),
+    route("get", "/v1/sources/health", Permission::Read, None),
     route("get", "/v1/sources/{name}", Permission::Read, None),
+    route("get", "/v1/sources/{name}/impact", Permission::Read, None),
+    route(
+        "post",
+        "/v1/sources/{name}/pause",
+        Permission::SourceManage,
+        Some("source.pause"),
+    ),
+    route(
+        "post",
+        "/v1/sources/{name}/resume",
+        Permission::SourceManage,
+        Some("source.resume"),
+    ),
     route(
         "put",
         "/v1/sources/{name}",
@@ -471,6 +485,10 @@ pub fn router(options: &ApiOptions) -> Router {
             "/v1/sources/{name}",
             get(source).put(put_source).delete(delete_source),
         )
+        .route("/v1/sources/health", get(sources_health))
+        .route("/v1/sources/{name}/impact", get(source_impact))
+        .route("/v1/sources/{name}/pause", post(pause_source))
+        .route("/v1/sources/{name}/resume", post(resume_source))
         .route("/v1/sources/{name}/test", post(test_source))
         .route("/v1/sources/{name}/schema", get(source_schema))
         .route("/v1/events", post(append_events))
@@ -1149,6 +1167,74 @@ async fn delete_source(
         return Err(no_source(&name));
     }
     Ok(with_detail(ok(json!({ "deleted": name })), detail))
+}
+
+async fn sources_health(
+    State(state): State<Shared>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let sources = with_control(&state, move |c| c.source_health(&workspace)).await?;
+    Ok(ok(json!({ "sources": sources })))
+}
+
+/// What disconnecting (or pausing) a source stops, before it happens (E18-7).
+async fn source_impact(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.source_dependents(&workspace, &name)
+    })
+    .await?;
+    let jobs: i64 = found
+        .iter()
+        .filter_map(|d| d["queued_or_running_jobs"].as_i64())
+        .sum();
+    Ok(ok(json!({
+        "source": name,
+        "pipelines": found,
+        "queued_or_running_jobs": jobs,
+        "note": "Disconnecting deletes the source and its mappings; the pipelines stay registered and fail on their next run. Pausing stops their schedules and can be undone.",
+    })))
+}
+
+async fn set_paused(
+    state: Shared,
+    principal: Principal,
+    name: String,
+    params: SourceParams,
+    paused: bool,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let by = principal.subject;
+    let result = with_control(&state, move |c| {
+        c.set_source_paused(&workspace, &name, paused, &by)
+    })
+    .await?;
+    Ok(with_detail(ok(result), detail))
+}
+
+async fn pause_source(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    set_paused(state, principal, name, params, true).await
+}
+
+async fn resume_source(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    set_paused(state, principal, name, params, false).await
 }
 
 async fn test_source(
@@ -1837,7 +1923,10 @@ async fn promote_ingestion(
     let result = blocking(move || {
         state2
             .pool
-            .with(|c| c.promote_landing(&workspace, &name, resolve))
+            .with(|c| {
+                c.ensure_source_active(&workspace, &name)?;
+                c.promote_landing(&workspace, &name, resolve)
+            })
             .map_err(ApiError::from)
     })
     .await?;
