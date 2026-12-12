@@ -95,6 +95,12 @@ pub enum Permission {
     SourceManage,
     /// See personal data unmasked (`pii.reveal`); every reveal is audited.
     RevealPii,
+    /// Publish a segment so audiences and other modules can use it
+    /// (`segment.publish`). Used by the segment routes (E25).
+    SegmentPublish,
+    /// Take customer data out of the platform as a file (`export`), masked
+    /// unless the caller also holds `pii.reveal`. Used by exports (E23-5).
+    Export,
 }
 
 impl Permission {
@@ -107,8 +113,10 @@ impl Permission {
             Self::Metrics => Some(Role::Scraper),
             Self::Read => Some(Role::Viewer),
             Self::Operate => Some(Role::Operator),
-            Self::Register | Self::CustomerWrite | Self::SourceManage => Some(Role::Engineer),
-            Self::Audit | Self::RevealPii => Some(Role::Admin),
+            Self::Register | Self::CustomerWrite | Self::SourceManage | Self::SegmentPublish => {
+                Some(Role::Engineer)
+            }
+            Self::Audit | Self::RevealPii | Self::Export => Some(Role::Admin),
         }
     }
 }
@@ -481,6 +489,25 @@ mod tests {
 
     #[test]
     fn roles_are_ordered_and_permissions_follow() {
+        // The customer-data matrix (E17-3): who may do what.
+        for (permission, least) in [
+            (Permission::CustomerWrite, Role::Engineer),
+            (Permission::SegmentPublish, Role::Engineer),
+            (Permission::RevealPii, Role::Admin),
+            (Permission::Export, Role::Admin),
+        ] {
+            for role in Role::ALL {
+                assert_eq!(
+                    role.allows(permission),
+                    role >= least,
+                    "{role:?} {permission:?}"
+                );
+            }
+            assert!(
+                !Role::Collector.allows(permission),
+                "a write key holds none of them"
+            );
+        }
         assert!(Role::Admin.allows(Permission::Audit));
         assert!(!Role::Engineer.allows(Permission::Audit));
         assert!(Role::Engineer.allows(Permission::Register));
