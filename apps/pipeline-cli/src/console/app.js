@@ -708,7 +708,7 @@ async function customersView() {
   const paintResults = () => {
     const cols = state.columns;
     out.replaceChildren(state.rows.length
-      ? table(['ID'].concat(cols), state.rows.map((p) => ({ name: p.id, cells: [p.id].concat(cols.map((c) => (p.attributes[c] === undefined ? '' : String(p.attributes[c])))) })))
+      ? table(['ID'].concat(cols), state.rows.map((p) => ({ name: p.id, cells: [p.id].concat(cols.map((c) => (p.attributes[c] === undefined ? '' : String(p.attributes[c])))) })), (r) => { location.hash = '#/customer/' + encodeURIComponent(r.name); })
       : h('div', { class: 'empty' }, 'No customers match.'));
     status.textContent = state.rows.length + ' shown' + (state.total === null ? '' : ' of ' + n(state.total));
     more.style.display = state.cursor ? '' : 'none';
@@ -774,6 +774,99 @@ async function customersView() {
     status, out, more);
   await paintSaved();
   await fetchPage(true);
+}
+
+// --- customer 360 ---------------------------------------------------------
+
+async function customer360(id) {
+  const base = '/v1/customers/' + encodeURIComponent(id);
+  const agg = await get(ws(base + '/aggregate'));
+  const body = h('div', {});
+  const tabs = {};
+  const bar = h('div', { class: 'row', role: 'tablist' });
+  const show = async (name) => {
+    for (const [k, b] of Object.entries(tabs)) b.setAttribute('aria-selected', k === name ? 'true' : 'false');
+    body.replaceChildren(h('div', { class: 'sk', style: 'width:100%;height:96px' }));
+    try { body.replaceChildren(await TABS[name]()); } catch (e) { body.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  const origin = (p) => (p.origin === 'source' ? 'from ' + p.source + ' (' + p.record_id + ')' : 'set directly');
+
+  const profileTab = async () => {
+    const reveal = { values: null };
+    const grid = h('div', {});
+    const paint = () => grid.replaceChildren(table(['Attribute', 'Value', 'Class', 'Where it came from'], agg.attributes.map((a) => ({ cells: [
+      a.name,
+      reveal.values && a.classification === 'pii' ? String(reveal.values[a.name] ?? '') : (a.value == null ? '' : String(a.value)),
+      a.classification === 'pii' ? 'personal' : 'open',
+      a.provenance ? origin(a.provenance) : '',
+    ] }))));
+    paint();
+    const msg = h('span', { class: 'mute' });
+    const reason = h('input', { type: 'text', placeholder: 'reason (at least 8 characters)', 'aria-label': 'Reason' });
+    const go = h('button', { onclick: async () => {
+      msg.textContent = '';
+      try {
+        const full = await get(ws(base + '?reveal=' + encodeURIComponent(reason.value.trim())));
+        reveal.values = full.attributes || full; paint(); msg.textContent = 'Shown once and logged. Reload to mask again.'; reason.value = '';
+      } catch (e) { msg.textContent = e.message; }
+    } }, 'Reveal personal data');
+    return h('div', {}, grid, can('admin')
+      ? h('div', { class: 'pn' }, h('h3', {}, 'Reveal personal data'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Every reveal is written to the audit log with your reason.'), h('div', { class: 'row' }, reason, go, msg)))
+      : h('p', { class: 'mute' }, 'Personal data stays masked. Revealing it needs the admin role.'));
+  };
+
+  const timelineTab = async () => {
+    const box = h('div', {});
+    const rows = [];
+    let cursor = null;
+    const more = h('button', {}, 'Load more');
+    const load = async () => {
+      const qs = cursor ? '&before=' + encodeURIComponent(cursor.ts) + '&before_id=' + encodeURIComponent(cursor.id) : '';
+      const page = await get(ws(base + '/events?limit=25' + qs));
+      page.events.forEach((e) => rows.push({ cells: [when(e.ts), e.type, e.source || '', JSON.stringify(e.properties)] }));
+      cursor = page.next_before ? { ts: page.next_before, id: page.next_before_id } : null;
+      box.replaceChildren(rows.length ? table(['When', 'Event', 'Source', 'Properties'], rows) : h('div', { class: 'empty' }, 'No events yet.'));
+      more.style.display = cursor ? '' : 'none';
+    };
+    more.addEventListener('click', load);
+    await load();
+    return h('div', {}, box, more);
+  };
+
+  const identityTab = async () => {
+    let g;
+    try { g = await get(ws(base + '/identity/graph')); } catch (e) {
+      if (e.status === 404 || e.status === 422) return h('div', { class: 'empty' }, 'No identity records yet: this customer was written directly, not matched from a source.');
+      throw e;
+    }
+    const label = Object.fromEntries(g.nodes.map((nd) => [nd.id, nd.type === 'record' ? nd.source + ' · ' + nd.record_id : (nd.label || nd.id)]));
+    return h('div', {},
+      table(['From', 'To', 'Rule', 'Confidence', 'Why'], g.edges.map((e) => ({ cells: [label[e.from] || e.from, label[e.to] || e.to, e.rule, String(e.confidence), e.explanation || ''] }))),
+      g.refused_merges.length ? h('div', { class: 'pn' }, h('h3', {}, 'Merges refused'), table(['When', 'Reason', 'Other profile'], g.refused_merges.map((r) => ({ cells: [when(r.at), r.reason, r.other || ''] })))) : null);
+  };
+
+  const consentTab = async () => {
+    const c = await get(ws(base + '/consent'));
+    const msg = h('span', { class: 'mute' });
+    const set = async (purpose, status) => {
+      try { await call('PUT', ws(base + '/consent/' + encodeURIComponent(purpose)), JSON.stringify({ status, reason: 'changed in the console' })); show('Consent'); } catch (e) { msg.textContent = e.message; }
+    };
+    const engineer = can('engineer');
+    const name = h('input', { type: 'text', placeholder: 'purpose, e.g. marketing_email', 'aria-label': 'Purpose' });
+    return h('div', {},
+      c.purposes.length ? table(['Purpose', 'Status', 'Since', ''], c.purposes.map((p) => ({ cells: [p.purpose, h('span', { class: 'badge ' + (p.status === 'granted' ? 'healthy' : 'failing') }, p.status), when(p.changed_at), engineer ? h('button', { onclick: () => set(p.purpose, p.status === 'granted' ? 'withdrawn' : 'granted') }, p.status === 'granted' ? 'Withdraw' : 'Grant') : ''] }))) : h('div', { class: 'empty' }, 'Never asked for anything.'),
+      engineer ? h('div', { class: 'row' }, name, h('button', { onclick: () => set(name.value.trim(), 'granted') }, 'Record a grant'), msg) : null,
+      h('div', { class: 'pn' }, h('h3', {}, 'History'), table(['When', 'Purpose', 'Status', 'By', 'Why'], c.history.map((x) => ({ cells: [when(x.at), x.purpose, x.status, x.actor, x.reason || ''] })))));
+  };
+  const TABS = { Profile: profileTab, Timeline: timelineTab, Identity: identityTab, Consent: consentTab };
+  for (const name of Object.keys(TABS)) {
+    const b = h('button', { role: 'tab', 'aria-selected': 'false', onclick: () => show(name) }, name);
+    tabs[name] = b; bar.append(b);
+  }
+  view.replaceChildren(h('h1', {}, 'Customer ' + agg.id),
+    h('p', { class: 'lead' }, 'Version ' + agg.version + ', updated ' + when(agg.updated_at) + '. Personal data is masked.'),
+    bar, body);
+  await show('Profile');
 }
 
 async function overviewView() {
@@ -1146,7 +1239,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' ? '#/customers' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : '#/';
   markNav(section);
   loading();
   try {
@@ -1155,6 +1248,7 @@ async function route() {
     else if (parts[0] === 'pipelines') { crumbs(['Data', '#/pipelines'], ['Pipelines']); await pipelinesView(); }
     else if (parts[0] === 'datasets' && parts[1]) { crumbs(['Data', '#/datasets'], ['Datasets', '#/datasets'], ['Dataset ' + parts[1]]); await datasetView(parts[1]); }
     else if (parts[0] === 'datasets') { crumbs(['Data', '#/datasets'], ['Datasets']); await datasetsView(); }
+    else if (parts[0] === 'customer' && parts[1]) { crumbs(['Workspace', '#/'], ['Customer Explorer', '#/customers'], [parts[1]]); await customer360(parts[1]); }
     else if (parts[0] === 'customers') { crumbs(['Workspace', '#/'], ['Customer Explorer']); await customersView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
     else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
