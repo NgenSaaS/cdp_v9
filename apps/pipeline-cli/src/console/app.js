@@ -865,9 +865,20 @@ async function customer360(id) {
         reveal.values = full.attributes || full; paint(); msg.textContent = 'Shown once and logged. Reload to mask again.'; reason.value = '';
       } catch (e) { msg.textContent = e.message; }
     } }, 'Reveal personal data');
+    const confirmId = h('input', { type: 'text', placeholder: 'type the customer id to confirm', 'aria-label': 'Confirm the customer id' });
+    const eraseWhy = h('input', { type: 'text', placeholder: 'reason (at least 8 characters)', maxlength: '300', 'aria-label': 'Reason for erasure' });
+    const eraseMsg = h('span', { class: 'mute' });
+    const erase = h('button', { onclick: async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await post(ws('/v1/customers/' + encodeURIComponent(agg.id) + '/erase'), JSON.stringify({ confirm: confirmId.value.trim(), reason: eraseWhy.value.trim() }));
+        eraseMsg.textContent = 'Erased (record ' + r.erasure_id + '). Not covered: ' + r.not_covered.join('; ');
+      } catch (err) { eraseMsg.textContent = err.message; e.target.disabled = false; }
+    } }, 'Erase this customer');
     return h('div', {}, grid, can('admin')
-      ? h('div', { class: 'pn' }, h('h3', {}, 'Reveal personal data'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Every reveal is written to the audit log with your reason.'), h('div', { class: 'row' }, reason, go, msg)))
-      : h('p', { class: 'mute' }, 'Personal data stays masked. Revealing it needs the admin role.'));
+      ? h('div', {}, h('div', { class: 'pn' }, h('h3', {}, 'Reveal personal data'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Every reveal is written to the audit log with your reason.'), h('div', { class: 'row' }, reason, go, msg))),
+        h('div', { class: 'pn' }, h('h3', {}, 'Erase this customer'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Removes the profile, its records, events, consent and memberships, and everyone merged into it. This cannot be undone.'), h('div', { class: 'row' }, confirmId, eraseWhy, erase), eraseMsg)))
+      : h('p', { class: 'mute' }, 'Personal data stays masked. Revealing or erasing it needs the admin role.'));
   };
 
   const timelineTab = async () => {
