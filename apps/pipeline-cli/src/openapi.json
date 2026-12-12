@@ -4437,6 +4437,37 @@
           }
         }
       }
+    },
+    "/v1/identity/survivorship": {
+      "get": {
+        "summary": "The workspace's survivorship rules",
+        "responses": {
+          "200": {
+            "description": "Rules by attribute"
+          }
+        }
+      },
+      "put": {
+        "summary": "Replace the survivorship rules (recent or trusted source order); applied when a profile is next resolved",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved rules"
+          },
+          "422": {
+            "description": "Unknown attribute or strategy (PLAT-ID-001)"
+          }
+        }
+      }
     }
   },
   "components": {

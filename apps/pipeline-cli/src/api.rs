@@ -57,7 +57,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 50] = [
+pub const ROUTES: [Route; 52] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -209,6 +209,13 @@ pub const ROUTES: [Route; 50] = [
     ),
     route("get", "/v1/customers/{id}/identity", Permission::Read, None),
     route("get", "/v1/identity/stats", Permission::Read, None),
+    route("get", "/v1/identity/survivorship", Permission::Read, None),
+    route(
+        "put",
+        "/v1/identity/survivorship",
+        Permission::SourceManage,
+        Some("identity.survivorship"),
+    ),
     route("get", "/v1/customer-model", Permission::Read, None),
     route("get", "/v1/customers", Permission::Read, None),
     route("get", "/v1/customers/{id}", Permission::Read, None),
@@ -446,6 +453,10 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/customers/{id}/identity", get(customer_identity))
         .route("/v1/identity/stats", get(identity_stats))
+        .route(
+            "/v1/identity/survivorship",
+            get(get_survivorship).put(put_survivorship),
+        )
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -1641,6 +1652,58 @@ async fn identity_stats(
         "clusters_with_many_records": counts.clusters_with_many, "merges": counts.merges,
         "blocked": counts.blocked, "oversized_keys": counts.oversized_keys,
     })))
+}
+
+async fn get_survivorship(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let rules = with_control(&state, move |c| c.survivorship(&workspace)).await?;
+    Ok(ok(json!({ "rules": rules })))
+}
+
+async fn put_survivorship(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ID-001")?;
+    let bad = |m: &str| -> ApiError {
+        Diagnostic::invalid("rules", m.to_owned())
+            .with_code("PLAT-ID-001")
+            .into()
+    };
+    let map = document
+        .get("rules")
+        .and_then(Value::as_object)
+        .ok_or_else(|| bad("send {\"rules\": {attribute: {strategy, sources}}}"))?;
+    let mut rules = Vec::new();
+    for (attribute, rule) in map {
+        let strategy = rule
+            .get("strategy")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad(&format!("'{attribute}' needs a strategy")))?;
+        let sources = rule
+            .get("sources")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        rules.push((attribute.clone(), strategy.to_owned(), sources));
+    }
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: {} rule(s)", rules.len());
+    with_control(&state, {
+        let workspace = workspace.clone();
+        move |c| c.put_survivorship(&workspace, &rules)
+    })
+    .await?;
+    let rules = with_control(&state, move |c| c.survivorship(&workspace)).await?;
+    Ok(with_detail(ok(json!({ "rules": rules })), detail))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {
