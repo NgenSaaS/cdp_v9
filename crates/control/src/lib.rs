@@ -38,6 +38,7 @@ pub mod metrics;
 pub mod normalise;
 pub mod overview;
 pub mod quality;
+pub mod quarantine;
 pub mod queue;
 pub mod registry;
 pub mod runs;
@@ -417,6 +418,20 @@ CREATE POLICY workspace_isolation ON {s}.survivorship_rules
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ALTER TABLE {s}.customer_profiles ADD COLUMN provenance jsonb NOT NULL DEFAULT '{}';
+",
+    // Quarantine store (E22-4): one open row per failed record, with what
+    // failed (masked), a status and a dismiss note.
+    r"
+DELETE FROM {s}.customer_rejects a USING {s}.customer_rejects b
+    WHERE a.profile_id <> '' AND a.workspace = b.workspace AND a.source = b.source
+      AND a.profile_id = b.profile_id AND a.id < b.id;
+ALTER TABLE {s}.customer_rejects
+    ADD COLUMN status text NOT NULL DEFAULT 'open',
+    ADD COLUMN failed_values jsonb NOT NULL DEFAULT '{}',
+    ADD COLUMN note text,
+    ADD COLUMN closed_at timestamptz;
+CREATE UNIQUE INDEX customer_rejects_record ON {s}.customer_rejects (workspace, source, profile_id)
+    WHERE profile_id <> '';
 ",
 ];
 

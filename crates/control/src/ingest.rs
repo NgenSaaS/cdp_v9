@@ -266,7 +266,8 @@ impl Control {
             let (attributes, mut reasons) = check_row(|name| row.get::<_, Option<String>>(name));
             let Some(id) = id.filter(|i| !i.is_empty()) else {
                 reasons.push("profile_id: missing".to_owned());
-                self.reject(workspace, source, "", &attributes, &reasons)?;
+                let failed = failed_values(|n| row.get::<_, Option<String>>(n), &reasons);
+                self.reject(workspace, source, "", &attributes, &reasons, &failed)?;
                 out.rejected += 1;
                 continue;
             };
@@ -306,8 +307,11 @@ impl Control {
                     }
                 }
             }
-            if !reasons.is_empty() {
-                self.reject(workspace, source, &id, &attributes, &reasons)?;
+            if reasons.is_empty() {
+                self.close_reject(workspace, source, &id)?;
+            } else {
+                let failed = failed_values(|n| row.get::<_, Option<String>>(n), &reasons);
+                self.reject(workspace, source, &id, &attributes, &reasons, &failed)?;
                 out.rejected += 1;
             }
         }
@@ -324,21 +328,51 @@ impl Control {
         id: &str,
         attributes: &Map<String, Value>,
         reasons: &[String],
+        failed_values: &Map<String, Value>,
     ) -> Result<(), Diagnostic> {
         let s = self.s().to_owned();
         // The reasons name attributes, never values; the row itself is kept
-        // in the isolated table so it can be corrected and reprocessed.
+        // in the isolated table so it can be corrected and reprocessed. The
+        // values that failed are kept masked, for the failed-records view.
+        // One open row per record: a new failure replaces the old one.
+        let sql = format!(
+            "INSERT INTO {s}.customer_rejects (workspace, source, profile_id, reasons, row_data, failed_values)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (workspace, source, profile_id) WHERE profile_id <> '' DO UPDATE
+               SET reasons = EXCLUDED.reasons, row_data = EXCLUDED.row_data,
+                   failed_values = EXCLUDED.failed_values, at = now(),
+                   status = 'open', note = NULL, closed_at = NULL"
+        );
         self.client
             .execute(
-                &format!(
-                    "INSERT INTO {s}.customer_rejects (workspace, source, profile_id, reasons, row_data)
-                     VALUES ($1, $2, $3, $4, $5)"
-                ),
-                &[&workspace, &source, &id, &json!(reasons), &Value::Object(attributes.clone())],
+                &sql,
+                &[
+                    &workspace,
+                    &source,
+                    &id,
+                    &json!(reasons),
+                    &Value::Object(attributes.clone()),
+                    &Value::Object(failed_values.clone()),
+                ],
             )
             .map(|_| ())
             .map_err(|e| db_error("record rejected row", &e))
     }
+}
+
+/// The values that failed, masked, keyed by attribute: the reasons start
+/// with the attribute name, so the raw text is looked up by it.
+fn failed_values(text: impl Fn(&str) -> Option<String>, reasons: &[String]) -> Map<String, Value> {
+    let mut raw = Map::new();
+    for reason in reasons {
+        if let Some((name, _)) = reason.split_once(": ")
+            && ATTRIBUTES.iter().any(|(n, _, _)| *n == name)
+            && let Some(value) = text(name)
+        {
+            raw.insert(name.to_owned(), Value::String(value));
+        }
+    }
+    crate::customers::mask_attributes(&raw)
 }
 
 #[cfg(test)]

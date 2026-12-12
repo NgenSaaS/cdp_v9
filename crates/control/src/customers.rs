@@ -310,7 +310,7 @@ impl Control {
     /// policy does the rest. Called before every customer query, and the
     /// setting lasts only until the next call, so a pooled connection never
     /// carries one workspace's access into another request.
-    fn scope(&mut self, workspace: &str) -> Result<(), Diagnostic> {
+    pub(crate) fn scope(&mut self, workspace: &str) -> Result<(), Diagnostic> {
         self.client
             .execute(
                 "SELECT set_config('cdp.workspace', $1, false)",

@@ -4478,6 +4478,29 @@
           }
         }
       }
+    },
+    "/v1/quality/failed": {
+      "get": {
+        "summary": "Failed (quarantined) customer records with the rule, the masked value and the source",
+        "responses": {
+          "200": {
+            "description": "Counts by status and a page of records"
+          }
+        }
+      }
+    },
+    "/v1/quality/failed/{id}/dismiss": {
+      "post": {
+        "summary": "Dismiss an open failed record, with a note (audited)",
+        "responses": {
+          "200": {
+            "description": "Dismissed"
+          },
+          "404": {
+            "description": "No open record (PLAT-CTL-003)"
+          }
+        }
+      }
     }
   },
   "components": {
