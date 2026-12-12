@@ -121,6 +121,68 @@ fn dates(rows: &[postgres::Row]) -> Vec<String> {
         .collect()
 }
 
+/// Recomputes a profile's unified attributes and provenance from the records
+/// that belong to it: each attribute follows its survivorship rule (default:
+/// the most recent record's value), and the winning record is kept as
+/// provenance. The profile is created when it has none yet.
+fn rebuild_profile(
+    tx: &mut postgres::Transaction<'_>,
+    s: &str,
+    workspace: &str,
+    profile: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    let fail = |what: &str, e: &postgres::Error| vec![db_error(what, e)];
+    let survivor = profile;
+    let rule_rows = tx
+        .query(
+            &format!("SELECT attribute, strategy, sources FROM {s}.survivorship_rules WHERE workspace = $1"),
+            &[&workspace],
+        )
+        .map_err(|e| fail("read rules", &e))?;
+    let rules: Vec<(String, String, Vec<String>)> = rule_rows
+        .iter()
+        .map(|r| {
+            let sources: Value = r.get(2);
+            (
+                r.get::<_, String>(0),
+                r.get::<_, String>(1),
+                sources
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    let rows = tx
+        .query(
+            &format!("SELECT source, record_id, attributes FROM {s}.customer_records WHERE workspace = $1 AND profile_id = $2 ORDER BY updated_at DESC, source, record_id"),
+            &[&workspace, &survivor],
+        )
+        .map_err(|e| fail("read cluster", &e))?;
+    let records: Vec<(String, String, Value)> = rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    let (unified, provenance) = survive(&records, &rules);
+    tx.execute(
+        &format!(
+            "INSERT INTO {s}.customer_profiles AS p (workspace, profile_id, attributes, provenance) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (workspace, profile_id) DO UPDATE
+               SET attributes = EXCLUDED.attributes, provenance = EXCLUDED.provenance,
+                   version = CASE WHEN p.attributes IS DISTINCT FROM EXCLUDED.attributes THEN p.version + 1 ELSE p.version END,
+                   updated_at = CASE WHEN p.attributes IS DISTINCT FROM EXCLUDED.attributes THEN now() ELSE p.updated_at END
+               WHERE p.attributes IS DISTINCT FROM EXCLUDED.attributes OR p.provenance IS DISTINCT FROM EXCLUDED.provenance"
+        ),
+        &[&workspace, &survivor, &Value::Object(unified), &Value::Object(provenance)],
+    )
+    .map_err(|e| fail("write profile", &e))?;
+    Ok(())
+}
+
 impl Control {
     /// Adds or updates one source record and resolves it into a cluster.
     ///
@@ -272,6 +334,22 @@ impl Control {
                     blocked.push(format!("{kind}: the birth dates differ"));
                     continue;
                 }
+                let (lo, hi) = if mine < other {
+                    (&mine, &other)
+                } else {
+                    (&other, &mine)
+                };
+                let separated = tx
+                    .query_opt(
+                        &format!("SELECT 1 FROM {s}.identity_separations WHERE workspace = $1 AND a = $2 AND b = $3"),
+                        &[&workspace, lo, hi],
+                    )
+                    .map_err(|e| fail("read separations", &e))?
+                    .is_some();
+                if separated {
+                    blocked.push(format!("{kind}: separated by an operator"));
+                    continue;
+                }
                 via.insert(other, (*kind, key_hash.clone()));
             }
         }
@@ -339,56 +417,7 @@ impl Control {
             }
         }
 
-        // The unified profile: each attribute follows its survivorship rule
-        // (default: the most recent record's value), and the winning record
-        // is kept as provenance.
-        let rule_rows = tx
-            .query(
-                &format!("SELECT attribute, strategy, sources FROM {s}.survivorship_rules WHERE workspace = $1"),
-                &[&workspace],
-            )
-            .map_err(|e| fail("read rules", &e))?;
-        let rules: Vec<(String, String, Vec<String>)> = rule_rows
-            .iter()
-            .map(|r| {
-                let sources: Value = r.get(2);
-                (
-                    r.get::<_, String>(0),
-                    r.get::<_, String>(1),
-                    sources
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str().map(str::to_owned))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                )
-            })
-            .collect();
-        let rows = tx
-            .query(
-                &format!("SELECT source, record_id, attributes FROM {s}.customer_records WHERE workspace = $1 AND profile_id = $2 ORDER BY updated_at DESC, source, record_id"),
-                &[&workspace, &survivor],
-            )
-            .map_err(|e| fail("read cluster", &e))?;
-        let records: Vec<(String, String, Value)> = rows
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect();
-        let (unified, provenance) = survive(&records, &rules);
-        tx.execute(
-            &format!(
-                "INSERT INTO {s}.customer_profiles AS p (workspace, profile_id, attributes, provenance) VALUES ($1, $2, $3, $4)
-                 ON CONFLICT (workspace, profile_id) DO UPDATE
-                   SET attributes = EXCLUDED.attributes, provenance = EXCLUDED.provenance,
-                       version = CASE WHEN p.attributes IS DISTINCT FROM EXCLUDED.attributes THEN p.version + 1 ELSE p.version END,
-                       updated_at = CASE WHEN p.attributes IS DISTINCT FROM EXCLUDED.attributes THEN now() ELSE p.updated_at END
-                   WHERE p.attributes IS DISTINCT FROM EXCLUDED.attributes OR p.provenance IS DISTINCT FROM EXCLUDED.provenance"
-            ),
-            &[&workspace, &survivor, &Value::Object(unified), &Value::Object(provenance)],
-        )
-        .map_err(|e| fail("write profile", &e))?;
+        rebuild_profile(&mut tx, &s, workspace, &survivor)?;
         tx.commit().map_err(|e| fail("commit", &e))?;
         Ok(Resolution {
             profile_id: survivor,
@@ -638,7 +667,7 @@ impl Control {
         let merges = self
             .client
             .query(
-                &format!("SELECT at, action, rule, key_hash, survivor, absorbed FROM {s}.identity_merges WHERE workspace = $1 AND survivor = $2 ORDER BY id"),
+                &format!("SELECT at, action, rule, key_hash, survivor, absorbed, id FROM {s}.identity_merges WHERE workspace = $1 AND survivor = $2 ORDER BY id"),
                 &[&workspace, &profile_id],
             )
             .map_err(db)?;
@@ -661,6 +690,7 @@ impl Control {
                 "action": r.get::<_, String>(1), "rule": r.get::<_, String>(2),
                 "key": r.get::<_, Option<String>>(3).map(|h| h[..12.min(h.len())].to_owned()),
                 "absorbed": r.get::<_, Option<String>>(5),
+                "id": r.get::<_, i64>(6),
             })).collect::<Vec<_>>(),
             "aliases": aliases.iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>(),
             "provenance": provenance,
@@ -825,6 +855,135 @@ fn survive(
         }
     }
     (unified, provenance)
+}
+
+impl Control {
+    /// Undoes one logged merge (E21-7): the records the absorbed profile
+    /// held at the time go back to it under its old id, both profiles are
+    /// rebuilt from their records, and the pair is never merged by matching
+    /// again. The decision log gets an `unmerge` line naming the merge.
+    ///
+    /// # Errors
+    /// `PLAT-CTL-003` for a merge that does not exist; `PLAT-ID-001` when it
+    /// was already undone, when the reason is shorter than 8 characters, or
+    /// when its records no longer sit in one profile.
+    #[allow(clippy::too_many_lines)] // one transaction, read top to bottom
+    pub fn unmerge(
+        &mut self,
+        workspace: &str,
+        merge_id: i64,
+        actor: &str,
+        reason: &str,
+    ) -> Result<Value, Vec<Diagnostic>> {
+        if !valid_workspace(workspace) {
+            return Err(vec![invalid(
+                "workspace: lower-case letters, digits, '-' or '_'",
+            )]);
+        }
+        if reason.trim().chars().count() < 8 {
+            return Err(vec![invalid("reason: at least 8 characters")]);
+        }
+        self.client
+            .execute(
+                "SELECT set_config('cdp.workspace', $1, false)",
+                &[&workspace],
+            )
+            .map_err(|e| vec![db_error("set workspace", &e)])?;
+        let s = self.s().to_owned();
+        let fail = |what: &str, e: &postgres::Error| vec![db_error(what, e)];
+        let mut tx = self.client.transaction().map_err(|e| fail("begin", &e))?;
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtext($1))",
+            &[&format!("identity:{workspace}")],
+        )
+        .map_err(|e| fail("lock", &e))?;
+        let merge = tx
+            .query_opt(
+                &format!("SELECT action, absorbed, members FROM {s}.identity_merges WHERE workspace = $1 AND id = $2"),
+                &[&workspace, &merge_id],
+            )
+            .map_err(|e| fail("read merge", &e))?
+            .filter(|r| r.get::<_, String>(0) == "merge" && r.get::<_, Option<String>>(1).is_some())
+            .ok_or_else(|| {
+                vec![Diagnostic::invalid("identity", format!("no merge {merge_id}")).with_code("PLAT-CTL-003")]
+            })?;
+        let absorbed: String = merge.get::<_, Option<String>>(1).unwrap_or_default();
+        let members: Value = merge.get(2);
+        let done = tx
+            .query_opt(
+                &format!("SELECT 1 FROM {s}.identity_merges WHERE workspace = $1 AND action = 'unmerge' AND rule = $2"),
+                &[&workspace, &format!("merge:{merge_id}")],
+            )
+            .map_err(|e| fail("read log", &e))?;
+        if done.is_some() {
+            return Err(vec![invalid(format!(
+                "merge {merge_id} was already undone"
+            ))]);
+        }
+        let mut found: Vec<(String, String)> = Vec::new();
+        let mut now_in = std::collections::BTreeSet::new();
+        for m in members.as_array().into_iter().flatten() {
+            let (Some(source), Some(record)) = (m[0].as_str(), m[1].as_str()) else {
+                continue;
+            };
+            if let Some(r) = tx
+                .query_opt(
+                    &format!("SELECT profile_id FROM {s}.customer_records WHERE workspace = $1 AND source = $2 AND record_id = $3"),
+                    &[&workspace, &source, &record],
+                )
+                .map_err(|e| fail("read record", &e))?
+            {
+                now_in.insert(r.get::<_, String>(0));
+                found.push((source.to_owned(), record.to_owned()));
+            }
+        }
+        if found.is_empty() {
+            return Err(vec![invalid("the records of this merge no longer exist")]);
+        }
+        if now_in.len() != 1 {
+            return Err(vec![invalid(
+                "the records of this merge now sit in different profiles; undo the later merges first",
+            )]);
+        }
+        let other = now_in.into_iter().next().unwrap_or_default();
+        if other == absorbed {
+            return Err(vec![invalid(format!(
+                "merge {merge_id} was already undone"
+            ))]);
+        }
+        for (source, record) in &found {
+            tx.execute(
+                &format!("UPDATE {s}.customer_records SET profile_id = $4 WHERE workspace = $1 AND source = $2 AND record_id = $3"),
+                &[&workspace, source, record, &absorbed],
+            )
+            .map_err(|e| fail("move record", &e))?;
+        }
+        tx.execute(
+            &format!("DELETE FROM {s}.profile_aliases WHERE workspace = $1 AND alias_id = $2"),
+            &[&workspace, &absorbed],
+        )
+        .map_err(|e| fail("remove alias", &e))?;
+        let (lo, hi) = if absorbed < other {
+            (&absorbed, &other)
+        } else {
+            (&other, &absorbed)
+        };
+        tx.execute(
+            &format!("INSERT INTO {s}.identity_separations (workspace, a, b, actor, reason) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING"),
+            &[&workspace, lo, hi, &actor, &reason.trim()],
+        )
+        .map_err(|e| fail("separate", &e))?;
+        rebuild_profile(&mut tx, &s, workspace, &absorbed)?;
+        rebuild_profile(&mut tx, &s, workspace, &other)?;
+        let moved: Vec<Value> = found.iter().map(|(a, b)| json!([a, b])).collect();
+        tx.execute(
+            &format!("INSERT INTO {s}.identity_merges (workspace, action, rule, survivor, absorbed, members) VALUES ($1, 'unmerge', $2, $3, $4, $5)"),
+            &[&workspace, &format!("merge:{merge_id}"), &other, &absorbed, &Value::Array(moved)],
+        )
+        .map_err(|e| fail("log unmerge", &e))?;
+        tx.commit().map_err(|e| fail("commit", &e))?;
+        Ok(json!({"merge": merge_id, "restored": absorbed, "from": other, "records": found.len()}))
+    }
 }
 
 #[cfg(test)]

@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 141 of 602 points (25 stories done, 40 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 141 of 602 points (25 stories done, 41 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -240,7 +240,7 @@ Decide which records are the same person, show why, and allow undoing it.
 | E21-4 | Survivorship rules per attribute (most recent, most trusted source) | 8 | M2 | Winning source recorded for every attribute | partial: per-attribute rules (recent = default, trusted = source order with fallback to newest; nulls never win), saved per workspace via GET/PUT /v1/identity/survivorship (engineer role, audited), winning source and record kept per attribute and returned as provenance on GET /v1/customers/{id}/identity; tested with bad rules, fallback and workspace isolation. Not yet: rules apply when a profile is next resolved (no bulk recompute), no console editor, no per-attribute 'most complete' strategy |
 | E21-5 | Probabilistic matching: scored comparisons, auto-merge and review thresholds | 13 | M3 | Precision and recall reported on a labelled set |  |
 | E21-6 | Review queue: candidate pairs with evidence; approve or reject | 8 | M3 | Decisions feed back into matching |  |
-| E21-7 | Unmerge with audit and deterministic replay | 8 | M3 | Merge then unmerge returns the original profiles |  |
+| E21-7 | Unmerge with audit and deterministic replay | 8 | M3 | Merge then unmerge returns the original profiles | partial: POST /v1/identity/merges/{id}/unmerge (engineer, audited identity.unmerge, reason of 8+ characters) moves the records the absorbed profile held at merge time back to its old id, removes the alias, rebuilds both profiles from their records by the survivorship rules, stores the pair in identity_separations (migration 27) so matching never merges them again, and logs an unmerge line naming the merge; merge ids are in the identity decisions. Tested: merge, unmerge returns the original profiles with their own values, a second unmerge and a re-resolve both refused or blocked. Limits: refused when the records have since moved to different profiles (undo later merges first); records that joined after the merge stay with the survivor; aliases that were re-pointed during the merge are not split; no console view; replay of a whole history is not built. |
 | E21-8 | Match rules console: rules, thresholds, test on a sample, statistics | 8 | M3 | Rule change shows its effect before publishing |  |
 | E21-9 | Quality gate: precision and recall on a labelled dataset in CI | 5 | M4 | Regression below threshold fails the build |  |
 | E21-10 | Scale test: 10M identities, incremental batch | 5 | M4 | Time and memory published |  |
