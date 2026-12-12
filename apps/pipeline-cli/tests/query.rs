@@ -179,3 +179,147 @@ fn filters_count_the_right_profiles_and_stay_in_their_workspace() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+fn sorted_ids(
+    c: &mut Control,
+    sort: &control::query::Sort,
+    filter: Option<&Value>,
+    size: i64,
+) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = c
+            .search_customers("acme", filter, sort, size, cursor.as_deref(), false)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        seen.extend(page.profiles.iter().map(|p| p.id.clone()));
+        match page.next {
+            Some(n) => cursor = Some(n),
+            None => return seen,
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn search_pages_in_a_stable_order_with_nulls_and_ties() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_srch_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    // 30 profiles: values repeat (ties), every fifth has no lifetime value.
+    for i in 0..30 {
+        let mut a = json!({"city": format!("city{}", i % 4), "country": "IN"});
+        if i % 5 != 0 {
+            a["lifetime_value"] = json!((i % 7) * 100);
+        }
+        put(&mut c, "acme", &format!("p{i:02}"), &a);
+    }
+    put(&mut c, "other", "zz", &json!({"city": "x"}));
+    let asc = control::query::Sort {
+        field: "lifetime_value".into(),
+        descending: false,
+    };
+    let desc = control::query::Sort {
+        field: "lifetime_value".into(),
+        descending: true,
+    };
+    let by_id = control::query::Sort {
+        field: "profile_id".into(),
+        descending: false,
+    };
+
+    // Whatever the page size, paging returns every profile once, in one order.
+    let whole = sorted_ids(&mut c, &asc, None, 500);
+    assert_eq!(whole.len(), 30);
+    for size in [1, 4, 7, 29, 30] {
+        assert_eq!(
+            sorted_ids(&mut c, &asc, None, size),
+            whole,
+            "asc, pages of {size}"
+        );
+    }
+    let whole_desc = sorted_ids(&mut c, &desc, None, 500);
+    for size in [1, 3, 8] {
+        assert_eq!(
+            sorted_ids(&mut c, &desc, None, size),
+            whole_desc,
+            "desc, pages of {size}"
+        );
+    }
+    // Missing values come last in both directions; ties break on the id.
+    assert!(
+        whole[24..]
+            .iter()
+            .all(|id| id[1..].parse::<u32>().unwrap() % 5 == 0),
+        "nulls last: {whole:?}"
+    );
+    assert!(
+        whole_desc[24..]
+            .iter()
+            .all(|id| id[1..].parse::<u32>().unwrap() % 5 == 0)
+    );
+    assert_eq!(
+        sorted_ids(&mut c, &by_id, None, 7)[..3],
+        ["p00", "p01", "p02"]
+    );
+
+    // A filter narrows it, and the total is exact and ignores paging.
+    let f = json!({"field": "city", "op": "eq", "value": "city1"});
+    let page = c
+        .search_customers("acme", Some(&f), &by_id, 2, None, true)
+        .unwrap();
+    assert_eq!((page.profiles.len(), page.total), (2, Some(8)));
+    assert_eq!(sorted_ids(&mut c, &asc, Some(&f), 3).len(), 8);
+
+    // A cursor belongs to its sort; nonsense is refused; PII cannot be sorted on.
+    let first = c
+        .search_customers("acme", None, &asc, 2, None, false)
+        .unwrap();
+    let cursor = first.next.unwrap();
+    assert!(
+        c.search_customers("acme", None, &desc, 2, Some(&cursor), false)
+            .is_err()
+    );
+    assert!(
+        c.search_customers("acme", None, &asc, 2, Some("not-hex"), false)
+            .is_err()
+    );
+    assert!(
+        c.search_customers(
+            "acme",
+            None,
+            &control::query::Sort {
+                field: "email".into(),
+                descending: false
+            },
+            2,
+            None,
+            false
+        )
+        .is_err()
+    );
+    assert!(
+        c.search_customers(
+            "acme",
+            None,
+            &control::query::Sort {
+                field: "nope".into(),
+                descending: false
+            },
+            2,
+            None,
+            false
+        )
+        .is_err()
+    );
+
+    drop(c);
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

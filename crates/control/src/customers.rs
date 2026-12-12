@@ -275,10 +275,10 @@ pub struct Page {
     pub next: Option<String>,
 }
 
-const COLUMNS: &str =
+pub(crate) const COLUMNS: &str =
     "workspace, profile_id, attributes, version, synthetic, created_at, updated_at";
 
-fn profile_row(row: &postgres::Row) -> Profile {
+pub(crate) fn profile_row(row: &postgres::Row) -> Profile {
     let attributes: Value = row.get(2);
     Profile {
         workspace: row.get(0),

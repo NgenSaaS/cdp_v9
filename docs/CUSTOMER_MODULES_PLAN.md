@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 90 of 602 points (17 stories done, 23 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 90 of 602 points (17 stories done, 24 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -267,7 +267,7 @@ Find any customer or group of customers, quickly and safely.
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
 | E23-1 | Query model: nested AND/OR filters as JSON compiled to parameterised SQL over an allow-list of fields | 8 | M3 | No SQL built by string concatenation; fuzz tests | done: crates/control query.rs: nested and/or/not filters as JSON over the 17 model fields, operators eq ne gt gte lt lte in contains starts_with is_null, compiled to one SQL condition; field names come only from the model's static list and every value is a bound, typed parameter (never in the SQL text; LIKE wildcards escaped); limits of 6 levels, 100 conditions, 500 list values; personal-data fields can only be tested for presence unless the caller may reveal. Tested: unit tests, a seeded fuzz of 20,000 random filters (no panic, no value in the SQL, placeholders match parameters) and, against PostgreSQL, correct counts, workspace isolation and 300 random filters all accepted by the database. No endpoint yet (E23-2); no index tuning, so speed at 10M is E23-7 |
-| E23-2 | /v1/customers/search: cursor pagination, sorting, count estimate | 8 | M3 | Stable ordering across pages |  |
+| E23-2 | /v1/customers/search: cursor pagination, sorting, count estimate | 8 | M3 | Stable ordering across pages | partial: POST /v1/customers/search: E23-1 filter, sort on any non-personal field or the id, limit up to 500, opaque cursor tied to its sort, optional exact total; results masked. Order is total (ties break on the id, missing values last both ways); tested by paging a 30-profile set with repeats and gaps at sizes 1 to 30 and comparing with the one-page order, plus filtered paging, workspace isolation and refusals. Not yet: the total is an exact count, not an estimate, so it is slow at 10M (E23-7); no index tuned for sorts; no revealing filter for admins |
 | E23-3 | Saved searches | 3 | M3 | Owner and shared visibility |  |
 | E23-4 | Console: result table with virtual scrolling, filter builder, column chooser | 13 | M3 | 10,000 rows scroll smoothly |  |
 | E23-5 | Export as an async job with approval, PII policy and expiring download | 8 | M3 | Masked unless the role allows; audited |  |
