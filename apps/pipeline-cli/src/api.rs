@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 110] = [
+pub const ROUTES: [Route; 111] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -397,6 +397,7 @@ pub const ROUTES: [Route; 110] = [
         Some("backfill.request"),
     ),
     route("get", "/v1/backfills", Permission::Read, None),
+    route("get", "/v1/quality/profile", Permission::Read, None),
     route(
         "post",
         "/v1/backfills/{id}/decision",
@@ -741,6 +742,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/identity/merges/{id}/unmerge", post(unmerge))
         .route("/v1/exports", get(list_exports).post(create_export))
         .route("/v1/backfills", get(list_backfills).post(request_backfill))
+        .route("/v1/quality/profile", get(quality_profile))
         .route("/v1/backfills/{id}/decision", post(decide_backfill))
         .route("/v1/exports/{id}", get(get_export))
         .route("/v1/exports/{id}/decision", post(decide_export))
@@ -3424,6 +3426,19 @@ async fn get_export(
     let workspace = workspace(params.workspace);
     Ok(ok(with_control(&state, move |c| {
         c.export_job(&workspace, id)
+    })
+    .await?))
+}
+
+/// Profiles the workspace's customer attributes from a bounded sample (E22-7).
+async fn quality_profile(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let sample = params.limit.unwrap_or(control::profile::DEFAULT_SAMPLE);
+    Ok(ok(with_control(&state, move |c| {
+        c.profile_attributes(&workspace, sample)
     })
     .await?))
 }

@@ -6240,6 +6240,16 @@
           }
         }
       }
+    },
+    "/v1/quality/profile": {
+      "get": {
+        "summary": "Profile of the workspace's customer attributes (non-null, distinct, top values, number and date shape) from a bounded sample; personal attributes get counts only",
+        "responses": {
+          "200": {
+            "description": "Per attribute figures and how large the sample was"
+          }
+        }
+      }
     }
   },
   "components": {
