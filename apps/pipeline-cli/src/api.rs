@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 41] = [
+pub const ROUTES: [Route; 44] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -157,6 +157,19 @@ pub const ROUTES: [Route; 41] = [
         Some("customer.batch"),
     ),
     route("get", "/v1/customers/{id}/events", Permission::Read, None),
+    route("get", "/v1/sources/{name}/mapping", Permission::Read, None),
+    route(
+        "put",
+        "/v1/sources/{name}/mapping",
+        Permission::SourceManage,
+        Some("mapping.put"),
+    ),
+    route(
+        "get",
+        "/v1/sources/{name}/mapping/versions",
+        Permission::Read,
+        None,
+    ),
     route(
         "post",
         "/v1/sources/{name}/ingestion/plan",
@@ -388,6 +401,11 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/events", post(append_events))
         .route("/v1/customers/batch", post(batch_customers))
         .route("/v1/customers/{id}/events", get(customer_events))
+        .route(
+            "/v1/sources/{name}/mapping",
+            get(get_mapping).put(put_mapping),
+        )
+        .route("/v1/sources/{name}/mapping/versions", get(mapping_versions))
         .route("/v1/sources/{name}/ingestion/plan", post(plan_ingestion))
         .route(
             "/v1/sources/{name}/ingestion/promote",
@@ -841,6 +859,8 @@ struct SourceParams {
     workspace: Option<String>,
     /// Schema discovery: only this database schema.
     schema: Option<String>,
+    /// Mapping: this version instead of the latest.
+    version: Option<i32>,
 }
 
 fn no_source(name: &str) -> ApiError {
@@ -1162,16 +1182,12 @@ async fn batch_customers(
     Ok(with_detail(ok(result), detail))
 }
 
-async fn plan_ingestion(
-    State(state): State<Shared>,
-    Path(name): Path<String>,
-    Query(params): Query<SourceParams>,
-    body: String,
-) -> ApiResult {
-    let document = body_json(&body, "PLAT-ING-001")?;
-    let bad = |message: &str| {
-        ApiError::from(Diagnostic::invalid("ingestion", message).with_code("PLAT-ING-001"))
-    };
+fn mapping_parts(
+    document: &Value,
+    code: &'static str,
+) -> Result<(String, serde_json::Map<String, Value>), ApiError> {
+    let bad =
+        |message: &str| ApiError::from(Diagnostic::invalid("mapping", message).with_code(code));
     let id_column = document
         .get("id_column")
         .and_then(Value::as_str)
@@ -1182,6 +1198,96 @@ async fn plan_ingestion(
         .and_then(Value::as_object)
         .cloned()
         .ok_or_else(|| bad("the body needs mapping: {attribute: source column}"))?;
+    Ok((id_column, mapping))
+}
+
+async fn put_mapping(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-MAP-001")?;
+    let (id_column, mapping) = mapping_parts(&document, "PLAT-MAP-001")?;
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let (saved, created) = blocking({
+        let state = state.clone();
+        move || {
+            state
+                .pool
+                .with(|c| Ok(c.put_mapping(&workspace, &name, &id_column, &mapping)))
+                .map_err(ApiError::from)?
+                .map_err(ApiError::from)
+        }
+    })
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok(with_detail(
+        (status, axum::Json(saved.view())).into_response(),
+        format!("{detail} v{}", saved.version),
+    ))
+}
+
+async fn get_mapping(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let version = params.version;
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.mapping(&workspace, &name, version)
+    })
+    .await?;
+    found.map_or_else(
+        || {
+            Err(
+                Diagnostic::invalid("mapping", format!("no mapping for '{name}'"))
+                    .with_code("PLAT-CTL-003")
+                    .into(),
+            )
+        },
+        |m| Ok(ok(m.view())),
+    )
+}
+
+async fn mapping_versions(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let list = with_control(&state, move |c| c.mapping_versions(&workspace, &name)).await?;
+    Ok(ok(Value::Array(
+        list.iter().map(control::mappings::Mapping::view).collect(),
+    )))
+}
+
+async fn plan_ingestion(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ING-001")?;
+    // A mapping in the body is saved first (a new version only if it
+    // differs); without one, the stored version in `mapping_version`, or the
+    // latest, is used.
+    let inline = if document.get("mapping").is_some() {
+        Some(mapping_parts(&document, "PLAT-ING-001")?)
+    } else {
+        None
+    };
+    let wanted = document
+        .get("mapping_version")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok());
     let landing_secret = document
         .get("landing_secret")
         .and_then(Value::as_str)
@@ -1190,7 +1296,7 @@ async fn plan_ingestion(
     let workspace = workspace(params.workspace);
     let state2 = state.clone();
     let ws_name = workspace.clone();
-    let (pipeline, table) = blocking({
+    let (pipeline, table, version) = blocking({
         let name = name.clone();
         move || {
             let source = state2
@@ -1198,6 +1304,28 @@ async fn plan_ingestion(
                 .with(|c| c.source(&workspace, &name))
                 .map_err(ApiError::from)?
                 .ok_or_else(|| no_source(&name))?;
+            let stored = if let Some((id_column, mapping)) = inline {
+                state2
+                    .pool
+                    .with(|c| Ok(c.put_mapping(&workspace, &name, &id_column, &mapping)))
+                    .map_err(ApiError::from)?
+                    .map_err(ApiError::from)?
+                    .0
+            } else {
+                state2
+                    .pool
+                    .with(|c| c.mapping(&workspace, &name, wanted))
+                    .map_err(ApiError::from)?
+                    .ok_or_else(|| {
+                        ApiError::from(
+                            Diagnostic::invalid(
+                                "ingestion",
+                                "no mapping: save one with PUT /v1/sources/{name}/mapping or send it in the body",
+                            )
+                            .with_code("PLAT-ING-001"),
+                        )
+                    })?
+            };
             let table = state2
                 .pool
                 .with(|c| c.ensure_landing(&workspace, &name))
@@ -1206,13 +1334,17 @@ async fn plan_ingestion(
                 &workspace,
                 &name,
                 &source,
-                &id_column,
-                &mapping,
+                &stored.id_column,
+                &stored.mapping,
                 &landing_secret,
                 &table,
             )
             .map_err(ApiError::from)?;
-            Ok((doc, table))
+            state2
+                .pool
+                .with(|c| c.mark_mapping_used(&workspace, &name, stored.version))
+                .map_err(ApiError::from)?;
+            Ok((doc, table, stored.version))
         }
     })
     .await?;
@@ -1220,8 +1352,8 @@ async fn plan_ingestion(
         ApiError::from(Diagnostic::invalid("ingestion", e.to_string()).with_code("PLAT-ING-001"))
     })?;
     Ok(with_detail(
-        ok(json!({ "pipeline": yaml, "landing_table": table })),
-        format!("{ws_name}/{name}"),
+        ok(json!({ "pipeline": yaml, "landing_table": table, "mapping_version": version })),
+        format!("{ws_name}/{name} mapping v{version}"),
     ))
 }
 

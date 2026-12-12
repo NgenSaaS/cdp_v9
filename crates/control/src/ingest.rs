@@ -36,6 +36,30 @@ pub fn landing_table(workspace: &str, source: &str) -> String {
     name
 }
 
+/// Everything wrong with a mapping, before any data moves (E20-2): a profile
+/// id that is not a column, nothing mapped, an attribute the customer model
+/// does not have, or a source column that is not a plain column name.
+#[must_use]
+pub fn check_mapping(id_column: &str, mapping: &Map<String, Value>) -> Vec<Diagnostic> {
+    let mut problems = Vec::new();
+    if !identifier(id_column) {
+        problems.push(invalid("id_column: not a column name"));
+    }
+    if mapping.is_empty() {
+        problems.push(invalid("mapping: map at least one attribute"));
+    }
+    for (attribute, column) in mapping {
+        if !ATTRIBUTES.iter().any(|(n, _, _)| n == attribute) {
+            problems.push(invalid(format!(
+                "mapping: '{attribute}' is not in the customer model v1"
+            )));
+        } else if !column.as_str().is_some_and(identifier) {
+            problems.push(invalid(format!("mapping.{attribute}: not a column name")));
+        }
+    }
+    problems
+}
+
 /// The pipeline document (as JSON; the caller writes YAML) that loads a
 /// source table into the landing table. `mapping` maps a customer attribute
 /// to the source column that holds it; `id_column` holds the profile id.
@@ -55,17 +79,11 @@ pub fn ingest_pipeline(
     landing_secret: &str,
     landing_table_name: &str,
 ) -> Result<Value, Vec<Diagnostic>> {
-    let mut problems = Vec::new();
+    let mut problems = check_mapping(id_column, mapping);
     if source.connector != "postgresql" || source.config.get("table").is_none() {
         problems.push(invalid(
             "only PostgreSQL sources with a configured table can be ingested so far",
         ));
-    }
-    if !identifier(id_column) {
-        problems.push(invalid("id_column: not a column name"));
-    }
-    if mapping.is_empty() {
-        problems.push(invalid("mapping: map at least one attribute"));
     }
     if !valid_name(landing_secret.replace('.', "-").as_str()) {
         problems.push(invalid("landing_secret: not a secret name"));
@@ -76,10 +94,8 @@ pub fn ingest_pipeline(
         json!({ "expression": format!("cast({id_column} as string)") }),
     );
     for (attribute, column) in mapping {
+        // Unknown attributes and bad column names are already in `problems`.
         let Some((_, kind, _)) = ATTRIBUTES.iter().find(|(n, _, _)| n == attribute) else {
-            problems.push(invalid(format!(
-                "mapping: '{attribute}' is not in the customer model v1"
-            )));
             continue;
         };
         match column.as_str() {
@@ -91,7 +107,7 @@ pub fn ingest_pipeline(
                 };
                 columns.insert(attribute.clone(), expression);
             }
-            _ => problems.push(invalid(format!("mapping.{attribute}: not a column name"))),
+            _ => {}
         }
     }
     if !problems.is_empty() {

@@ -128,6 +128,8 @@ EPICS = [
 
 # Progress: story id -> (state, note). Only what is merged and tested is "done".
 STATUS = {
+    "E20-1": ("done", "customer_mappings: append-only versions per source, id column plus attribute-to-column map; plan records the version used (used_at); GET/PUT mapping and versions endpoints"),
+    "E20-2": ("partial", "mapping checked against the model before storing (every reason listed) and compiled by the ingestion plan; source columns are not yet checked against the source schema; derive and cast transforms beyond the typed casts not yet available"),
     "E19-1": ("partial", "plan endpoint generates a platform/v2 pipeline (source, project, landing sink); run it with the CLI. PostgreSQL sources only; not yet registered or scheduled from the API"),
     "E19-2": ("partial", "promote validates and writes profiles, rejects with reasons, idempotent (tested); full reload of a table, no incremental watermark yet"),
     "E16-1": ("done", "ADR-0013"),

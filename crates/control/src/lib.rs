@@ -32,6 +32,7 @@ pub mod catalog;
 pub mod customers;
 pub mod events;
 pub mod ingest;
+pub mod mappings;
 pub mod metrics;
 pub mod overview;
 pub mod queue;
@@ -293,6 +294,24 @@ CREATE TABLE {s}.customer_rejects (
 ALTER TABLE {s}.customer_rejects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.customer_rejects FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.customer_rejects
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Mapping versions (E20-1): append-only; a version is never rewritten.
+    r"
+CREATE TABLE {s}.customer_mappings (
+    workspace text NOT NULL,
+    source text NOT NULL,
+    version integer NOT NULL,
+    id_column text NOT NULL,
+    mapping jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    used_at timestamptz,
+    PRIMARY KEY (workspace, source, version)
+);
+ALTER TABLE {s}.customer_mappings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.customer_mappings FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.customer_mappings
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
