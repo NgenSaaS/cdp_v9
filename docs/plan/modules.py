@@ -165,7 +165,7 @@ STATUS = {
     "E17-6": ("done", "Overview page: KPI tiles and setup checklist. The activity feed is E17-7"),
     "E18-4": ("partial", "sources list and detail page with test and schema; filters and detail drawer not yet"),
     "E17-2": ("done", "row-level security FORCEd on customer_profiles and data_sources; tested through a raw connection; holds only when the platform connects as an ordinary role, which Overview reports (isolation_enforced)"),
-    "E17-3": ("partial", "customer write (engineer) and pii reveal (admin) done; segment.publish and export not yet"),
+    "E17-3": ("done", "permission matrix: customer write and segment.publish need engineer, pii.reveal and export need admin, a write key (collector) holds none; tested for every role in auth.rs; roles reach the OIDC claim map as before, so no new claims. The two new permissions guard routes that do not exist yet (segments E25, exports E23-5), which must use them; export of unmasked data will also need pii.reveal"),
     "E17-4": ("done", "admin-only reveal with a reason of 8+ characters; denied attempts and reveals are audited; no value in the log"),
 }
 

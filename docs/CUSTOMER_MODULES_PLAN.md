@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 77 of 602 points (15 stories done, 24 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 82 of 602 points (16 stories done, 23 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -178,7 +178,7 @@ The frame around the modules: workspaces, permissions, audit, and the landing pa
 |---|---|---|---|---|---|
 | E17-1 | Navigation config and route guards by permission for the new modules | 3 | M1 | Hidden and blocked for roles without access | done: console navigation filtered by role; Overview, Data Sources routes; jump palette uses the same list |
 | E17-2 | Workspace model: workspace id on every customer-data row; row-level security in PostgreSQL | 8 | M1 | Cross-workspace read impossible in an isolation test | done: row-level security FORCEd on customer_profiles and data_sources; tested through a raw connection; holds only when the platform connects as an ordinary role, which Overview reports (isolation_enforced) |
-| E17-3 | Customer-data permissions (pii.read, pii.reveal, segment.publish, export) added to RBAC and the OIDC role map | 5 | M1 | Permission matrix tested per role | partial: customer write (engineer) and pii reveal (admin) done; segment.publish and export not yet |
+| E17-3 | Customer-data permissions (pii.read, pii.reveal, segment.publish, export) added to RBAC and the OIDC role map | 5 | M1 | Permission matrix tested per role | done: permission matrix: customer write and segment.publish need engineer, pii.reveal and export need admin, a write key (collector) holds none; tested for every role in auth.rs; roles reach the OIDC claim map as before, so no new claims. The two new permissions guard routes that do not exist yet (segments E25, exports E23-5), which must use them; export of unmasked data will also need pii.reveal |
 | E17-4 | Reveal-PII audit: every unmasked read recorded with actor, reason and record | 5 | M1 | Audit chain verifies; reveal without a reason is refused | done: admin-only reveal with a reason of 8+ characters; denied attempts and reveals are audited; no value in the log |
 | E17-5 | Overview API: counts, health and recent activity from real tables | 5 | M1 | No hard-coded numbers; each tile links to its module | done: GET /v1/overview from real tables (profiles, sources, runs, checklist); platform-wide vs workspace counts labelled |
 | E17-6 | Overview page: KPI tiles, activity feed, setup checklist | 5 | M1 | New workspace sees its checklist; numbers match the APIs | done: Overview page: KPI tiles and setup checklist. The activity feed is E17-7 |
