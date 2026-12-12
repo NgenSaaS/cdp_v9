@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 96] = [
+pub const ROUTES: [Route; 99] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -262,6 +262,24 @@ pub const ROUTES: [Route; 96] = [
         "/v1/sources/{name}/mapping/versions",
         Permission::Read,
         None,
+    ),
+    route(
+        "get",
+        "/v1/sources/{name}/mapping/diff",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "get",
+        "/v1/sources/{name}/mapping/impact",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "post",
+        "/v1/sources/{name}/mapping/rollback",
+        Permission::SourceManage,
+        Some("mapping.rollback"),
     ),
     route(
         "post",
@@ -619,6 +637,12 @@ pub fn router(options: &ApiOptions) -> Router {
             get(get_mapping).put(put_mapping),
         )
         .route("/v1/sources/{name}/mapping/versions", get(mapping_versions))
+        .route("/v1/sources/{name}/mapping/diff", get(mapping_diff))
+        .route("/v1/sources/{name}/mapping/impact", get(mapping_impact))
+        .route(
+            "/v1/sources/{name}/mapping/rollback",
+            post(rollback_mapping),
+        )
         .route("/v1/sources/{name}/mapping/suggest", post(suggest_mapping))
         .route("/v1/sources/{name}/mapping/preview", post(preview_mapping))
         .route(
@@ -2477,6 +2501,85 @@ async fn mapping_versions(
     Ok(ok(Value::Array(
         list.iter().map(control::mappings::Mapping::view).collect(),
     )))
+}
+
+#[derive(serde::Deserialize)]
+struct MappingDiffParams {
+    workspace: Option<String>,
+    from: Option<i32>,
+    to: Option<i32>,
+    version: Option<i32>,
+}
+
+fn version_param(value: Option<i32>, what: &str) -> Result<i32, ApiError> {
+    value.ok_or_else(|| {
+        ApiError::from(
+            Diagnostic::invalid("mapping", format!("{what}: a mapping version number"))
+                .with_code("PLAT-MAP-001"),
+        )
+    })
+}
+
+/// The difference between two mapping versions (E20-6).
+async fn mapping_diff(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<MappingDiffParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let from = version_param(params.from, "from")?;
+    let to = version_param(params.to, "to")?;
+    let out = with_control(&state, move |c| c.mapping_diff(&workspace, &name, from, to)).await?;
+    Ok(ok(out))
+}
+
+/// What a rollback to `version` would change and which pipelines read it.
+async fn mapping_impact(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<MappingDiffParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let version = version_param(params.version, "version")?;
+    let out = with_control(&state, move |c| {
+        c.mapping_impact(&workspace, &name, version)
+    })
+    .await?;
+    Ok(ok(out))
+}
+
+/// Goes back to an earlier mapping as a new version; the history stays.
+async fn rollback_mapping(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-MAP-001")?;
+    let version = document
+        .get("version")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok());
+    let version = version_param(version, "version")?;
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}: back to version {version}");
+    let (saved, created) = blocking({
+        let state = state.clone();
+        move || {
+            state
+                .pool
+                .with(|c| Ok(c.rollback_mapping(&workspace, &name, version)))
+                .map_err(ApiError::from)?
+                .map_err(ApiError::from)
+        }
+    })
+    .await?;
+    let mut view = saved.view();
+    view["created"] = json!(created);
+    Ok(with_detail(
+        (StatusCode::OK, axum::Json(view)).into_response(),
+        detail,
+    ))
 }
 
 async fn preview_mapping(
