@@ -105,6 +105,8 @@ pub enum Permission {
     Approve,
     /// Erase a customer from every store (`customer.erase`, E16-9).
     Erase,
+    /// Tune the customer store: build indexes (`customer.index`, E23-7).
+    Tune,
 }
 
 impl Permission {
@@ -120,9 +122,12 @@ impl Permission {
             Self::Register | Self::CustomerWrite | Self::SourceManage | Self::SegmentPublish => {
                 Some(Role::Engineer)
             }
-            Self::Audit | Self::RevealPii | Self::Export | Self::Approve | Self::Erase => {
-                Some(Role::Admin)
-            }
+            Self::Audit
+            | Self::RevealPii
+            | Self::Export
+            | Self::Approve
+            | Self::Erase
+            | Self::Tune => Some(Role::Admin),
         }
     }
 }
@@ -503,6 +508,7 @@ mod tests {
             (Permission::Export, Role::Admin),
             (Permission::Approve, Role::Admin),
             (Permission::Erase, Role::Admin),
+            (Permission::Tune, Role::Admin),
         ] {
             for role in Role::ALL {
                 assert_eq!(

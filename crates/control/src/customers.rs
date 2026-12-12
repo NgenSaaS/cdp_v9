@@ -74,6 +74,18 @@ thread_local! {
     static CUSTOM: std::cell::RefCell<Vec<(String, Kind)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// The attributes that have a stored, indexed column (E23-7), loaded by [`Control::scope`].
+    /// A comparison on a plain column can use an index under row-level security; one on
+    /// `attributes ->> 'x'` cannot, because that operator is not leakproof.
+    static INDEXED: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// Whether the attribute has an indexed column.
+pub(crate) fn is_indexed(name: &str) -> bool {
+    INDEXED.with(|i| i.borrow().contains(name))
+}
+
 pub(crate) fn set_custom_fields(fields: Vec<(String, Kind)>) {
     CUSTOM.with(|c| *c.borrow_mut() = fields);
 }
@@ -397,6 +409,8 @@ impl Control {
                 })
                 .collect(),
         );
+        let indexed = self.indexed_attributes()?;
+        INDEXED.with(|i| *i.borrow_mut() = indexed.into_iter().collect());
         Ok(())
     }
 
