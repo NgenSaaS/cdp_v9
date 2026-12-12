@@ -695,6 +695,25 @@ CREATE POLICY workspace_isolation ON {s}.audience_changes
 ALTER TABLE {s}.data_sources ADD COLUMN freshness_sla_hours integer
     CHECK (freshness_sla_hours IS NULL OR freshness_sla_hours BETWEEN 1 AND 720);
 ",
+    // Unmerge (E21-7): two profiles an operator separated are never merged
+    // again by matching. The pair is stored with the smaller id first.
+    r"
+CREATE TABLE {s}.identity_separations (
+    workspace text NOT NULL,
+    a text NOT NULL,
+    b text NOT NULL,
+    actor text NOT NULL,
+    reason text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, a, b),
+    CHECK (a < b)
+);
+ALTER TABLE {s}.identity_separations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.identity_separations FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.identity_separations
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {

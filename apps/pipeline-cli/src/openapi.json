@@ -4534,6 +4534,16 @@
         }
       }
     },
+    "/v1/identity/merges/{id}/unmerge": {
+      "post": {
+        "summary": "Undo one merge from the decision log; the records go back to the absorbed profile and the pair is not merged again (audited; body: reason)",
+        "responses": {
+          "200": {
+            "description": "The restored profile id and how many records moved"
+          }
+        }
+      }
+    },
     "/v1/quality/results": {
       "get": {
         "summary": "Quality rule outcomes per run (checked, failed, pass rate) from each run's evidence, with a trend per rule",

@@ -369,3 +369,85 @@ fn survivorship_rules_pick_each_attribute_and_record_where_it_came_from() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn a_merge_can_be_undone_and_stays_undone() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = format!("cdp_it_unm_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let ws = "acme";
+    c.resolve_record(
+        ws,
+        "crm",
+        "1",
+        &attrs(&[("email", "a@x.test"), ("city", "Rome")]),
+    )
+    .unwrap();
+    c.resolve_record(
+        ws,
+        "shop",
+        "2",
+        &attrs(&[("phone", "+44 20 7946 0958"), ("city", "Oslo")]),
+    )
+    .unwrap();
+    assert_eq!(c.identity_stats(ws).unwrap().profiles, 2);
+    // A third record carries both keys and joins the two.
+    let bridge = attrs(&[
+        ("email", "a@x.test"),
+        ("phone", "020 7946 0958"),
+        ("country", "GB"),
+    ]);
+    c.resolve_record(ws, "web", "3", &bridge).unwrap();
+    assert_eq!(c.identity_stats(ws).unwrap().profiles, 1);
+    let who = c.identity_of(ws, "crm:1").unwrap().unwrap();
+    let merge = who["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["action"] == "merge" && d["absorbed"] == "shop:2")
+        .expect("the merge is logged");
+    let id = merge["id"].as_i64().unwrap();
+
+    // A short reason and an unknown merge are refused.
+    assert!(c.unmerge(ws, id, "ops", "no").is_err());
+    assert!(
+        c.unmerge(ws, 999_999, "ops", "wrong customer merged")
+            .is_err()
+    );
+
+    let out = c.unmerge(ws, id, "ops", "wrong customer merged").unwrap();
+    assert_eq!(out["restored"], "shop:2");
+    // The original profile of the shop record is back, with its own values.
+    let shop = c.profile(ws, "shop:2").unwrap().unwrap();
+    assert_eq!(shop.attributes["city"], "Oslo");
+    let crm = c.profile(ws, "crm:1").unwrap().unwrap();
+    assert_eq!(crm.attributes["city"], "Rome");
+    assert_eq!(c.identity_stats(ws).unwrap().profiles, 2);
+    // The decision log says so, and it cannot be done twice.
+    let who = c.identity_of(ws, "crm:1").unwrap().unwrap();
+    assert!(
+        who["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["action"] == "unmerge")
+    );
+    assert!(c.unmerge(ws, id, "ops", "wrong customer merged").is_err());
+    // Matching does not put them back together.
+    let r = c.resolve_record(ws, "web", "3", &bridge).unwrap();
+    assert_eq!(r.profile_id, "crm:1");
+    assert!(r.merged.is_empty(), "{:?}", r.merged);
+    assert!(
+        r.blocked.iter().any(|b| b.contains("separated")),
+        "{:?}",
+        r.blocked
+    );
+    assert_eq!(c.identity_stats(ws).unwrap().profiles, 2);
+    drop(c);
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}

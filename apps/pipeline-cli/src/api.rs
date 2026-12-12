@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 99] = [
+pub const ROUTES: [Route; 100] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -364,6 +364,12 @@ pub const ROUTES: [Route; 99] = [
         "/v1/sources/{name}/rules",
         Permission::SourceManage,
         Some("source.rules"),
+    ),
+    route(
+        "post",
+        "/v1/identity/merges/{id}/unmerge",
+        Permission::CustomerWrite,
+        Some("identity.unmerge"),
     ),
     route("get", "/v1/quality/results", Permission::Read, None),
     route("get", "/v1/quality/failed", Permission::Read, None),
@@ -682,6 +688,7 @@ pub fn router(options: &ApiOptions) -> Router {
             "/v1/sources/{name}/rules",
             get(get_source_rules).put(put_source_rules),
         )
+        .route("/v1/identity/merges/{id}/unmerge", post(unmerge))
         .route("/v1/quality/results", get(quality_results))
         .route("/v1/quality/failed", get(failed_records))
         .route("/v1/quality/failed/{id}/dismiss", post(dismiss_failed))
@@ -3144,6 +3151,37 @@ struct ResultsParams {
     source: Option<String>,
     pipeline: Option<String>,
     limit: Option<i64>,
+}
+
+/// Undoes one merge from the decision log (E21-7).
+async fn unmerge(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ID-001")?;
+    let reason = document
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: merge {id}");
+    let me = principal.subject;
+    let out = blocking({
+        let state = state.clone();
+        move || {
+            state
+                .pool
+                .with(|c| Ok(c.unmerge(&workspace, id, &me, &reason)))
+                .map_err(ApiError::from)?
+                .map_err(ApiError::from)
+        }
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
 }
 
 /// Rule outcomes per run, from the evidence each run kept (E22-1).
