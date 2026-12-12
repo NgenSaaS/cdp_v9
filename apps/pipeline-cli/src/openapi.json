@@ -4504,6 +4504,16 @@
         }
       }
     },
+    "/v1/quality/results": {
+      "get": {
+        "summary": "Quality rule outcomes per run (checked, failed, pass rate) from each run's evidence, with a trend per rule",
+        "responses": {
+          "200": {
+            "description": "Runs newest first and a trend per pipeline and rule"
+          }
+        }
+      }
+    },
     "/v1/quality/failed": {
       "get": {
         "summary": "Failed (quarantined) customer records with the rule, the masked value and the source",

@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 95] = [
+pub const ROUTES: [Route; 96] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -347,6 +347,7 @@ pub const ROUTES: [Route; 95] = [
         Permission::SourceManage,
         Some("source.rules"),
     ),
+    route("get", "/v1/quality/results", Permission::Read, None),
     route("get", "/v1/quality/failed", Permission::Read, None),
     route(
         "post",
@@ -657,6 +658,7 @@ pub fn router(options: &ApiOptions) -> Router {
             "/v1/sources/{name}/rules",
             get(get_source_rules).put(put_source_rules),
         )
+        .route("/v1/quality/results", get(quality_results))
         .route("/v1/quality/failed", get(failed_records))
         .route("/v1/quality/failed/{id}/dismiss", post(dismiss_failed))
         .route(
@@ -3031,6 +3033,33 @@ struct FailedParams {
     status: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+struct ResultsParams {
+    workspace: Option<String>,
+    source: Option<String>,
+    pipeline: Option<String>,
+    limit: Option<i64>,
+}
+
+/// Rule outcomes per run, from the evidence each run kept (E22-1).
+async fn quality_results(
+    State(state): State<Shared>,
+    Query(params): Query<ResultsParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(20);
+    let out = with_control(&state, move |c| {
+        c.quality_results(
+            &workspace,
+            params.source.as_deref(),
+            params.pipeline.as_deref(),
+            limit,
+        )
+    })
+    .await?;
+    Ok(ok(out))
 }
 
 async fn failed_records(
