@@ -469,13 +469,14 @@ const ICONS = {
   data: 'M4 6c0-2 16-2 16 0v12c0 2-16 2-16 0zM4 12c0 2 16 2 16 0',
   overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
   sources: 'M12 3v8M8 7l4 4 4-4M5 14h14v6H5zM8 17h.01',
+  ingest: 'M4 18h4V9H4zM10 18h4V5h-4zM16 18h4v-7h-4z',
   quality: 'M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6zM8.5 12l2.5 2.5 4.5-5',
 };
 const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(svgEl('path', { d })); return s; };
 // [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -788,6 +789,52 @@ async function sourceView(name) {
     out, schemaBox, await mappingPanel(name, src.connector, engineer));
 }
 
+// The ingestion monitor (E19-5): what the event collection API took in, per
+// minute, from the same endpoint a script would read.
+const WINDOWS = [['15', 'Last 15 minutes'], ['60', 'Last hour'], ['360', 'Last 6 hours'], ['1440', 'Last 24 hours']];
+
+function ingestChart(series) {
+  const W = 720, H = 180, pad = 40, top = Math.max(1, ...series.map((m) => m.accepted));
+  const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', role: 'img', 'aria-label': 'Events accepted per minute' });
+  svg.append(svgEl('line', { class: 'ax', x1: pad, y1: H - 20, x2: W, y2: H - 20 }));
+  svg.append(svgEl('text', { class: 'ax', x: 0, y: 12 }, n(top) + '/min'));
+  const bw = (W - pad) / series.length;
+  series.forEach((m, i) => {
+    const refused = m.invalid_batches + m.rate_limited;
+    const hh = Math.max(m.accepted ? 2 : 0, (m.accepted / top) * (H - 40));
+    const bar = svgEl('rect', { class: 'bar' + (refused ? ' fail' : ''), x: pad + i * bw + 0.5, y: H - 20 - hh, width: Math.max(1, bw - 1), height: hh });
+    bar.append(svgEl('title', {}, when(m.minute).slice(11, 16) + ': ' + n(m.accepted) + ' accepted, ' + n(m.duplicates) + ' duplicates' + (refused ? ', ' + refused + ' batches refused' : '')));
+    svg.append(bar);
+    if (!m.accepted && refused) svg.append(svgEl('rect', { class: 'bar fail', x: pad + i * bw + 0.5, y: H - 24, width: Math.max(1, bw - 1), height: 4 }));
+  });
+  svg.append(svgEl('text', { class: 'ax', x: pad, y: H - 5 }, when(series[0].minute).slice(11, 16)), svgEl('text', { class: 'ax', x: W - 36, y: H - 5 }, when(series[series.length - 1].minute).slice(11, 16)));
+  return svg;
+}
+
+async function ingestionView(minutes) {
+  const m = WINDOWS.some(([v]) => v === minutes) ? minutes : '60';
+  const mon = await get(ws('/v1/ingestion/monitor?minutes=' + m));
+  const picker = h('select', { 'aria-label': 'Window' }, WINDOWS.map(([v, label]) => h('option', { value: v, selected: v === m }, label)));
+  picker.addEventListener('change', () => { location.hash = '#/ingestion/' + picker.value; });
+  const t = mon.totals;
+  const lag = mon.lag_seconds == null ? 'no events yet' : mon.lag_seconds < 90 ? mon.lag_seconds + ' s' : Math.round(mon.lag_seconds / 60) + ' min';
+  const card = (label, value, note) => h('div', { class: 'kpi' }, h('div', { class: 'l' }, label), h('div', { class: 'v' }, value), h('div', { class: 'd' }, note));
+  view.replaceChildren(h('h1', {}, 'Data Ingestion'),
+    h('p', { class: 'lead' }, 'Events taken in by the collection API. Collection is synchronous, so a batch is stored or refused and nothing waits: there is no backlog. Streaming sources will add their own lag here.'),
+    h('div', { class: 'row' }, picker),
+    h('div', { class: 'grid g3' },
+      card('Accepted', n(t.accepted), n(t.duplicates) + ' duplicates dropped'),
+      card('Throughput', mon.avg_events_per_sec + '/s', 'peak minute ' + mon.peak_minute_events_per_sec + '/s'),
+      card('Refused', n(t.invalid_batches + t.rate_limited), n(t.invalid_batches) + ' invalid · ' + n(t.rate_limited) + ' rate limited'),
+      card('Lag', lag, mon.last_event_at ? 'last event ' + when(mon.last_event_at) : 'nothing received'),
+      card('Batches', n(t.batches), 'in the window')),
+    h('div', { class: 'pn' }, h('h3', {}, 'Events accepted per minute'), h('div', { class: 'pb' }, ingestChart(mon.per_minute))),
+    mon.senders.length ? table(['Sender', 'Channel', 'Accepted', 'Duplicates', 'Invalid', 'Rate limited', 'Last seen'],
+      mon.senders.map((x) => ({ cells: [x.actor, x.channel, n(x.accepted), n(x.duplicates), n(x.invalid_batches), n(x.rate_limited), when(x.last_at)] })))
+      : h('div', { class: 'empty' }, 'Nothing was received in this window.'));
+  timer = setTimeout(route, 10000);
+}
+
 // Data quality (E22-5): the scores for a source, the rules switched on for it
 // and the records that failed. Reasons and values come masked from the API.
 const DIMENSIONS = [['validity', 'Validity'], ['completeness', 'Completeness'], ['uniqueness', 'Uniqueness'], ['consistency', 'Consistency'], ['freshness', 'Freshness']];
@@ -875,7 +922,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'overview' ? '#/overview' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : '#/';
   markNav(section);
   loading();
   try {
@@ -886,6 +933,7 @@ async function route() {
     else if (parts[0] === 'datasets') { crumbs(['Data', '#/datasets'], ['Datasets']); await datasetsView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
+    else if (parts[0] === 'ingestion') { crumbs(['Data management', '#/sources'], ['Data Ingestion']); await ingestionView(parts[1]); }
     else if (parts[0] === 'quality') { crumbs(['Data management', '#/sources'], ['Data Quality']); await qualityView(parts[1]); }
     else if (parts[0] === 'sources') { crumbs(['Data management', '#/sources'], ['Data Sources']); await sourcesView(); }
     else if (parts[0] === 'runs') { crumbs(['Workspace', '#/'], ['Runs']); await runsView(new URLSearchParams((parts[1] || '').replace(/^\?/, '')).get('p')); }

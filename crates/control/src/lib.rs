@@ -33,6 +33,7 @@ pub mod customers;
 pub mod events;
 pub mod identity;
 pub mod ingest;
+pub mod ingestlog;
 pub mod mappings;
 pub mod metrics;
 pub mod normalise;
@@ -462,6 +463,28 @@ CREATE TABLE {s}.write_keys (
     revoked_at timestamptz
 );
 CREATE INDEX write_keys_workspace ON {s}.write_keys (workspace, created_at DESC);
+",
+    // What each ingestion channel took in, per minute and sender (E19-5).
+    r"
+CREATE TABLE {s}.ingest_stats (
+    workspace text NOT NULL,
+    minute timestamptz NOT NULL,
+    channel text NOT NULL,
+    actor text NOT NULL,
+    batches bigint NOT NULL DEFAULT 0,
+    accepted bigint NOT NULL DEFAULT 0,
+    duplicates bigint NOT NULL DEFAULT 0,
+    invalid_batches bigint NOT NULL DEFAULT 0,
+    rate_limited bigint NOT NULL DEFAULT 0,
+    refused_events bigint NOT NULL DEFAULT 0,
+    last_at timestamptz NOT NULL,
+    PRIMARY KEY (workspace, minute, channel, actor)
+);
+ALTER TABLE {s}.ingest_stats ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.ingest_stats FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.ingest_stats
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 

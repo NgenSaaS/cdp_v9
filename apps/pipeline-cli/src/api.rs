@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 61] = [
+pub const ROUTES: [Route; 62] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -212,6 +212,7 @@ pub const ROUTES: [Route; 61] = [
     route("get", "/v1/customers/{id}/identity", Permission::Read, None),
     route("get", "/v1/identity/stats", Permission::Read, None),
     route("get", "/v1/sources/{name}/quality", Permission::Read, None),
+    route("get", "/v1/ingestion/monitor", Permission::Read, None),
     route("get", "/v1/write-keys", Permission::SourceManage, None),
     route(
         "post",
@@ -494,6 +495,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/{id}/identity", get(customer_identity))
         .route("/v1/identity/stats", get(identity_stats))
         .route("/v1/sources/{name}/quality", get(source_quality))
+        .route("/v1/ingestion/monitor", get(ingestion_monitor))
         .route(
             "/v1/write-keys",
             get(list_write_keys).post(create_write_key),
@@ -1229,6 +1231,7 @@ fn body_json(body: &str, code: &str) -> Result<Value, ApiError> {
     })
 }
 
+#[allow(clippy::too_many_lines)] // one request: parse, scope, limit, store, record
 async fn append_events(
     State(state): State<Shared>,
     Extension(principal): Extension<Principal>,
@@ -1264,6 +1267,7 @@ async fn append_events(
             source: text("source"),
         });
     }
+    let actor = principal.subject.clone();
     let mut workspace = workspace(params.workspace.clone());
     if let Some(only) = &principal.workspace {
         // A write key writes to its own workspace and no other.
@@ -1300,15 +1304,61 @@ async fn append_events(
             if let Ok(value) = header::HeaderValue::from_str(&wait.to_string()) {
                 response.headers_mut().insert(header::RETRY_AFTER, value);
             }
+            let refused = i64::try_from(events.len()).unwrap_or(0);
+            let _ = with_control(&state, {
+                let (workspace, actor) = (workspace.clone(), actor.clone());
+                move |c| {
+                    c.record_ingest(
+                        &workspace,
+                        "events_api",
+                        &actor,
+                        control::ingestlog::Delta {
+                            batches: 1,
+                            rate_limited: 1,
+                            refused_events: refused,
+                            ..Default::default()
+                        },
+                    )
+                }
+            })
+            .await;
             return Ok(response);
         }
     }
     let state2 = state.clone();
     let ws_name = workspace.clone();
+    let count = i64::try_from(events.len()).unwrap_or(0);
     let done = blocking(move || {
         state2
             .pool
-            .with(|c| Ok(c.append_events(&workspace, &events)))
+            .with(|c| {
+                let result = c.append_events(&workspace, &events);
+                // What was taken in, or why not, goes to the monitor. A record
+                // that cannot be written never fails the request.
+                let delta = match &result {
+                    Ok(d) => control::ingestlog::Delta {
+                        batches: 1,
+                        accepted: i64::try_from(d.accepted).unwrap_or(0),
+                        duplicates: i64::try_from(d.duplicates).unwrap_or(0),
+                        ..Default::default()
+                    },
+                    Err(problems) if problems.iter().all(|p| p.code == "PLAT-EVT-001") => {
+                        control::ingestlog::Delta {
+                            batches: 1,
+                            invalid_batches: 1,
+                            refused_events: count,
+                            ..Default::default()
+                        }
+                    }
+                    Err(_) => control::ingestlog::Delta::default(),
+                };
+                if delta != control::ingestlog::Delta::default()
+                    && let Err(e) = c.record_ingest(&workspace, "events_api", &actor, delta)
+                {
+                    eprintln!("warning: ingestion was not recorded: {e}");
+                }
+                Ok(result)
+            })
             .map_err(ApiError::from)?
             .map_err(ApiError::from)
     })
@@ -1910,6 +1960,22 @@ async fn source_quality(
     let workspace = workspace(params.workspace);
     let scores = with_control(&state, move |c| c.quality(&workspace, &name)).await?;
     Ok(ok(scores))
+}
+
+#[derive(serde::Deserialize)]
+struct MonitorParams {
+    workspace: Option<String>,
+    minutes: Option<i64>,
+}
+
+async fn ingestion_monitor(
+    State(state): State<Shared>,
+    Query(params): Query<MonitorParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let minutes = params.minutes.unwrap_or(60);
+    let out = with_control(&state, move |c| c.ingestion_monitor(&workspace, minutes)).await?;
+    Ok(ok(out))
 }
 
 async fn list_write_keys(

@@ -133,21 +133,81 @@ fn a_write_key_sends_events_into_its_workspace_and_nothing_else() {
         assert_eq!(status, 403, "{method} {path}: {answer}");
     }
 
-    // Rate: 5 a second, a burst of ten. Six are spent (duplicates count: they
-    // cost the server work); four more fit, ten more do not.
-    let (status, _, _) = send("", &events(100..104));
-    assert_eq!(status, 202);
-    let (status, retry, slow) = send("", &events(110..120));
-    assert_eq!(status, 429, "{slow}");
-    assert_eq!(slow["diagnostics"][0]["code"], "PLAT-API-429");
-    assert!(retry.is_some_and(|r| r.parse::<u32>().is_ok_and(|s| s >= 1)));
-    // A refused batch stored nothing.
+    // An id without a time is refused: a retry would be stamped later and
+    // stored again. (An id and a time are the event's key.)
+    let (status, _, why) = send(
+        "",
+        &json!({"events": [{"id": "x1", "profile_id": "p1", "type": "page_view"}]}),
+    );
+    assert_eq!(status, 422, "{why}");
+    assert!(
+        why.to_string().contains("ts: required when id is given"),
+        "{why}"
+    );
+
+    // An invalid event refuses the whole batch and is counted as such.
+    let (status, _, invalid) = send(
+        "",
+        &json!({"events": [{"profile_id": "p1", "type": "Bad Type"}]}),
+    );
+    assert_eq!(status, 422, "{invalid}");
+
+    // Rate: 5 a second, a burst of ten. Keep sending ten at a time: the key
+    // is refused with a Retry-After, and a refused batch stores nothing.
+    let mut stored = 3_usize;
+    let mut limited = 0_u32;
+    for round in 0..5_u32 {
+        let from = 100 + round * 10;
+        let (status, retry, answer) = send("", &events(from..from + 10));
+        if status == 429 {
+            assert_eq!(answer["diagnostics"][0]["code"], "PLAT-API-429");
+            assert!(retry.is_some_and(|r| r.parse::<u32>().is_ok_and(|s| s >= 1)));
+            limited += 1;
+            break;
+        }
+        assert_eq!(status, 202, "{answer}");
+        stored += 10;
+    }
+    assert_eq!(limited, 1, "the key was never rate limited");
     let (_, _, all) = admin(
         "GET",
         "/v1/customers/p1/events?workspace=acme&limit=500",
         None,
     );
-    assert_eq!(all["events"].as_array().unwrap().len(), 7, "{all}");
+    assert_eq!(all["events"].as_array().unwrap().len(), stored, "{all}");
+
+    // The monitor shows what came in and what was refused.
+    let (status, _, mon) = admin(
+        "GET",
+        "/v1/ingestion/monitor?workspace=acme&minutes=5",
+        None,
+    );
+    assert_eq!(status, 200, "{mon}");
+    let t = &mon["totals"];
+    assert_eq!(t["accepted"], stored, "{mon}");
+    assert_eq!(t["duplicates"], 3, "{mon}");
+    assert_eq!(t["invalid_batches"], 2, "{mon}");
+    assert_eq!(t["rate_limited"], 1, "{mon}");
+    assert_eq!(mon["per_minute"].as_array().unwrap().len(), 5);
+    assert!(mon["lag_seconds"].as_i64().is_some_and(|l| l < 60), "{mon}");
+    assert_eq!(mon["senders"][0]["actor"], format!("writekey:{id}"));
+    // The per-minute series adds up to the totals.
+    let summed: i64 = mon["per_minute"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["accepted"].as_i64().unwrap())
+        .sum();
+    assert_eq!(summed, t["accepted"].as_i64().unwrap());
+    let (_, _, none) = admin("GET", "/v1/ingestion/monitor?workspace=other", None);
+    assert_eq!(none["totals"]["accepted"], 0);
+    assert!(none["last_event_at"].is_null());
+    let (status, _, _) = admin(
+        "GET",
+        "/v1/ingestion/monitor?workspace=acme&minutes=0",
+        None,
+    );
+    assert_eq!(status, 422);
 
     // A wrong key is a 401; a revoked key stops at once.
     let (status, _, _) = call(
