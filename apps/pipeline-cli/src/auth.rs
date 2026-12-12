@@ -101,6 +101,8 @@ pub enum Permission {
     /// Take customer data out of the platform as a file (`export`), masked
     /// unless the caller also holds `pii.reveal`. Used by exports (E23-5).
     Export,
+    /// Approve a backfill before it runs (`backfill.decide`).
+    Approve,
 }
 
 impl Permission {
@@ -116,7 +118,7 @@ impl Permission {
             Self::Register | Self::CustomerWrite | Self::SourceManage | Self::SegmentPublish => {
                 Some(Role::Engineer)
             }
-            Self::Audit | Self::RevealPii | Self::Export => Some(Role::Admin),
+            Self::Audit | Self::RevealPii | Self::Export | Self::Approve => Some(Role::Admin),
         }
     }
 }
@@ -495,6 +497,7 @@ mod tests {
             (Permission::SegmentPublish, Role::Engineer),
             (Permission::RevealPii, Role::Admin),
             (Permission::Export, Role::Admin),
+            (Permission::Approve, Role::Admin),
         ] {
             for role in Role::ALL {
                 assert_eq!(

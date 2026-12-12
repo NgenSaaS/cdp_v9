@@ -6212,6 +6212,34 @@
           }
         }
       }
+    },
+    "/v1/backfills": {
+      "get": {
+        "summary": "Backfill requests, newest first",
+        "responses": {
+          "200": {
+            "description": "Requests with state, requester, decider and job"
+          }
+        }
+      },
+      "post": {
+        "summary": "Ask for a backfill of a cursor range (pipeline, from, to, reason); waits for an administrator; audited",
+        "responses": {
+          "202": {
+            "description": "The pending request"
+          }
+        }
+      }
+    },
+    "/v1/backfills/{id}/decision": {
+      "post": {
+        "summary": "An administrator approves or rejects a backfill; approval queues the run; audited",
+        "responses": {
+          "200": {
+            "description": "The decided request, with its job id when approved"
+          }
+        }
+      }
     }
   },
   "components": {

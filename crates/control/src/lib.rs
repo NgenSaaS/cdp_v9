@@ -30,6 +30,7 @@
 pub mod activity;
 pub mod audiences;
 pub mod audit;
+pub mod backfills;
 pub mod bulk;
 pub mod catalog;
 pub mod consent;
@@ -762,6 +763,24 @@ ALTER TABLE {s}.custom_attributes FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.custom_attributes
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // 30: backfill requests (E19-6). A reload of a cursor range waits for an administrator.
+    r"
+CREATE TABLE {s}.backfill_requests (
+    id bigserial PRIMARY KEY,
+    pipeline text NOT NULL,
+    range_from text NOT NULL,
+    range_to text,
+    reason text NOT NULL,
+    requested_by text NOT NULL,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'rejected', 'failed')),
+    decided_by text,
+    decided_at timestamptz,
+    job_id bigint,
+    error text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX backfill_requests_recent ON {s}.backfill_requests (id DESC);
 ",
 ];
 
