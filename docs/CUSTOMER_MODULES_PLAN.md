@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 141 of 602 points (25 stories done, 41 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 141 of 602 points (25 stories done, 42 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -286,7 +286,7 @@ One page that explains a customer: attributes, identity, history, consent.
 | E24-4 | Consent and preferences: model, API, change history, audited changes | 8 | M3 | A withdrawal is honoured by segments and audiences | partial: Consent per purpose with an append-only history (who, why, when); a repeat writes nothing; GET and PUT routes, audited. Search filters take a consent condition, so a withdrawal leaves a segment at once. Not yet: console tab, preference centre, import of consent from sources. |
 | E24-5 | Console: header and tabs (overview, personal, contact, transactions, behaviour, segments) | 13 | M3 | Matches the mock-up; PII masked by default | partial: Customer page at #/customer/<id> opened from the Explorer: tabs Profile (with where each value came from), Timeline (paged), Identity (edges with rule, confidence, reason; refused merges), Consent (grant or withdraw, history). Checked by hand in headless Chrome, not in CI. |
 | E24-6 | Console: interactive identity graph with merge explanation and an unmerge request | 13 | M3 | Unmerge goes through E21-7 |  |
-| E24-7 | Console: timeline with filters, date range, event inspector | 8 | M3 | Source of each event visible |  |
+| E24-7 | Console: timeline with filters, date range, event inspector | 8 | M3 | Source of each event visible | partial: Timeline tab of Customer 360 has an event-type filter and a from/to date range (sent to the API), a source filter and a click-to-inspect panel showing the whole event as JSON; the source is a column of every row. Checked by hand in headless Chrome against seeded events (type, date range, source, inspector; no script errors). The source filter applies to the events already loaded, not on the server; no CI browser test. |
 | E24-8 | PII reveal flow in the console (reason required) | 3 | M3 | Calls E17-4 | partial: Admin-only reveal on the Profile tab asks for a reason of at least 8 characters, is logged by the API, and the values stay on screen until reload. Not yet: automatic re-masking after a timer. |
 | E24-9 | Per-attribute lineage to the pipeline run and source | 5 | M4 | Link opens the run |  |
 
