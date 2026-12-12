@@ -510,17 +510,37 @@ document.getElementById('collapse').addEventListener('click', () => setCollapsed
 document.getElementById('burger').addEventListener('click', () => app.classList.toggle('navopen'));
 document.getElementById('nav').addEventListener('click', () => app.classList.remove('navopen'));
 
-let known = { at: 0, pipelines: [] };
+let known = { at: 0, ws: '', pipelines: [], segments: [], audiences: [] };
+// The palette only lists what the server returns for this role and workspace, so a user never gets
+// a result they cannot open. A failed list (403, offline) leaves that group out.
 async function jumpTargets(query) {
   const base = NAV.flatMap(([, items]) => visible(items).map(([label, href]) => ({ label, href, hint: 'Page' })));
-  if (Date.now() - known.at > 30000) {
-    try { known = { at: Date.now(), pipelines: (await get('/v1/pipelines')).map((p) => p.name) }; } catch (e) { /* keep the old list */ }
+  const here = ws('/x');
+  if (Date.now() - known.at > 30000 || known.ws !== here) {
+    const names = async (path, key) => { try { return ((await get(path))[key] || []).map((x) => x.name); } catch (e) { return []; } };
+    const [pipelines, segments, audiences] = await Promise.all([
+      get('/v1/pipelines').then((l) => l.map((p) => p.name), () => []),
+      names(ws('/v1/segments'), 'segments'),
+      names(ws('/v1/audiences'), 'audiences'),
+    ]);
+    known = { at: Date.now(), ws: here, pipelines, segments, audiences };
   }
-  const all = base.concat(known.pipelines.map((p) => ({ label: p, href: '#/pipelines/' + encodeURIComponent(p), hint: 'Pipeline' })));
+  const all = base
+    .concat(known.pipelines.map((p) => ({ label: p, href: '#/pipelines/' + encodeURIComponent(p), hint: 'Pipeline' })))
+    .concat(known.segments.map((p) => ({ label: p, href: '#/segment/' + encodeURIComponent(p), hint: 'Segment' })))
+    .concat(known.audiences.map((p) => ({ label: p, href: '#/audience/' + encodeURIComponent(p), hint: 'Audience' })));
   const run = /^#?(\d+)$/.exec(query.trim());
   if (run) all.unshift({ label: 'Run #' + run[1], href: '#/run/' + run[1], hint: 'Run' });
   const q = query.trim().toLowerCase();
-  return all.filter((t) => !q || t.label.toLowerCase().includes(q)).slice(0, 12);
+  const found = all.filter((t) => !q || t.label.toLowerCase().includes(q)).slice(0, 12);
+  // A customer id is looked up exactly (masked read, no reveal); a 404 or 403 simply adds nothing.
+  if (q.length >= 3 && !/\s/.test(q) && can('viewer')) {
+    try {
+      const c = await get(ws('/v1/customers/' + encodeURIComponent(query.trim())));
+      if (c && c.id) found.unshift({ label: c.id, href: '#/customer/' + encodeURIComponent(c.id), hint: 'Customer' });
+    } catch (e) { /* not found, or not allowed */ }
+  }
+  return found;
 }
 const ov = document.getElementById('ov');
 const cmdq = document.getElementById('cmdq');
@@ -534,7 +554,8 @@ function paintHits() {
   }) : [h('li', { class: 'mute' }, 'Nothing matches.')]));
 }
 function go(t) { closeJump(); location.hash = t.href; }
-async function refreshHits() { hits = await jumpTargets(cmdq.value); hot = 0; paintHits(); }
+let hitSeq = 0;
+async function refreshHits() { const my = ++hitSeq; const r = await jumpTargets(cmdq.value); if (my !== hitSeq) return; hits = r; hot = 0; paintHits(); }
 function openJump() { ov.classList.add('open'); cmdq.value = ''; refreshHits(); cmdq.focus(); }
 function closeJump() { ov.classList.remove('open'); }
 cmdq.addEventListener('input', refreshHits);
