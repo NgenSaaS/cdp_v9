@@ -676,12 +676,53 @@ function checkRows(test) {
 const HEALTH_BADGE = { healthy: 'succeeded', failing: 'failed', stale: 'queued', paused: 'queued', never_synced: 'queued' };
 const healthBadge = (x) => h('span', { class: 'badge ' + (HEALTH_BADGE[x.state] || 'queued') }, x.state.replace('_', ' '));
 
+// The connection wizard (E18-5): details, then the connection (secret
+// references only), then a test. The source is saved before it is tested and
+// can be edited and tested again; nothing here ever takes a password.
+async function connectView() {
+  if (!can('engineer')) { view.replaceChildren(h('h1', {}, 'Connect a data source'), h('p', { class: 'mute' }, 'Connecting a source needs the engineer role.')); return; }
+  const f = {
+    name: h('input', { type: 'text', maxlength: '64', placeholder: 'crm', 'aria-label': 'Source name' }),
+    description: h('input', { type: 'text', maxlength: '512', placeholder: 'What this data is', 'aria-label': 'Description' }),
+    owner: h('input', { type: 'text', maxlength: '512', placeholder: 'Who to ask', 'aria-label': 'Owner' }),
+    url: h('input', { type: 'text', placeholder: 'secret://env/CRM_DATABASE_URL', 'aria-label': 'Connection secret reference' }),
+    table: h('input', { type: 'text', placeholder: 'customers', 'aria-label': 'Table' }),
+  };
+  const message = h('div', {});
+  const result = h('div', {});
+  const save = h('button', { class: 'primary', onclick: async () => {
+    message.replaceChildren(); result.replaceChildren();
+    const name = f.name.value.trim();
+    if (!/^[a-z0-9_-]{1,64}$/.test(name)) { message.replaceChildren(h('div', { class: 'error' }, 'Name: 1 to 64 lower-case letters, digits, - or _.')); return; }
+    if (!f.url.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The connection must be a secret reference such as secret://env/CRM_DATABASE_URL. The platform never stores a password.')); return; }
+    if (!f.table.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Name the table to read.')); return; }
+    save.disabled = true;
+    try {
+      const body = { connector: 'postgresql', config: { url: f.url.value.trim(), table: f.table.value.trim() }, description: f.description.value.trim() || null, owner: f.owner.value.trim() || null };
+      await call('PUT', ws('/v1/sources/' + encodeURIComponent(name)), JSON.stringify(body));
+      const test = await post(ws('/v1/sources/' + encodeURIComponent(name) + '/test'));
+      result.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, 'Connection test · ' + (test.ok ? 'passed' : 'failed')), h('div', { class: 'pb' }, checkRows(test),
+        test.ok ? h('p', {}, h('a', { href: '#/sources/' + encodeURIComponent(name) }, 'Open ' + name + ' to map its columns'))
+          : h('p', { class: 'mute' }, 'The source is saved. Fix the reference or the table above and press Connect again to retry.'))));
+    } catch (e) { message.replaceChildren(h('div', { class: 'error' }, e.message)); }
+    save.disabled = false;
+  } }, 'Connect and test');
+  const row = (label, el, hint) => h('div', { class: 'row' }, h('b', {}, label), el, hint ? h('span', { class: 'mute' }, hint) : null);
+  view.replaceChildren(h('h1', {}, 'Connect a data source'),
+    h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. Only PostgreSQL is offered here; other connectors are registered through the API (PUT /v1/sources/{name}).'),
+    h('div', { class: 'pn' }, h('h3', {}, '1 · Details'), h('div', { class: 'pb' }, row('Name', f.name, 'lower-case, no spaces'), row('Description', f.description), row('Owner', f.owner))),
+    h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Secret', f.url, 'a reference to where the connection URL is kept'), row('Table', f.table))),
+    h('div', { class: 'pn' }, h('h3', {}, '3 · Test'), h('div', { class: 'pb' }, h('div', { class: 'row' }, save), message)),
+    result);
+}
+
 async function sourcesView() {
   const [list, health] = await Promise.all([get(ws('/v1/sources')), get(ws('/v1/sources/health'))]);
   const byName = {};
   health.sources.forEach((x) => { byName[x.name] = x; });
   view.replaceChildren(h('h1', {}, 'Data Sources'),
-    h('p', { class: 'lead' }, 'Where customer data comes from. A source holds secret references, never credentials. Register one with PUT /v1/sources/{name}; the connection wizard comes later.'),
+    h('p', { class: 'lead' }, 'Where customer data comes from. A source holds secret references, never credentials. '),
+    can('engineer') ? h('p', {}, h('a', { href: '#/connect' }, 'Connect a data source')) : null,
     list.length ? table(['Source', 'Connector', 'Health', 'Last data', 'Owner'],
       list.map((x) => ({ name: x.name, cells: [x.name, x.connector, byName[x.name] ? healthBadge(byName[x.name]) : '', byName[x.name] && byName[x.name].last_sync_at ? when(byName[x.name].last_sync_at) : 'never', x.owner || ''] })),
       (r) => { location.hash = '#/sources/' + encodeURIComponent(r.name); })
@@ -974,7 +1015,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : '#/';
   markNav(section);
   loading();
   try {
@@ -984,6 +1025,7 @@ async function route() {
     else if (parts[0] === 'datasets' && parts[1]) { crumbs(['Data', '#/datasets'], ['Datasets', '#/datasets'], ['Dataset ' + parts[1]]); await datasetView(parts[1]); }
     else if (parts[0] === 'datasets') { crumbs(['Data', '#/datasets'], ['Datasets']); await datasetsView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
+    else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
     else if (parts[0] === 'ingestion') { crumbs(['Data management', '#/sources'], ['Data Ingestion']); await ingestionView(parts[1]); }
     else if (parts[0] === 'quality') { crumbs(['Data management', '#/sources'], ['Data Quality']); await qualityView(parts[1]); }
