@@ -138,6 +138,111 @@ impl Control {
     }
 }
 
+/// The most runs one results call returns.
+const MAX_RUNS: i64 = 100;
+
+fn pass_rate(checked: u64, failed: u64) -> Option<f64> {
+    #[allow(clippy::cast_precision_loss)] // counts far below 2^52
+    (checked > 0).then(|| round(1.0 - failed.min(checked) as f64 / checked as f64))
+}
+
+impl Control {
+    /// Rule outcomes per run, newest first, read from the evidence each run
+    /// kept (E22-1), and the latest and previous pass rate of every rule.
+    ///
+    /// `source` narrows to a source's ingestion pipeline and `pipeline` to one
+    /// pipeline; with neither, the workspace's ingestion pipelines and the
+    /// pipelines that are not ingestion are shown. No row values appear: the
+    /// evidence holds only counts.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad workspace, source or pipeline name; a
+    /// database diagnostic.
+    pub fn quality_results(
+        &mut self,
+        workspace: &str,
+        source: Option<&str>,
+        pipeline: Option<&str>,
+        limit: i64,
+    ) -> Result<Value, Diagnostic> {
+        if !valid_workspace(workspace)
+            || source.is_some_and(|x| !valid_name(x))
+            || pipeline.is_some_and(|x| !valid_name(x))
+        {
+            return Err(Diagnostic::invalid(
+                "quality",
+                "workspace, source and pipeline: lower-case letters, digits, '-' or '_'",
+            )
+            .with_code("PLAT-DSRC-001"));
+        }
+        let s = self.s().to_owned();
+        let prefix = format!("ingest-{workspace}-");
+        let wanted = match (source, pipeline) {
+            (Some(src), _) => format!("{prefix}{src}"),
+            (None, Some(p)) => p.to_owned(),
+            (None, None) => String::new(),
+        };
+        let limit = limit.clamp(1, MAX_RUNS);
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT j.id, j.pipeline, j.run_id, j.finished_at, a.content
+                     FROM {s}.jobs j JOIN {s}.artifacts a ON a.job_id = j.id AND a.name = 'evidence.json'
+                     WHERE j.state = 'succeeded'
+                       AND ($1 = '' OR j.pipeline = $1)
+                       AND ($1 <> '' OR j.pipeline NOT LIKE 'ingest-%' OR left(j.pipeline, length($2)) = $2)
+                     ORDER BY j.finished_at DESC NULLS LAST, j.id DESC LIMIT $3"
+                ),
+                &[&wanted, &prefix, &limit],
+            )
+            .map_err(|e| db_error("quality results", &e))?;
+        let mut runs = Vec::new();
+        let mut trend: std::collections::BTreeMap<(String, String), Vec<f64>> =
+            std::collections::BTreeMap::new();
+        for r in &rows {
+            let (job, name, run_id): (i64, String, Option<String>) = (r.get(0), r.get(1), r.get(2));
+            let finished: Option<chrono::DateTime<chrono::Utc>> = r.get(3);
+            let content: String = r.get(4);
+            let Ok(evidence) = serde_json::from_str::<Value>(&content) else {
+                continue;
+            };
+            let rules: Vec<Value> = evidence["quality"]
+                .as_array()
+                .map(|a| a.iter().map(|q| {
+                    let (checked, failed) = (q["checked"].as_u64().unwrap_or(0), q["failed"].as_u64().unwrap_or(0));
+                    let rate = pass_rate(checked, failed);
+                    if let (Some(rate), Some(rule)) = (rate, q["name"].as_str()) {
+                        trend.entry((name.clone(), rule.to_owned())).or_default().push(rate);
+                    }
+                    json!({"name": q["name"], "on_fail": q["on_fail"], "checked": checked, "failed": failed, "pass_rate": rate})
+                }).collect())
+                .unwrap_or_default();
+            runs.push(json!({
+                "job": job, "pipeline": name, "run_id": run_id,
+                "finished_at": finished.map(|t| t.to_rfc3339()),
+                "read": evidence["counts"]["read"], "written": evidence["counts"]["written"],
+                "quarantined_by_rules": evidence["counts"]["quarantined_by_rules"],
+                "rules": rules,
+            }));
+        }
+        let trends: Vec<Value> = trend
+            .into_iter()
+            .map(|((pipeline, rule), rates)| {
+                let (latest, previous) = (rates[0], rates.get(1).copied());
+                let direction = match previous {
+                    None => "new",
+                    Some(p) if latest > p => "improving",
+                    Some(p) if latest < p => "worsening",
+                    Some(_) => "steady",
+                };
+                json!({"pipeline": pipeline, "rule": rule, "latest": latest, "previous": previous, "runs": rates.len(), "direction": direction})
+            })
+            .collect();
+        Ok(json!({ "runs": runs, "rules": trends }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::freshness_score;
