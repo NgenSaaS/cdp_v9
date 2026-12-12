@@ -4501,6 +4501,37 @@
           }
         }
       }
+    },
+    "/v1/quality/rule-templates": {
+      "get": {
+        "summary": "The customer rule library: templates and bundles",
+        "responses": {
+          "200": {
+            "description": "Rules and bundles"
+          }
+        }
+      }
+    },
+    "/v1/sources/{name}/rules": {
+      "get": {
+        "summary": "Rules switched on for a source",
+        "responses": {
+          "200": {
+            "description": "Rule names"
+          }
+        }
+      },
+      "put": {
+        "summary": "Replace the rules for a source ({rules:[...]} or {bundles:[...]}); applied at promotion and preview",
+        "responses": {
+          "200": {
+            "description": "The expanded rule list"
+          },
+          "422": {
+            "description": "Unknown rule (PLAT-DSRC-001)"
+          }
+        }
+      }
     }
   },
   "components": {

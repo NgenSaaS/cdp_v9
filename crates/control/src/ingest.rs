@@ -251,6 +251,8 @@ impl Control {
                 &[],
             )
             .map_err(|e| db_error("read landing table", &e))?;
+        let rules = self.source_rules(workspace, source)?;
+        let today = chrono::Utc::now().date_naive();
         let mut out = Promotion {
             read: 0,
             created: 0,
@@ -264,6 +266,9 @@ impl Control {
             out.read += 1;
             let id: Option<String> = row.get("profile_id");
             let (attributes, mut reasons) = check_row(|name| row.get::<_, Option<String>>(name));
+            if reasons.is_empty() {
+                reasons.extend(crate::rules::check(&rules, &attributes, today));
+            }
             let Some(id) = id.filter(|i| !i.is_empty()) else {
                 reasons.push("profile_id: missing".to_owned());
                 let failed = failed_values(|n| row.get::<_, Option<String>>(n), &reasons);
