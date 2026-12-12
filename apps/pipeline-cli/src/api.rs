@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 100] = [
+pub const ROUTES: [Route; 105] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -370,6 +370,26 @@ pub const ROUTES: [Route; 100] = [
         "/v1/identity/merges/{id}/unmerge",
         Permission::CustomerWrite,
         Some("identity.unmerge"),
+    ),
+    route(
+        "post",
+        "/v1/exports",
+        Permission::CustomerWrite,
+        Some("export.create"),
+    ),
+    route("get", "/v1/exports", Permission::Read, None),
+    route("get", "/v1/exports/{id}", Permission::Read, None),
+    route(
+        "post",
+        "/v1/exports/{id}/decision",
+        Permission::Export,
+        Some("export.decide"),
+    ),
+    route(
+        "get",
+        "/v1/exports/{id}/download",
+        Permission::Read,
+        Some("export.download"),
     ),
     route("get", "/v1/quality/results", Permission::Read, None),
     route("get", "/v1/quality/failed", Permission::Read, None),
@@ -689,6 +709,10 @@ pub fn router(options: &ApiOptions) -> Router {
             get(get_source_rules).put(put_source_rules),
         )
         .route("/v1/identity/merges/{id}/unmerge", post(unmerge))
+        .route("/v1/exports", get(list_exports).post(create_export))
+        .route("/v1/exports/{id}", get(get_export))
+        .route("/v1/exports/{id}/decision", post(decide_export))
+        .route("/v1/exports/{id}/download", get(download_export))
         .route("/v1/quality/results", get(quality_results))
         .route("/v1/quality/failed", get(failed_records))
         .route("/v1/quality/failed/{id}/dismiss", post(dismiss_failed))
@@ -3182,6 +3206,162 @@ async fn unmerge(
     })
     .await?;
     Ok(with_detail(ok(out), detail))
+}
+
+/// Runs a queued export on its own thread; the caller does not wait.
+fn start_export(state: &Shared, workspace: String, id: i64) {
+    let state = state.clone();
+    std::thread::spawn(move || {
+        let _ = state.pool.with(|c| c.run_export(&workspace, id));
+    });
+}
+
+/// Asks for an export of the customers a filter matches (E23-5).
+async fn create_export(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-QRY-001")?;
+    let filter = document.get("filter").cloned().unwrap_or(Value::Null);
+    let columns: Vec<String> = document
+        .get("columns")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let format = document
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("csv")
+        .to_owned();
+    let include_pii = document.get("include_pii").and_then(Value::as_bool) == Some(true);
+    let reason = document
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    let out = with_control(&state, move |c| {
+        c.create_export(&ws, &me, &filter, &columns, &format, include_pii, &reason)
+    })
+    .await?;
+    let id = out["id"].as_i64().unwrap_or_default();
+    if out["status"] == "queued" {
+        start_export(&state, workspace.clone(), id);
+    }
+    let detail = format!(
+        "{workspace}: export {id}{}",
+        if include_pii {
+            " with personal data"
+        } else {
+            ""
+        }
+    );
+    Ok(with_detail(
+        (StatusCode::ACCEPTED, axum::Json(out)).into_response(),
+        detail,
+    ))
+}
+
+async fn list_exports(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(50);
+    let out = with_control(&state, move |c| c.exports(&workspace, limit)).await?;
+    Ok(ok(json!({ "exports": out })))
+}
+
+async fn get_export(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.export_job(&workspace, id)
+    })
+    .await?))
+}
+
+/// An administrator approves or rejects an export that includes personal data.
+async fn decide_export(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-QRY-001")?;
+    let approve = document
+        .get("approve")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            ApiError::from(
+                Diagnostic::invalid("export", "approve: true or false").with_code("PLAT-QRY-001"),
+            )
+        })?;
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    let out = with_control(&state, move |c| c.decide_export(&ws, id, &me, approve)).await?;
+    if approve {
+        start_export(&state, workspace.clone(), id);
+    }
+    let verdict = if approve { "approved" } else { "rejected" };
+    Ok(with_detail(
+        ok(out),
+        format!("{workspace}: export {id} {verdict}"),
+    ))
+}
+
+/// The finished file. A file with clear personal data needs the admin role.
+async fn download_export(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let ws = workspace.clone();
+    let (content, format, pii) = with_control(&state, move |c| c.export_file(&ws, id)).await?;
+    if pii && !principal.role.allows(Permission::RevealPii) {
+        return Err(Diagnostic::invalid(
+            "authorization",
+            "downloading personal data needs the admin role",
+        )
+        .with_code("PLAT-API-403")
+        .into());
+    }
+    let (media, ext) = if format == "csv" {
+        ("text/csv; charset=utf-8", "csv")
+    } else {
+        ("application/x-ndjson", "jsonl")
+    };
+    let mut response = content.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(media),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    if let Ok(v) =
+        header::HeaderValue::from_str(&format!("attachment; filename=\"export-{id}.{ext}\""))
+    {
+        headers.insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(with_detail(response, format!("{workspace}: export {id}")))
 }
 
 /// Rule outcomes per run, from the evidence each run kept (E22-1).
