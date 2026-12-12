@@ -467,6 +467,7 @@ const ICONS = {
   runs: 'M5 4l14 8-14 8z',
   pipes: 'M4 6h6v4H4zM14 14h6v4h-6zM10 8h4v8h0M7 10v0',
   data: 'M4 6c0-2 16-2 16 0v12c0 2-16 2-16 0zM4 12c0 2 16 2 16 0',
+  explore: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5',
   overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
   sources: 'M12 3v8M8 7l4 4 4-4M5 14h14v6H5zM8 17h.01',
   ingest: 'M4 18h4V9H4zM10 18h4V5h-4zM16 18h4v-7h-4z',
@@ -475,7 +476,7 @@ const ICONS = {
 const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(svgEl('path', { d })); return s; };
 // [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
-  ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
+  ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
   ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
@@ -643,6 +644,136 @@ async function activityPanel() {
       h('span', { class: 'badge ' + (FEED_BADGE[i.level] || 'queued') }, i.level),
       h('b', {}, i.text), i.reason ? h('span', { class: 'mute' }, i.reason) : null,
       h('span', { class: 'mute' }, when(i.at)))) : h('p', { class: 'mute' }, 'Nothing has happened yet.')));
+}
+
+// The Customer Explorer (E23-4): build a filter, sort, choose columns, page
+// through masked results, and keep the search under a name.
+const EXPLORER_OPS = {
+  text: [['eq', 'is'], ['ne', 'is not'], ['contains', 'contains'], ['starts_with', 'starts with'], ['in', 'is one of'], ['is_null', 'is empty']],
+  email: [['eq', 'is'], ['ne', 'is not'], ['contains', 'contains'], ['starts_with', 'starts with'], ['in', 'is one of'], ['is_null', 'is empty']],
+  country: [['eq', 'is'], ['ne', 'is not'], ['in', 'is one of'], ['is_null', 'is empty']],
+  number: [['eq', '='], ['ne', '≠'], ['gt', '>'], ['gte', '≥'], ['lt', '<'], ['lte', '≤'], ['is_null', 'is empty']],
+  date: [['eq', 'on'], ['gt', 'after'], ['lt', 'before'], ['is_null', 'is empty']],
+  bool: [['eq', 'is'], ['is_null', 'is empty']],
+};
+
+function explorerValue(kind, op, raw) {
+  if (op === 'is_null') return raw !== 'false';
+  if (op === 'in') return raw.split(',').map((x) => explorerValue(kind, 'eq', x.trim()));
+  if (kind === 'number') return Number(raw);
+  if (kind === 'bool') return raw === 'true';
+  return raw;
+}
+
+async function customersView() {
+  const model = (await get('/v1/customer-model')).attributes;
+  const kinds = {};
+  model.forEach((a) => { kinds[a.name] = a; });
+  const engineer = can('engineer');
+  const state = { conditions: [], sort: { field: 'profile_id', direction: 'asc' }, columns: ['city', 'country', 'lifetime_value', 'loyalty_tier'], cursor: null, rows: [], total: null };
+  const condBox = h('div', {});
+  const out = h('div', {});
+  const status = h('p', { class: 'mute', id: 'result-status' });
+  const savedBox = h('div', {});
+
+  const filterOf = () => {
+    const parts = state.conditions.filter((c) => c.field && (c.op === 'is_null' || c.value !== '')).map((c) => ({ field: c.field, op: c.op, value: explorerValue(kinds[c.field].type, c.op, c.value) }));
+    return parts.length === 0 ? null : parts.length === 1 ? parts[0] : { and: parts };
+  };
+  const definition = () => ({ filter: filterOf(), sort: state.sort.field === 'profile_id' && state.sort.direction === 'asc' ? null : state.sort });
+
+  const paintConditions = () => {
+    condBox.replaceChildren(...state.conditions.map((c, i) => {
+      const kind = kinds[c.field].type;
+      const field = h('select', { 'aria-label': 'Field' }, model.map((a) => h('option', { value: a.name, selected: a.name === c.field }, a.name + (a.classification === 'pii' ? ' (personal)' : ''))));
+      field.addEventListener('change', () => { c.field = field.value; c.op = EXPLORER_OPS[kinds[c.field].type][0][0]; c.value = ''; paintConditions(); });
+      const piiOnly = kinds[c.field].classification === 'pii';
+      const ops = EXPLORER_OPS[kind].filter(([o]) => !piiOnly || o === 'is_null');
+      if (!ops.some(([o]) => o === c.op)) c.op = ops[0][0];
+      const op = h('select', { 'aria-label': 'Operator' }, ops.map(([o, label]) => h('option', { value: o, selected: o === c.op }, label)));
+      op.addEventListener('change', () => { c.op = op.value; if (c.op === 'is_null') c.value = 'true'; paintConditions(); });
+      const value = c.op === 'is_null'
+        ? h('select', { 'aria-label': 'Value' }, [['true', 'yes'], ['false', 'no']].map(([v, l]) => h('option', { value: v, selected: v === (c.value || 'true') }, l)))
+        : kind === 'bool'
+          ? h('select', { 'aria-label': 'Value' }, [['true', 'true'], ['false', 'false']].map(([v, l]) => h('option', { value: v, selected: v === (c.value || 'true') }, l)))
+          : h('input', { type: kind === 'number' ? 'number' : 'text', value: c.value, placeholder: c.op === 'in' ? 'a, b, c' : 'value', 'aria-label': 'Value' });
+      if (c.op === 'is_null' && !c.value) c.value = 'true';
+      if (kind === 'bool' && c.op !== 'is_null' && !c.value) c.value = 'true';
+      value.addEventListener('input', () => { c.value = value.value; });
+      value.addEventListener('change', () => { c.value = value.value; });
+      return h('div', { class: 'row' }, field, op, value, h('button', { onclick: () => { state.conditions.splice(i, 1); paintConditions(); } }, 'Remove'));
+    }));
+  };
+
+  const paintResults = () => {
+    const cols = state.columns;
+    out.replaceChildren(state.rows.length
+      ? table(['ID'].concat(cols), state.rows.map((p) => ({ name: p.id, cells: [p.id].concat(cols.map((c) => (p.attributes[c] === undefined ? '' : String(p.attributes[c])))) })))
+      : h('div', { class: 'empty' }, 'No customers match.'));
+    status.textContent = state.rows.length + ' shown' + (state.total === null ? '' : ' of ' + n(state.total));
+    more.style.display = state.cursor ? '' : 'none';
+  };
+
+  const fetchPage = async (reset) => {
+    if (reset) { state.cursor = null; state.rows = []; }
+    try {
+      const body = { filter: filterOf(), sort: state.sort, limit: 50, count: reset };
+      if (!reset) body.cursor = state.cursor;
+      const page = await post(ws('/v1/customers/search'), JSON.stringify(body));
+      state.rows = state.rows.concat(page.profiles);
+      state.cursor = page.next;
+      if (reset) state.total = page.total;
+      paintResults();
+    } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); status.textContent = ''; more.style.display = 'none'; }
+  };
+
+  const more = h('button', { onclick: () => fetchPage(false) }, 'Load more');
+  const sortable = ['profile_id'].concat(model.filter((a) => a.classification !== 'pii').map((a) => a.name));
+  const sortField = h('select', { 'aria-label': 'Sort by' }, sortable.map((f) => h('option', { value: f, selected: f === state.sort.field }, f === 'profile_id' ? 'id' : f)));
+  const sortDir = h('select', { 'aria-label': 'Direction' }, [['asc', 'ascending'], ['desc', 'descending']].map(([v, l]) => h('option', { value: v }, l)));
+  sortField.addEventListener('change', () => { state.sort.field = sortField.value; });
+  sortDir.addEventListener('change', () => { state.sort.direction = sortDir.value; });
+  const colBox = h('div', { class: 'row' }, model.filter((a) => a.classification !== 'pii').map((a) => {
+    const box = h('input', { type: 'checkbox', checked: state.columns.includes(a.name), 'aria-label': 'Show ' + a.name });
+    box.addEventListener('change', () => { state.columns = box.checked ? state.columns.concat(a.name) : state.columns.filter((x) => x !== a.name); paintResults(); });
+    return h('label', { class: 'mute' }, box, ' ' + a.name);
+  }));
+  const addCondition = h('button', { onclick: () => { state.conditions.push({ field: 'country', op: 'eq', value: '' }); paintConditions(); } }, 'Add condition');
+  const run = h('button', { class: 'primary', onclick: () => fetchPage(true) }, 'Search');
+
+  const nameBox = h('input', { type: 'text', maxlength: '64', placeholder: 'search-name', 'aria-label': 'Save as' });
+  const shareBox = h('input', { type: 'checkbox', 'aria-label': 'Share with the workspace' });
+  const saveMsg = h('span', { class: 'mute' });
+  const paintSaved = async () => {
+    const found = (await get(ws('/v1/searches'))).searches;
+    savedBox.replaceChildren(found.length ? h('div', { class: 'row' }, found.map((s) => h('button', { onclick: () => {
+      const d = s.definition;
+      const f = d.filter ? (d.filter.and || [d.filter]) : [];
+      state.conditions = f.filter((c) => kinds[c.field]).map((c) => ({ field: c.field, op: c.op, value: Array.isArray(c.value) ? c.value.join(', ') : String(c.value) }));
+      state.sort = d.sort || { field: 'profile_id', direction: 'asc' };
+      sortField.value = state.sort.field; sortDir.value = state.sort.direction;
+      paintConditions(); fetchPage(true);
+    } }, s.name + (s.shared ? ' · shared' : '')))) : h('p', { class: 'mute' }, 'No saved searches yet.'));
+  };
+  const save = h('button', { onclick: async () => {
+    saveMsg.textContent = '';
+    const name = nameBox.value.trim();
+    if (!/^[a-z0-9_-]{1,64}$/.test(name)) { saveMsg.textContent = 'Name: lower-case letters, digits, - or _.'; return; }
+    try {
+      await call('PUT', ws('/v1/searches/' + encodeURIComponent(name)), JSON.stringify({ definition: definition(), shared: shareBox.checked }));
+      saveMsg.textContent = 'Saved.'; await paintSaved();
+    } catch (e) { saveMsg.textContent = e.message; }
+  } }, 'Save search');
+
+  view.replaceChildren(h('h1', {}, 'Customer Explorer'),
+    h('p', { class: 'lead' }, 'Find customers by what you know about them. Personal data stays masked, and personal fields can only be tested for being empty.'),
+    h('div', { class: 'pn' }, h('h3', {}, 'Filter'), h('div', { class: 'pb' }, condBox, h('div', { class: 'row' }, addCondition, h('span', { class: 'mute' }, 'Conditions combine with AND.')))),
+    h('div', { class: 'pn' }, h('h3', {}, 'Sort and columns'), h('div', { class: 'pb' }, h('div', { class: 'row' }, sortField, sortDir, run), colBox)),
+    h('div', { class: 'pn' }, h('h3', {}, 'Saved searches'), h('div', { class: 'pb' }, savedBox,
+      engineer ? h('div', { class: 'row' }, nameBox, h('label', { class: 'mute' }, shareBox, ' share'), save, saveMsg) : h('p', { class: 'mute' }, 'Saving a search needs the engineer role.'))),
+    status, out, more);
+  await paintSaved();
+  await fetchPage(true);
 }
 
 async function overviewView() {
@@ -1015,7 +1146,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' ? '#/customers' : '#/';
   markNav(section);
   loading();
   try {
@@ -1024,6 +1155,7 @@ async function route() {
     else if (parts[0] === 'pipelines') { crumbs(['Data', '#/pipelines'], ['Pipelines']); await pipelinesView(); }
     else if (parts[0] === 'datasets' && parts[1]) { crumbs(['Data', '#/datasets'], ['Datasets', '#/datasets'], ['Dataset ' + parts[1]]); await datasetView(parts[1]); }
     else if (parts[0] === 'datasets') { crumbs(['Data', '#/datasets'], ['Datasets']); await datasetsView(); }
+    else if (parts[0] === 'customers') { crumbs(['Workspace', '#/'], ['Customer Explorer']); await customersView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
     else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
