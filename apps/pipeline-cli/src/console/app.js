@@ -351,20 +351,31 @@ async function pipelineView(name) {
         ? act('Pause schedule', () => post('/v1/pipelines/' + encodeURIComponent(name) + '/pause'))
         : act('Resume schedule', () => post('/v1/pipelines/' + encodeURIComponent(name) + '/resume'))) : null));
   }
-  if (can('operator')) {
+  {
+    const mine = ((await get('/v1/backfills').catch(() => ({ requests: [] }))).requests || []).filter((r) => r.pipeline === name);
     parts.push(h('h3', {}, 'Backfill'));
-    parts.push(h('p', { class: 'mute' }, 'Reloads a range of the incremental cursor without moving the live position. The source must be incremental and a database sink needs keys.'));
-    parts.push(h('div', { class: 'row' }, rangeFrom, rangeTo,
-      h('button', { onclick: async (e) => {
-        e.target.disabled = true;
-        try {
-          if (!rangeFrom.value.trim()) throw new Error('give the start of the range');
-          const backfill = { from: rangeFrom.value.trim() };
-          if (rangeTo.value.trim()) backfill.to = rangeTo.value.trim();
-          const job = await post('/v1/pipelines/' + encodeURIComponent(name) + '/runs', JSON.stringify({ backfill }));
-          location.hash = '#/run/' + job.id;
-        } catch (err) { showError(err); e.target.disabled = false; }
-      } }, 'Backfill')));
+    parts.push(h('p', { class: 'mute' }, 'Reloads a range of the incremental cursor without moving the live position. An administrator approves a request before the run is queued. The source must be incremental and a database sink needs keys.'));
+    if (can('operator')) {
+      const why = h('input', { type: 'text', placeholder: 'reason (at least 8 characters)', maxlength: '300', 'aria-label': 'Reason' });
+      parts.push(h('div', { class: 'row' }, rangeFrom, rangeTo, why,
+        h('button', { onclick: async (e) => {
+          e.target.disabled = true;
+          try {
+            if (!rangeFrom.value.trim()) throw new Error('give the start of the range');
+            await post('/v1/backfills', JSON.stringify({ pipeline: name, from: rangeFrom.value.trim(), to: rangeTo.value.trim() || undefined, reason: why.value.trim() }));
+            route();
+          } catch (err) { showError(err); e.target.disabled = false; }
+        } }, 'Request backfill')));
+    }
+    if (mine.length) {
+      parts.push(table(['Request', 'Range', 'Reason', 'Asked by', 'State', 'Run', ''], mine.map((r) => ({ cells: [
+        '#' + r.id, r.from + ' to ' + (r.to || 'the end'), r.reason, r.requested_by,
+        badge(r.state) , r.job_id ? h('a', { href: '#/run/' + r.job_id }, '#' + r.job_id) : (r.error || ''),
+        r.state === 'pending' && can('admin') ? h('span', {},
+          h('button', { class: 'primary', onclick: async (e) => { e.target.disabled = true; try { await post('/v1/backfills/' + r.id + '/decision', JSON.stringify({ approve: true })); route(); } catch (err) { showError(err); e.target.disabled = false; } } }, 'Approve'),
+          h('button', { onclick: async (e) => { e.target.disabled = true; try { await post('/v1/backfills/' + r.id + '/decision', JSON.stringify({ approve: false })); route(); } catch (err) { showError(err); e.target.disabled = false; } } }, 'Reject')) : '',
+      ] }))));
+    }
   }
   parts.push(h('h2', {}, 'Plan'));
   if (plan) {

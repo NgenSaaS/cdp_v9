@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 107] = [
+pub const ROUTES: [Route; 110] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -390,6 +390,19 @@ pub const ROUTES: [Route; 107] = [
         Some("export.create"),
     ),
     route("get", "/v1/exports", Permission::Read, None),
+    route(
+        "post",
+        "/v1/backfills",
+        Permission::Operate,
+        Some("backfill.request"),
+    ),
+    route("get", "/v1/backfills", Permission::Read, None),
+    route(
+        "post",
+        "/v1/backfills/{id}/decision",
+        Permission::Approve,
+        Some("backfill.decide"),
+    ),
     route("get", "/v1/exports/{id}", Permission::Read, None),
     route(
         "post",
@@ -727,6 +740,8 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/identity/merges/{id}/unmerge", post(unmerge))
         .route("/v1/exports", get(list_exports).post(create_export))
+        .route("/v1/backfills", get(list_backfills).post(request_backfill))
+        .route("/v1/backfills/{id}/decision", post(decide_backfill))
         .route("/v1/exports/{id}", get(get_export))
         .route("/v1/exports/{id}/decision", post(decide_export))
         .route("/v1/exports/{id}/download", get(download_export))
@@ -3411,6 +3426,100 @@ async fn get_export(
         c.export_job(&workspace, id)
     })
     .await?))
+}
+
+async fn list_backfills(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let limit = params.limit.unwrap_or(50);
+    let out = with_control(&state, move |c| c.backfill_requests(limit)).await?;
+    Ok(ok(json!({ "requests": out })))
+}
+
+/// An operator asks for a backfill; it runs only after an administrator approves it.
+async fn request_backfill(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-BKF-003")?;
+    let text = |k: &str| d.get(k).and_then(Value::as_str).map(str::to_owned);
+    let (Some(pipeline), Some(from), Some(reason)) =
+        (text("pipeline"), text("from"), text("reason"))
+    else {
+        return Err(Diagnostic::invalid(
+            "backfill",
+            "give pipeline, from and reason (and optionally to)",
+        )
+        .with_code("PLAT-BKF-003")
+        .into());
+    };
+    let to = text("to");
+    let me = principal.subject;
+    let out = with_control(&state, move |c| {
+        let mut values = std::collections::BTreeMap::new();
+        crate::Backfill {
+            from: from.clone(),
+            to: to.clone().filter(|t| !t.trim().is_empty()),
+        }
+        .put_into(&mut values);
+        // A request that could never run is refused now, not after approval.
+        if let Err(diagnostics) = crate::control_plane::check_trigger(c, &pipeline, &values) {
+            return Ok(Err(diagnostics));
+        }
+        c.request_backfill(&pipeline, &from, to.as_deref(), &reason, &me)
+            .map(Ok)
+    })
+    .await?
+    .map_err(ApiError::from)?;
+    let detail = format!("request {} for {}", out["id"], out["pipeline"]);
+    Ok(with_detail(
+        (StatusCode::ACCEPTED, axum::Json(out)).into_response(),
+        detail,
+    ))
+}
+
+/// An administrator approves or rejects a backfill; approval queues the run.
+async fn decide_backfill(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-BKF-003")?;
+    let approve = d.get("approve").and_then(Value::as_bool).ok_or_else(|| {
+        ApiError::from(
+            Diagnostic::invalid("backfill", "approve: true or false").with_code("PLAT-BKF-003"),
+        )
+    })?;
+    let me = principal.subject;
+    let out = with_control(&state, move |c| {
+        let decided = c.decide_backfill(id, &me, approve)?;
+        if !approve {
+            return Ok(decided);
+        }
+        let pipeline = decided["pipeline"].as_str().unwrap_or_default().to_owned();
+        let mut values = std::collections::BTreeMap::new();
+        crate::Backfill {
+            from: decided["from"].as_str().unwrap_or_default().to_owned(),
+            to: decided["to"].as_str().map(str::to_owned),
+        }
+        .put_into(&mut values);
+        let started = match crate::control_plane::check_trigger(c, &pipeline, &values) {
+            Ok(()) => c
+                .trigger_with(&pipeline, chrono::Utc::now(), &values)
+                .map_err(|e| e.message),
+            Err(ds) => Err(ds.first().map(|d| d.message.clone()).unwrap_or_default()),
+        };
+        match started {
+            Ok(job) => c.backfill_outcome(id, Some(job), None),
+            Err(why) => c.backfill_outcome(id, None, Some(&why)),
+        }
+    })
+    .await?;
+    let verdict = if approve { "approved" } else { "rejected" };
+    Ok(with_detail(ok(out), format!("request {id} {verdict}")))
 }
 
 /// An administrator approves or rejects an export that includes personal data.
