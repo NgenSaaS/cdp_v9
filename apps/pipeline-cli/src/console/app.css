@@ -126,3 +126,6 @@ main>h3{font-size:11px;font-weight:500;letter-spacing:.16em;text-transform:upper
 
 .rt td input[type=text]{min-width:11rem}
 .rt td code{font-size:12px;word-break:break-word}
+
+svg .ge{stroke:var(--line);cursor:pointer}svg .ge.merged{stroke:var(--accent)}svg .ge:hover,svg .ge:focus{stroke:var(--ink)}svg .gn{fill:var(--bg2);stroke:var(--accent);stroke-width:2;cursor:pointer}svg .gn.profile{fill:var(--accent)}svg .gn.merged_profile{stroke-dasharray:3 2}
+svg text.gl{fill:var(--ink);stroke:none;font-size:12px}
