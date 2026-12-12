@@ -190,23 +190,29 @@ pub fn mask(name: &str, text: &str) -> String {
     }
 }
 
+/// The attributes with every personal value masked.
+#[must_use]
+pub fn mask_attributes(attributes: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (name, value) in attributes {
+        let pii = ATTRIBUTES
+            .iter()
+            .any(|(n, _, c)| n == name && *c == Class::Pii);
+        let shown = match (pii, value.as_str()) {
+            (true, Some(text)) => Value::String(mask(name, text)),
+            (true, None) => Value::String("***".to_owned()),
+            (false, _) => value.clone(),
+        };
+        out.insert(name.clone(), shown);
+    }
+    out
+}
+
 impl Profile {
     /// The attributes with every personal value masked.
     #[must_use]
     pub fn masked(&self) -> Map<String, Value> {
-        let mut out = Map::new();
-        for (name, value) in &self.attributes {
-            let pii = ATTRIBUTES
-                .iter()
-                .any(|(n, _, c)| n == name && *c == Class::Pii);
-            let shown = match (pii, value.as_str()) {
-                (true, Some(text)) => Value::String(mask(name, text)),
-                (true, None) => Value::String("***".to_owned()),
-                (false, _) => value.clone(),
-            };
-            out.insert(name.clone(), shown);
-        }
-        out
+        mask_attributes(&self.attributes)
     }
 
     /// The document with the clear values, for a caller who may reveal them

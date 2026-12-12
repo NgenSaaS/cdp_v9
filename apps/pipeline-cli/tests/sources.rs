@@ -321,6 +321,39 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
     );
     assert_eq!(status, 404);
 
+    // The preview applies the promotion's checks to the first rows, masked.
+    let (status, preview) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/mapping/preview?workspace=acme",
+        Some(&json!({ "id_column": "id", "mapping": mapping })),
+    );
+    assert_eq!(status, 200, "{preview}");
+    let rows = preview["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let good: Vec<_> = rows.iter().filter(|r| r["ok"] == true).collect();
+    assert_eq!(
+        good.len(),
+        1,
+        "the same one row a promotion accepts: {preview}"
+    );
+    assert_eq!(good[0]["profile_id"], "1");
+    assert_eq!(good[0]["attributes"]["email"], "a***@e***.test", "masked");
+    assert_eq!(good[0]["attributes"]["lifetime_value"], 12.5);
+    assert!(!preview.to_string().contains("Ada@") && !preview.to_string().contains("ada@"));
+    let refused = rows.iter().find(|r| r["profile_id"] == "2").unwrap();
+    assert!(
+        refused["reasons"].to_string().contains("email"),
+        "{refused}"
+    );
+    let (status, bad) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/mapping/preview?workspace=acme",
+        Some(&json!({ "id_column": "id", "mapping": { "nope": "x" } })),
+    );
+    assert_eq!(status, 422, "{bad}");
+
     // The mapping is versioned. v1 was used by that plan and never changes.
     let (status, v1) = call(a, "GET", "/v1/sources/crm/mapping?workspace=acme", None);
     assert_eq!(status, 200);

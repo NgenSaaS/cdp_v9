@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 45] = [
+pub const ROUTES: [Route; 46] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -163,6 +163,12 @@ pub const ROUTES: [Route; 45] = [
         "/v1/sources/{name}/mapping",
         Permission::SourceManage,
         Some("mapping.put"),
+    ),
+    route(
+        "post",
+        "/v1/sources/{name}/mapping/preview",
+        Permission::SourceManage,
+        Some("mapping.preview"),
     ),
     route(
         "post",
@@ -413,6 +419,7 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/sources/{name}/mapping/versions", get(mapping_versions))
         .route("/v1/sources/{name}/mapping/suggest", post(suggest_mapping))
+        .route("/v1/sources/{name}/mapping/preview", post(preview_mapping))
         .route("/v1/sources/{name}/ingestion/plan", post(plan_ingestion))
         .route(
             "/v1/sources/{name}/ingestion/promote",
@@ -1274,6 +1281,67 @@ async fn mapping_versions(
     Ok(ok(Value::Array(
         list.iter().map(control::mappings::Mapping::view).collect(),
     )))
+}
+
+async fn preview_mapping(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-MAP-001")?;
+    let (id_column, mapping) = mapping_parts(&document, "PLAT-MAP-001")?;
+    let problems = control::ingest::check_mapping(&id_column, &mapping);
+    if !problems.is_empty() {
+        return Err(ApiError::from(
+            problems
+                .into_iter()
+                .map(|d| Diagnostic::invalid("mapping", d.message).with_code("PLAT-MAP-001"))
+                .collect::<Vec<_>>(),
+        ));
+    }
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let state2 = state.clone();
+    let out = blocking({
+        let name = name.clone();
+        move || {
+            let source = state2
+                .pool
+                .with(|c| c.source(&workspace, &name))
+                .map_err(ApiError::from)?
+                .ok_or_else(|| no_source(&name))?;
+            let rows = crate::sources::preview_rows(
+                &source,
+                &id_column,
+                &mapping,
+                5,
+                &connectors::secrets::PlatformSecrets::from_env(),
+            )?;
+            // The same checks a promotion applies, then masked: a preview
+            // never shows a personal value in the clear.
+            let shown: Vec<Value> = rows
+                .iter()
+                .map(|(id, values)| {
+                    let (attributes, mut reasons) = control::ingest::check_row(|n| {
+                        values.get(n).and_then(Value::as_str).map(str::to_owned)
+                    });
+                    if id.as_deref().is_none_or(str::is_empty) {
+                        reasons.push("profile_id: missing".to_owned());
+                    }
+                    json!({
+                        "profile_id": id,
+                        "ok": reasons.is_empty(),
+                        "attributes": control::customers::mask_attributes(&attributes),
+                        "reasons": reasons,
+                    })
+                })
+                .collect();
+            Ok(json!({ "preview": true, "rows": shown }))
+        }
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
 }
 
 async fn suggest_mapping(
