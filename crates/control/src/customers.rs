@@ -81,6 +81,17 @@ thread_local! {
     static INDEXED: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
+thread_local! {
+    /// The text attributes that also have a lower-cased, bytewise-ordered column (E16-8), which
+    /// is what makes `starts_with` an index range scan.
+    static PREFIX_INDEXED: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// Whether the attribute can answer a prefix search from an index.
+pub(crate) fn is_prefix_indexed(name: &str) -> bool {
+    PREFIX_INDEXED.with(|i| i.borrow().contains(name))
+}
+
 /// Whether the attribute has an indexed column.
 pub(crate) fn is_indexed(name: &str) -> bool {
     INDEXED.with(|i| i.borrow().contains(name))
@@ -411,6 +422,8 @@ impl Control {
         );
         let indexed = self.indexed_attributes()?;
         INDEXED.with(|i| *i.borrow_mut() = indexed.into_iter().collect());
+        let prefix = self.prefix_indexed_attributes()?;
+        PREFIX_INDEXED.with(|i| *i.borrow_mut() = prefix.into_iter().collect());
         Ok(())
     }
 

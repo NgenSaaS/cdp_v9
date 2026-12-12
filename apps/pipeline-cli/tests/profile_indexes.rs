@@ -26,6 +26,7 @@ fn ids(c: &mut Control, ws: &str, filter: Option<&Value>, sort: &Value, size: i6
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
 fn an_indexed_attribute_answers_exactly_as_before() {
     let Some(url) = std::env::var("CDP_IT_PG_URL")
         .ok()
@@ -55,7 +56,13 @@ fn an_indexed_attribute_answers_exactly_as_before() {
     let rome = json!({"field": "city", "op": "eq", "value": "Rome"});
     let many = json!({"field": "lifetime_value", "op": "gte", "value": 4});
     let verified = json!({"field": "email_verified", "op": "eq", "value": true});
+    let starts = |v: &str| json!({"field": "city", "op": "starts_with", "value": v});
+    let (ro, upper_o, one, none) = (starts("ro"), starts("O"), starts("l"), starts("zz"));
     let before: Vec<Vec<String>> = vec![
+        ids(&mut c, ws, Some(&ro), &by_city, 10),
+        ids(&mut c, ws, Some(&upper_o), &by_city, 10),
+        ids(&mut c, ws, Some(&one), &by_city, 10),
+        ids(&mut c, ws, Some(&none), &by_city, 10),
         ids(&mut c, ws, None, &by_ltv_desc, 5),
         ids(&mut c, ws, None, &by_ltv_asc, 3),
         ids(&mut c, ws, None, &by_city, 4),
@@ -63,7 +70,9 @@ fn an_indexed_attribute_answers_exactly_as_before() {
         ids(&mut c, ws, Some(&many), &by_ltv_asc, 100),
         ids(&mut c, ws, Some(&verified), &by_city, 3),
     ];
-    assert_eq!(before[0].len(), 12, "{before:?}");
+    assert_eq!(before[0].len(), 4, "{before:?}");
+    assert_eq!(before[2].len(), 4, "{before:?}");
+    assert_eq!(before[4].len(), 12, "{before:?}");
 
     // Refused: not in the model, personal, a date.
     for (name, why) in [
@@ -81,6 +90,7 @@ fn an_indexed_attribute_answers_exactly_as_before() {
         assert_eq!(out["created"], true, "{out}");
     }
     assert_eq!(c.index_attribute(ws, "city").unwrap()["created"], false);
+    assert_eq!(c.prefix_indexed_attributes().unwrap(), ["city"]);
     assert_eq!(
         c.indexed_attributes().unwrap(),
         ["city", "email_verified", "lifetime_value"]
@@ -88,6 +98,10 @@ fn an_indexed_attribute_answers_exactly_as_before() {
 
     // The same questions give the same answers, page by page.
     let after: Vec<Vec<String>> = vec![
+        ids(&mut c, ws, Some(&ro), &by_city, 10),
+        ids(&mut c, ws, Some(&upper_o), &by_city, 10),
+        ids(&mut c, ws, Some(&one), &by_city, 10),
+        ids(&mut c, ws, Some(&none), &by_city, 10),
         ids(&mut c, ws, None, &by_ltv_desc, 5),
         ids(&mut c, ws, None, &by_ltv_asc, 3),
         ids(&mut c, ws, None, &by_city, 4),

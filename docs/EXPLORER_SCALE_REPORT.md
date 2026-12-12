@@ -67,3 +67,20 @@ Writes under load with the extra columns and indexes; paging deep into a result 
 condition has an `OR ... IS NULL` arm the planner may not like); filters on behaviour (event
 counts); a clustered or replicated database; the platform's own API overhead on a release build
 after indexing (the "after" run used a debug build).
+
+## Prefix search (E16-8)
+
+Substring and full-text search cannot use an index here: `ILIKE`, the `pg_trgm` operators and `@@` are none of them leakproof, so under row-level security the planner refuses an index for them, the same way it refused `attributes ->> 'x'`. Only equality and ordering operators (`=`, `<`, `>=`) are leakproof.
+
+What indexing a text attribute now also adds: a lower-cased column in bytewise ("C") order, `lc_<attribute>`, and an index on it. `starts_with` on that attribute becomes a range on the column (`>= 'rome1' AND < 'rome2'`), so it is an index scan and stays case-insensitive.
+
+Measured on 3,000,000 profiles (debug build, ordinary DB role, row-level security active, limit 25):
+
+| Filter | Before indexing | After indexing |
+|---|---|---|
+| `city starts_with rome11` (25 matches) | 78 ms | 4 ms |
+| `city starts_with ro` (many matches) | 6 ms | 4 ms |
+| `city starts_with zzz` (no match) | 1,359 ms | 3 ms |
+| `city contains zzz` (no match) | 1,337 ms | 1,154 ms |
+
+`contains` (substring) is **not** helped and still scans: 1.2 s at 3M, so about 4 s at 10M. A search backend outside PostgreSQL (OpenSearch, the planned adapter) is the answer for substring search; it needs a decision on running one. The index step now runs `ANALYZE`: without statistics for the new column the planner picked a full scan even for the prefix filter (0.56 s).

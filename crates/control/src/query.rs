@@ -340,6 +340,9 @@ fn leaf(obj: &serde_json::Map<String, Value>, ctx: &mut Ctx) -> Result<String, D
             let Param::Text(t) = one(Kind::Text, name, value)? else {
                 unreachable!("text")
             };
+            if op == "starts_with" && crate::customers::is_prefix_indexed(name) {
+                return Ok(prefix_range(name, &t, ctx));
+            }
             let escaped = like_escape(&t);
             let pattern = if op == "contains" {
                 format!("%{escaped}%")
@@ -351,6 +354,27 @@ fn leaf(obj: &serde_json::Map<String, Value>, ctx: &mut Ctx) -> Result<String, D
         }
         other => Err(invalid(format!("{name}: unknown operator '{other}'"))),
     }
+}
+
+/// `starts_with` on an attribute with a lower-cased column: a range on that column, which
+/// compares with leakproof operators and so can use its index under row-level security.
+fn prefix_range(name: &str, prefix: &str, ctx: &mut Ctx) -> String {
+    let col = format!("{PREFIX_COLUMN}{name}");
+    let low = prefix.to_lowercase();
+    if low.is_empty() {
+        return format!("{col} IS NOT NULL");
+    }
+    let from = ctx.bind(Param::Text(low.clone()), "text");
+    // The first string past every string that starts with the prefix: bump its last character.
+    let mut chars: Vec<char> = low.chars().collect();
+    while let Some(last) = chars.pop() {
+        if let Some(next) = char::from_u32(last as u32 + 1) {
+            chars.push(next);
+            let to = ctx.bind(Param::Text(chars.into_iter().collect()), "text");
+            return format!("({col} >= {from} AND {col} < {to})");
+        }
+    }
+    format!("{col} >= {from}")
 }
 
 fn node(v: &Value, depth: usize, ctx: &mut Ctx) -> Result<String, Diagnostic> {
@@ -750,6 +774,8 @@ fn sort_column(field: &str) -> Result<(Kind, String), Diagnostic> {
 
 /// The prefix of the stored columns [`Control::index_attribute`] adds.
 const INDEXED_PREFIX: &str = "ix_";
+/// The prefix of the lower-cased text column that serves prefix search.
+const PREFIX_COLUMN: &str = "lc_";
 
 impl Control {
     /// Gives one non-personal attribute a stored column and two b-tree indexes, so filters,
@@ -804,8 +830,30 @@ impl Control {
                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS cp_{col}_desc ON {s}.customer_profiles (workspace, {col} DESC NULLS LAST, profile_id)"
             ))
             .map_err(db)?;
+        if matches!(kind, Kind::Text | Kind::Country) {
+            // Bytewise ("C") order makes a prefix a contiguous range; lower-casing in the column
+            // keeps the search case-insensitive like the ILIKE it replaces.
+            let lc = format!("{PREFIX_COLUMN}{name}");
+            self.client
+                .batch_execute(&format!(
+                    "ALTER TABLE {s}.customer_profiles ADD COLUMN IF NOT EXISTS {lc} text COLLATE \"C\" GENERATED ALWAYS AS (lower(attributes->>'{name}')) STORED"
+                ))
+                .map_err(db)?;
+            self.client
+                .batch_execute(&format!(
+                    "CREATE INDEX CONCURRENTLY IF NOT EXISTS cp_{lc} ON {s}.customer_profiles (workspace, {lc}, profile_id)"
+                ))
+                .map_err(db)?;
+        }
+        // A new column has no statistics, and without them the planner guesses wrong (a prefix
+        // with no match scanned the whole table, 0.56 s at 3M profiles).
+        self.client
+            .batch_execute(&format!("ANALYZE {s}.customer_profiles"))
+            .map_err(db)?;
         self.scope(workspace)?;
-        Ok(json!({ "attribute": name, "column": col, "created": !existed }))
+        Ok(
+            json!({ "attribute": name, "column": col, "created": !existed, "prefix_search": matches!(kind, Kind::Text | Kind::Country) }),
+        )
     }
 
     /// The attributes that have a stored, indexed column.
@@ -829,6 +877,34 @@ impl Control {
             .filter_map(|r| {
                 r.get::<_, String>(0)
                     .strip_prefix(INDEXED_PREFIX)
+                    .map(str::to_owned)
+            })
+            .collect())
+    }
+}
+
+impl Control {
+    /// The text attributes with a lower-cased column for prefix search.
+    ///
+    /// # Errors
+    /// Database failures.
+    pub fn prefix_indexed_attributes(&mut self) -> Result<Vec<String>, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT attname::text FROM pg_attribute WHERE attrelid = '{s}.customer_profiles'::regclass \
+                     AND attgenerated = 's' AND NOT attisdropped AND attname LIKE 'lc\\_%' ORDER BY 1"
+                ),
+                &[],
+            )
+            .map_err(|e| db_error("list prefix-indexed attributes", &e))?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                r.get::<_, String>(0)
+                    .strip_prefix(PREFIX_COLUMN)
                     .map(str::to_owned)
             })
             .collect())
