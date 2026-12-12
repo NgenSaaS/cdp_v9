@@ -526,6 +526,51 @@ impl Control {
         Ok(row.map_or_else(|| json!({}), |r| r.get(0)))
     }
 
+    /// One customer as the 360 view needs it: every attribute of the model
+    /// with its masked value, classification and where it came from.
+    ///
+    /// An attribute a source supplied names the source, the record and the
+    /// survivorship rule that chose it; one written straight to the profile
+    /// says so (`origin: "direct"`); one nobody supplied has no value.
+    ///
+    /// # Errors
+    /// A bad workspace; a database diagnostic.
+    pub fn customer_aggregate(
+        &mut self,
+        workspace: &str,
+        id: &str,
+    ) -> Result<Option<Value>, Diagnostic> {
+        let Some(profile) = self.profile(workspace, id)? else {
+            return Ok(None);
+        };
+        let provenance = self.provenance(workspace, &profile.id)?;
+        let masked = profile.masked();
+        let attributes: Vec<Value> = ATTRIBUTES
+            .iter()
+            .map(|(name, kind, class)| {
+                let has = profile.attributes.contains_key(*name);
+                let origin = match provenance.get(*name) {
+                    Some(p) => json!({"origin": "source", "source": p["source"], "record_id": p["record_id"], "rule": p["rule"]}),
+                    None if has => json!({"origin": "direct"}),
+                    None => Value::Null,
+                };
+                json!({
+                    "name": name,
+                    "type": format!("{kind:?}").to_lowercase(),
+                    "classification": if *class == crate::customers::Class::Pii { "pii" } else { "open" },
+                    "value": masked.get(*name).cloned().unwrap_or(Value::Null),
+                    "provenance": origin,
+                })
+            })
+            .collect();
+        Ok(Some(json!({
+            "id": profile.id,
+            "version": profile.version,
+            "updated_at": profile.updated_at.to_rfc3339(),
+            "attributes": attributes,
+        })))
+    }
+
     /// The profile id an alias was merged into, if it is one.
     ///
     /// # Errors
@@ -620,6 +665,75 @@ impl Control {
             "aliases": aliases.iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>(),
             "provenance": provenance,
         })))
+    }
+
+    /// The identity graph of one customer: the profile, the source records
+    /// behind it and the profiles merged into it, with an edge and a plain
+    /// explanation for each link.
+    ///
+    /// Every link comes from an exact key match (ADR-0014), so its confidence
+    /// is 1.0; a probabilistic rule (E21-5) would lower it. A merge shows the
+    /// rule and a short fingerprint of the key, never the key itself. Merges
+    /// refused for conflicting birth dates are listed apart.
+    ///
+    /// # Errors
+    /// A bad workspace; a database diagnostic.
+    pub fn identity_graph(
+        &mut self,
+        workspace: &str,
+        id: &str,
+    ) -> Result<Option<Value>, Diagnostic> {
+        let Some(profile) = self.profile(workspace, id)? else {
+            return Ok(None);
+        };
+        let Some(identity) = self.identity_of(workspace, &profile.id)? else {
+            return Ok(None);
+        };
+        let me = format!("profile:{}", profile.id);
+        let mut nodes = vec![json!({"id": me, "type": "profile", "label": profile.id})];
+        let mut edges = Vec::new();
+        for r in identity["records"].as_array().into_iter().flatten() {
+            let node = format!(
+                "record:{}/{}",
+                r["source"].as_str().unwrap_or(""),
+                r["record_id"].as_str().unwrap_or("")
+            );
+            nodes.push(json!({"id": node, "type": "record", "source": r["source"], "record_id": r["record_id"], "updated_at": r["updated_at"]}));
+            edges.push(json!({
+                "from": node, "to": me, "rule": "record", "confidence": 1.0,
+                "explanation": format!("a record from {} is part of this profile", r["source"].as_str().unwrap_or("a source")),
+            }));
+        }
+        let mut refused = Vec::new();
+        for d in identity["decisions"].as_array().into_iter().flatten() {
+            let rule = d["rule"].as_str().unwrap_or("");
+            match d["action"].as_str() {
+                Some("merge") => {
+                    if let Some(old) = d["absorbed"].as_str() {
+                        let node = format!("alias:{old}");
+                        if !nodes.iter().any(|n| n["id"] == node) {
+                            nodes.push(json!({"id": node, "type": "merged_profile", "label": old}));
+                        }
+                        edges.push(json!({
+                            "from": node, "to": me, "rule": rule, "confidence": 1.0, "at": d["at"],
+                            "key_fingerprint": d["key"],
+                            "explanation": if rule == "record" {
+                                format!("{old} was merged in because one record linked both")
+                            } else {
+                                format!("{old} was merged in because both had the same {rule}")
+                            },
+                        }));
+                    }
+                }
+                Some("blocked") => {
+                    refused.push(json!({"at": d["at"], "reason": rule, "other": d["absorbed"]}))
+                }
+                _ => {}
+            }
+        }
+        Ok(Some(
+            json!({"profile_id": profile.id, "nodes": nodes, "edges": edges, "refused_merges": refused}),
+        ))
     }
 
     /// Counts for the identity overview.

@@ -34,6 +34,18 @@ pub struct EventInput {
     pub source: Option<String>,
 }
 
+/// What to read from a profile's timeline.
+#[derive(Clone, Debug, Default)]
+pub struct EventQuery {
+    /// Continue after this `(ts, id)`.
+    pub before: Option<(DateTime<Utc>, String)>,
+    /// Only events at or after this time.
+    pub after: Option<DateTime<Utc>>,
+    /// Only this event type.
+    pub kind: Option<String>,
+    pub limit: i64,
+}
+
 /// A stored event.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
@@ -211,22 +223,27 @@ impl Control {
         })
     }
 
-    /// A profile's events, newest first, `limit` at a time. `before` is the
-    /// `ts` of the last event of the previous page.
+    /// A profile's events, newest first, a page at a time.
+    ///
+    /// The order is `(ts, id)` descending, so a page boundary never skips or
+    /// repeats an event even when several share a time. `query.before` is the
+    /// `(ts, id)` of the last event of the previous page.
     ///
     /// # Errors
-    /// `PLAT-EVT-001` for an invalid workspace; a database diagnostic.
+    /// `PLAT-EVT-001` for an invalid workspace or event type; a database diagnostic.
     pub fn profile_events(
         &mut self,
         workspace: &str,
         profile_id: &str,
-        before: Option<DateTime<Utc>>,
-        limit: i64,
+        query: &EventQuery,
     ) -> Result<Vec<Event>, Diagnostic> {
         if !valid_workspace(workspace) {
             return Err(invalid(
                 "workspace: use 1-64 lower-case letters, digits, '-' or '_'",
             ));
+        }
+        if query.kind.as_deref().is_some_and(|k| !valid_kind(k)) {
+            return Err(invalid("type: lower-case letters, digits, '_', '.' or '-'"));
         }
         self.client
             .execute(
@@ -235,16 +252,31 @@ impl Control {
             )
             .map_err(|e| db_error("set workspace", &e))?;
         let s = self.s().to_owned();
-        let before = before.unwrap_or_else(|| Utc::now() + Duration::days(2));
+        let (before_ts, before_id) = query
+            .before
+            .clone()
+            .unwrap_or_else(|| (Utc::now() + Duration::days(2), String::new()));
+        let unbounded = query.before.is_none();
         self.client
             .query(
                 &format!(
                     "SELECT event_id, profile_id, kind, ts, properties, source
                      FROM {s}.customer_events
-                     WHERE workspace = $1 AND profile_id = $2 AND ts < $3
-                     ORDER BY ts DESC, event_id LIMIT $4"
+                     WHERE workspace = $1 AND profile_id = $2
+                       AND ($3 OR (ts, event_id) < ($4, $5)) AND ($6::timestamptz IS NULL OR ts >= $6)
+                       AND ($7::text IS NULL OR kind = $7)
+                     ORDER BY ts DESC, event_id DESC LIMIT $8"
                 ),
-                &[&workspace, &profile_id, &before, &limit.clamp(1, 500)],
+                &[
+                    &workspace,
+                    &profile_id,
+                    &unbounded,
+                    &before_ts,
+                    &before_id,
+                    &query.after,
+                    &query.kind,
+                    &query.limit.clamp(1, 500),
+                ],
             )
             .map(|rows| {
                 rows.iter()

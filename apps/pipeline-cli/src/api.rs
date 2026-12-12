@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 73] = [
+pub const ROUTES: [Route; 75] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -241,6 +241,18 @@ pub const ROUTES: [Route; 73] = [
         Some("ingest.promote"),
     ),
     route("get", "/v1/customers/{id}/identity", Permission::Read, None),
+    route(
+        "get",
+        "/v1/customers/{id}/identity/graph",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "get",
+        "/v1/customers/{id}/aggregate",
+        Permission::Read,
+        None,
+    ),
     route("get", "/v1/identity/stats", Permission::Read, None),
     route("get", "/v1/sources/{name}/quality", Permission::Read, None),
     route("get", "/v1/ingestion/monitor", Permission::Read, None),
@@ -536,6 +548,8 @@ pub fn router(options: &ApiOptions) -> Router {
             post(promote_ingestion),
         )
         .route("/v1/customers/{id}/identity", get(customer_identity))
+        .route("/v1/customers/{id}/aggregate", get(customer_aggregate))
+        .route("/v1/customers/{id}/identity/graph", get(customer_graph))
         .route("/v1/identity/stats", get(identity_stats))
         .route("/v1/sources/{name}/quality", get(source_quality))
         .route("/v1/ingestion/monitor", get(ingestion_monitor))
@@ -1528,6 +1542,13 @@ struct EventParams {
     limit: Option<i64>,
     /// The `ts` of the last event of the previous page.
     before: Option<String>,
+    /// The `id` of the last event of the previous page (with `before`).
+    before_id: Option<String>,
+    /// Only events at or after this time.
+    after: Option<String>,
+    /// Only this event type.
+    #[serde(rename = "type")]
+    kind: Option<String>,
 }
 
 fn body_json(body: &str, code: &str) -> Result<Value, ApiError> {
@@ -1683,34 +1704,88 @@ async fn append_events(
     ))
 }
 
+fn event_time(name: &str, text: &str) -> Result<chrono::DateTime<chrono::Utc>, ApiError> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .map(|t| t.with_timezone(&chrono::Utc))
+        .map_err(|_| {
+            ApiError::from(
+                Diagnostic::invalid(name, "expected an RFC 3339 time").with_code("PLAT-EVT-001"),
+            )
+        })
+}
+
+/// A profile's timeline: newest first, filtered by type and time, paged by
+/// `(ts, id)` so events that share a time are neither skipped nor repeated.
 async fn customer_events(
     State(state): State<Shared>,
     Path(id): Path<String>,
     Query(params): Query<EventParams>,
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
-    let before = match params.before {
-        Some(t) => Some(
-            chrono::DateTime::parse_from_rfc3339(&t)
-                .map_err(|_| {
-                    ApiError::from(
-                        Diagnostic::invalid("before", "expected an RFC 3339 time")
-                            .with_code("PLAT-EVT-001"),
-                    )
-                })?
-                .with_timezone(&chrono::Utc),
-        ),
+    let before = match &params.before {
+        Some(t) => Some((
+            event_time("before", t)?,
+            params.before_id.clone().unwrap_or_default(),
+        )),
         None => None,
     };
-    let limit = params.limit.unwrap_or(100);
-    let events = with_control(&state, move |c| {
-        c.profile_events(&workspace, &id, before, limit)
-    })
-    .await?;
+    let after = params
+        .after
+        .as_deref()
+        .map(|t| event_time("after", t))
+        .transpose()?;
+    let query = control::events::EventQuery {
+        before,
+        after,
+        kind: params.kind,
+        limit: params.limit.unwrap_or(100),
+    };
+    let limit = query.limit.clamp(1, 500);
+    let events = with_control(&state, move |c| c.profile_events(&workspace, &id, &query)).await?;
+    let next = i64::try_from(events.len()).is_ok_and(|n| n == limit);
     Ok(ok(json!({
         "events": events.iter().map(control::events::Event::view).collect::<Vec<_>>(),
-        "next_before": events.last().map(|e| e.ts),
+        "next_before": events.last().filter(|_| next).map(|e| e.ts),
+        "next_before_id": events.last().filter(|_| next).map(|e| e.id.clone()),
     })))
+}
+
+/// The identity graph of one customer (E24-3).
+async fn customer_graph(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let id = id.clone();
+        move |c| c.identity_graph(&workspace, &id)
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| {
+        Diagnostic::invalid("customer", format!("no identity for '{id}'"))
+            .with_code("PLAT-CTL-003")
+            .into()
+    })
+}
+
+/// One customer with where each attribute came from (E24-1).
+async fn customer_aggregate(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let id = id.clone();
+        move |c| c.customer_aggregate(&workspace, &id)
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| {
+        Diagnostic::invalid("customer", format!("no customer '{id}'"))
+            .with_code("PLAT-CTL-003")
+            .into()
+    })
 }
 
 async fn batch_customers(
