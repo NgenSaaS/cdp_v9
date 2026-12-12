@@ -46,6 +46,7 @@ pub mod runs;
 pub mod schedule;
 pub mod sources;
 pub mod suggest;
+pub mod writekeys;
 
 use platform_core::Diagnostic;
 use postgres::Client;
@@ -447,6 +448,20 @@ ALTER TABLE {s}.source_rules FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.source_rules
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Write keys (E19-3): event-only credentials, stored as hashes.
+    r"
+CREATE TABLE {s}.write_keys (
+    id text PRIMARY KEY,
+    workspace text NOT NULL,
+    key_hash text NOT NULL UNIQUE,
+    name text NOT NULL,
+    rate_per_sec integer NOT NULL,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    revoked_at timestamptz
+);
+CREATE INDEX write_keys_workspace ON {s}.write_keys (workspace, created_at DESC);
 ",
 ];
 
