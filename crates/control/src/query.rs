@@ -13,11 +13,13 @@
 //! Personal-data fields can be tested only for presence unless the caller may
 //! reveal personal data, so a filter cannot be used to guess masked values.
 
-use crate::customers::{ATTRIBUTES, Class, Kind, valid_workspace};
+use crate::customers::{
+    ATTRIBUTES, COLUMNS, Class, Kind, MAX_PAGE, Profile, profile_row, valid_workspace,
+};
 use crate::{Control, db_error};
 use chrono::NaiveDate;
 use platform_core::Diagnostic;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// How deep filters nest.
 pub const MAX_DEPTH: usize = 6;
@@ -369,6 +371,188 @@ impl Control {
             .query_one(&sql, &args)
             .map(|r| r.get(0))
             .map_err(|e| db_error("count customers", &e))
+    }
+}
+
+/// A page of search results.
+#[derive(Debug)]
+pub struct SearchPage {
+    pub profiles: Vec<Profile>,
+    /// Pass as `cursor` for the next page; `None` at the end.
+    pub next: Option<String>,
+    /// The exact number of matches, when asked for.
+    pub total: Option<i64>,
+}
+
+/// How a search is ordered. Ties always break on the profile id, so the
+/// order is total and a page boundary never skips or repeats a profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sort {
+    pub field: String,
+    pub descending: bool,
+}
+
+impl Sort {
+    fn key(&self) -> String {
+        format!(
+            "{}:{}",
+            self.field,
+            if self.descending { "desc" } else { "asc" }
+        )
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    (text.len().is_multiple_of(2) && text.is_ascii())
+        .then(|| {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+                .collect()
+        })
+        .flatten()
+}
+
+/// The sort field's kind and SQL expression. Personal-data fields cannot be
+/// sorted on: the order would reveal what the mask hides.
+fn sort_column(field: &str) -> Result<(Kind, String), Diagnostic> {
+    if field == "profile_id" {
+        return Ok((Kind::Text, "profile_id".to_owned()));
+    }
+    let (kind, class) = self::field(field)
+        .map_err(|_| invalid(format!("sort: '{field}' is not in the customer model")))?;
+    if class == Class::Pii {
+        return Err(invalid(format!(
+            "sort: {field} is personal data and cannot be sorted on"
+        )));
+    }
+    Ok((kind, column(field, kind)))
+}
+
+impl Control {
+    /// Profiles matching a filter, in a stable order, a page at a time.
+    ///
+    /// The cursor is opaque and tied to the sort it came from.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad filter, sort, cursor or workspace; a database diagnostic.
+    #[allow(clippy::too_many_lines)] // the keyset condition reads best in one piece
+    pub fn search_customers(
+        &mut self,
+        workspace: &str,
+        filter: Option<&Value>,
+        sort: &Sort,
+        limit: i64,
+        cursor: Option<&str>,
+        want_total: bool,
+    ) -> Result<SearchPage, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        let (kind, expr) = sort_column(&sort.field)?;
+        let limit = limit.clamp(1, MAX_PAGE);
+        let compiled = match filter {
+            Some(f) => compile(f, false, 2)?,
+            None => Compiled {
+                sql: "TRUE".to_owned(),
+                params: Vec::new(),
+            },
+        };
+        let mut params: Vec<Param> = compiled.params.clone();
+        let mut next_no = 2 + params.len();
+        let mut condition = compiled.sql.clone();
+        if let Some(text) = cursor {
+            let bad = || invalid("cursor: not a cursor from this search");
+            let doc: Value = unhex(text)
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .ok_or_else(bad)?;
+            if doc["s"].as_str() != Some(&sort.key()) {
+                return Err(invalid("cursor: it belongs to a different sort"));
+            }
+            let id = doc["id"].as_str().ok_or_else(bad)?.to_owned();
+            params.push(Param::Text(id));
+            let id_no = next_no;
+            next_no += 1;
+            let after = if doc["v"].is_null() {
+                // Past the last non-null value: only nulls remain.
+                format!("({expr} IS NULL AND profile_id > ${id_no}::text)")
+            } else {
+                params.push(one(kind, &sort.field, &doc["v"]).map_err(|_| bad())?);
+                let v = format!("${next_no}::{}", cast(kind));
+                next_no += 1;
+                let cmp = if sort.descending { "<" } else { ">" };
+                format!(
+                    "({expr} {cmp} {v} OR ({expr} = {v} AND profile_id > ${id_no}::text) OR {expr} IS NULL)"
+                )
+            };
+            condition = format!("({condition}) AND {after}");
+        }
+        let direction = if sort.descending { "DESC" } else { "ASC" };
+        let order = format!("{expr} {direction} NULLS LAST, profile_id ASC");
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let sql = format!(
+            "SELECT {COLUMNS} FROM {s}.customer_profiles WHERE workspace = $1 AND {condition} ORDER BY {order} LIMIT ${next_no}"
+        );
+        let limit_plus = limit + 1;
+        let mut args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace];
+        args.extend(params.iter().map(Param::as_sql));
+        args.push(&limit_plus);
+        let rows = self
+            .client
+            .query(&sql, &args)
+            .map_err(|e| db_error("search customers", &e))?;
+        let more = i64::try_from(rows.len()).unwrap_or(i64::MAX) > limit;
+        let mut profiles: Vec<Profile> = rows.iter().map(profile_row).collect();
+        if more {
+            profiles.pop();
+        }
+        let next = if more {
+            profiles.last().map(|p| {
+                let v = if sort.field == "profile_id" {
+                    Value::String(p.id.clone())
+                } else {
+                    p.attributes
+                        .get(&sort.field)
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                };
+                hex(json!({"s": sort.key(), "v": v, "id": p.id})
+                    .to_string()
+                    .as_bytes())
+            })
+        } else {
+            None
+        };
+        let total = if want_total {
+            let count_sql = format!(
+                "SELECT count(*) FROM {s}.customer_profiles WHERE workspace = $1 AND {}",
+                compiled.sql
+            );
+            let mut count_args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace];
+            count_args.extend(compiled.params.iter().map(Param::as_sql));
+            Some(
+                self.client
+                    .query_one(&count_sql, &count_args)
+                    .map(|r| r.get(0))
+                    .map_err(|e| db_error("count customers", &e))?,
+            )
+        } else {
+            None
+        };
+        Ok(SearchPage {
+            profiles,
+            next,
+            total,
+        })
     }
 }
 

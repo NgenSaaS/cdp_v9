@@ -423,3 +423,79 @@ async fn a_batch_of_profiles_writes_the_valid_ones_and_lists_the_rest() {
     let (status, _, _) = call(&app, "POST", "/v1/customers/batch", "{}", &[]).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_returns_masked_pages_and_refuses_bad_requests() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = format!("cdp_it_find_{}", std::process::id());
+    let app = app(&url, &schema);
+    for (id, city, ltv) in [
+        ("c1", "Pune", 300),
+        ("c2", "Pune", 100),
+        ("c3", "Leeds", 200),
+    ] {
+        let body = json!({ "attributes": { "email": format!("{id}@mail.org"), "city": city, "lifetime_value": ltv } }).to_string();
+        let (status, _, _) = call(
+            &app,
+            "PUT",
+            &format!("/v1/customers/{id}?workspace=acme"),
+            &body,
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let search = |body: Value| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                "/v1/customers/search?workspace=acme",
+                &body.to_string(),
+                &[],
+            )
+            .await
+        }
+    };
+    let (status, page, _) = search(json!({
+        "filter": {"field": "city", "op": "eq", "value": "Pune"},
+        "sort": {"field": "lifetime_value", "direction": "desc"},
+        "limit": 1, "count": true,
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["profiles"][0]["id"], "c1");
+    assert!(!page.to_string().contains("c1@mail.org"), "masked: {page}");
+    let (_, second, _) = search(json!({
+        "filter": {"field": "city", "op": "eq", "value": "Pune"},
+        "sort": {"field": "lifetime_value", "direction": "desc"},
+        "limit": 1, "cursor": page["next"],
+    }))
+    .await;
+    assert_eq!(second["profiles"][0]["id"], "c2");
+    assert!(second["next"].is_null());
+    let (status, all, _) = search(json!({})).await;
+    assert_eq!(
+        (status, all["profiles"].as_array().map(Vec::len)),
+        (StatusCode::OK, Some(3))
+    );
+
+    for bad in [
+        json!({"filter": {"field": "email", "op": "eq", "value": "c1@mail.org"}}),
+        json!({"filter": {"field": "city", "op": "sql", "value": "x"}}),
+        json!({"sort": {"field": "email"}}),
+        json!({"sort": {"field": "city", "direction": "sideways"}}),
+        json!({"cursor": "zz"}),
+    ] {
+        let (status, refused, _) = search(bad.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {refused}");
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "PLAT-QRY-001",
+            "{refused}"
+        );
+    }
+}

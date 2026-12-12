@@ -4786,6 +4786,51 @@
           }
         }
       }
+    },
+    "/v1/customers/search": {
+      "post": {
+        "operationId": "searchCustomers",
+        "summary": "Search customers with a nested filter, a sort and a cursor",
+        "tags": [
+          "customers"
+        ],
+        "description": "Body: `filter` (nested and/or/not of {field, op, value}), `sort` ({field, direction}), `limit` (1-500, default 50), `cursor` from the previous page, `count` (true for the exact total). Results are masked; personal fields can only be tested with is_null; personal fields cannot be sorted on. Order is stable across pages (ties break on the profile id).",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A page of masked profiles with `next` and, if asked, `total`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A bad filter, sort or cursor (PLAT-QRY-001)."
+          }
+        }
+      }
     }
   },
   "components": {

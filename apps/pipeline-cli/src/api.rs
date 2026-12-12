@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 67] = [
+pub const ROUTES: [Route; 68] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -123,6 +123,7 @@ pub const ROUTES: [Route; 67] = [
     route("get", "/v1/overview", Permission::Read, None),
     route("get", "/v1/sources", Permission::Read, None),
     route("get", "/v1/activity", Permission::Read, None),
+    route("post", "/v1/customers/search", Permission::Read, None),
     route("get", "/v1/sources/health", Permission::Read, None),
     route("get", "/v1/sources/{name}", Permission::Read, None),
     route("get", "/v1/sources/{name}/impact", Permission::Read, None),
@@ -487,6 +488,7 @@ pub fn router(options: &ApiOptions) -> Router {
             get(source).put(put_source).delete(delete_source),
         )
         .route("/v1/activity", get(activity_feed))
+        .route("/v1/customers/search", post(search_customers))
         .route("/v1/sources/health", get(sources_health))
         .route("/v1/sources/{name}/impact", get(source_impact))
         .route("/v1/sources/{name}/pause", post(pause_source))
@@ -922,6 +924,66 @@ async fn customers(State(state): State<Shared>, Query(params): Query<CustomerPar
     Ok(ok(json!({
         "profiles": page.profiles.iter().map(control::customers::Profile::view).collect::<Vec<_>>(),
         "next": page.next,
+    })))
+}
+
+/// Customer search (E23-2): a filter, a sort and a cursor. Personal data
+/// comes back masked, and personal fields can only be tested for presence.
+async fn search_customers(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-QRY-001")?
+    };
+    let sort = match document.get("sort") {
+        None | Some(Value::Null) => control::query::Sort {
+            field: "profile_id".to_owned(),
+            descending: false,
+        },
+        Some(s) => control::query::Sort {
+            field: s
+                .get("field")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            descending: match s.get("direction").and_then(Value::as_str) {
+                None | Some("asc") => false,
+                Some("desc") => true,
+                Some(_) => {
+                    return Err(Diagnostic::invalid("sort", "direction: asc or desc")
+                        .with_code("PLAT-QRY-001")
+                        .into());
+                }
+            },
+        },
+    };
+    let filter = document.get("filter").filter(|f| !f.is_null()).cloned();
+    let limit = document.get("limit").and_then(Value::as_i64).unwrap_or(50);
+    let cursor = document
+        .get("cursor")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let want_total = document.get("count").and_then(Value::as_bool) == Some(true);
+    let workspace = workspace(params.workspace);
+    let page = with_control(&state, move |c| {
+        c.search_customers(
+            &workspace,
+            filter.as_ref(),
+            &sort,
+            limit,
+            cursor.as_deref(),
+            want_total,
+        )
+    })
+    .await?;
+    Ok(ok(json!({
+        "profiles": page.profiles.iter().map(control::customers::Profile::view).collect::<Vec<_>>(),
+        "next": page.next,
+        "total": page.total,
     })))
 }
 
