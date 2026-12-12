@@ -232,7 +232,7 @@ fn a_segment_is_versioned_published_evaluated_and_its_changes_are_logged() {
         c.evaluate_segment("acme", "everyone").unwrap()["members"],
         3
     );
-    assert!(c.segments("other").unwrap().is_empty());
+    assert_eq!(c.segments("other").unwrap(), Vec::<Value>::new());
     assert!(c.segment("other", "pune").unwrap().is_none());
     assert!(
         c.segment_members("other", "pune", 10, None)
