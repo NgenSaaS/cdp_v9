@@ -278,6 +278,77 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
         Some(&json!({ "id_column": "id", "mapping": mapping, "landing_secret": "landing" })),
     );
     assert_eq!(status, 200, "{plan}");
+    assert_eq!(plan["mapping_version"], 1);
+
+    // The mapping is versioned. v1 was used by that plan and never changes.
+    let (status, v1) = call(a, "GET", "/v1/sources/crm/mapping?workspace=acme", None);
+    assert_eq!(status, 200);
+    assert!(v1["used_at"].is_string(), "{v1}");
+    let (status, same) = call(
+        a,
+        "PUT",
+        "/v1/sources/crm/mapping?workspace=acme",
+        Some(&json!({ "id_column": "id", "mapping": mapping })),
+    );
+    assert_eq!(
+        (status, same["version"].clone()),
+        (200, json!(1)),
+        "same mapping, same version"
+    );
+    let mut changed = mapping.clone();
+    changed["city"] = json!("nm");
+    let (status, v2) = call(
+        a,
+        "PUT",
+        "/v1/sources/crm/mapping?workspace=acme",
+        Some(&json!({ "id_column": "id", "mapping": changed })),
+    );
+    assert_eq!((status, v2["version"].clone()), (201, json!(2)));
+    assert!(v2["used_at"].is_null());
+    let (_, again) = call(
+        a,
+        "GET",
+        "/v1/sources/crm/mapping?workspace=acme&version=1",
+        None,
+    );
+    assert_eq!(again["mapping"], mapping, "v1 is unchanged");
+    let (_, list) = call(
+        a,
+        "GET",
+        "/v1/sources/crm/mapping/versions?workspace=acme",
+        None,
+    );
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    let (status, bad) = call(
+        a,
+        "PUT",
+        "/v1/sources/crm/mapping?workspace=acme",
+        Some(&json!({ "id_column": "id; drop", "mapping": { "email": "em", "nope": "x" } })),
+    );
+    assert_eq!(status, 422, "{bad}");
+    assert!(
+        bad.to_string().contains("nope") && bad.to_string().contains("id_column"),
+        "every reason is listed: {bad}"
+    );
+    let (status, _) = call(
+        a,
+        "GET",
+        "/v1/sources/crm/mapping?workspace=acme&version=9",
+        None,
+    );
+    assert_eq!(status, 404);
+    // Plan from the stored v1 (not the latest) and run that.
+    let (status, plan) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/plan?workspace=acme",
+        Some(&json!({ "mapping_version": 1, "landing_secret": "landing" })),
+    );
+    assert_eq!(
+        (status, plan["mapping_version"].clone()),
+        (200, json!(1)),
+        "{plan}"
+    );
     let yaml = plan["pipeline"].as_str().unwrap();
     assert!(
         yaml.contains("secret://crm") && !yaml.contains("platform:platform"),
@@ -382,7 +453,10 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
     assert!(
         entries
             .iter()
-            .any(|e| e["action"] == "ingest.plan" && e["detail"] == "acme/crm")
+            .any(|e| e["action"] == "ingest.plan" && e["detail"] == "acme/crm mapping v1")
+            && entries
+                .iter()
+                .any(|e| e["action"] == "mapping.put" && e["detail"] == "acme/crm v2")
     );
     assert!(entries.iter().any(|e| e["action"] == "ingest.promote"
         && e["detail"] == "acme/crm: 1 created, 0 replaced, 0 unchanged, 2 rejected"));

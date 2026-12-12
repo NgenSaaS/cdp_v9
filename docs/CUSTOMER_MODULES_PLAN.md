@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 63 of 602 points (12 stories done, 7 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 71 of 602 points (13 stories done, 8 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -220,8 +220,8 @@ Turn each source's fields into the canonical customer model, visibly and reversi
 
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
-| E20-1 | Mapping model: source field to canonical attribute with transform; versioned and stored | 8 | M2 | A mapping version is immutable once used by a run |  |
-| E20-2 | Mapping compiler to pipeline transformations (derive, cast, rename) with validation | 5 | M2 | Invalid mapping fails before any data moves |  |
+| E20-1 | Mapping model: source field to canonical attribute with transform; versioned and stored | 8 | M2 | A mapping version is immutable once used by a run | done: customer_mappings: append-only versions per source, id column plus attribute-to-column map; plan records the version used (used_at); GET/PUT mapping and versions endpoints |
+| E20-2 | Mapping compiler to pipeline transformations (derive, cast, rename) with validation | 5 | M2 | Invalid mapping fails before any data moves | partial: mapping checked against the model before storing (every reason listed) and compiled by the ingestion plan; source columns are not yet checked against the source schema; derive and cast transforms beyond the typed casts not yet available |
 | E20-3 | Deterministic suggestion service from names, types and sample values, with a confidence | 8 | M2 | Suggestions are labelled as suggestions; accuracy measured on the sample sets |  |
 | E20-4 | Console mapping editor: link fields, transform preview on sample rows, validation errors | 13 | M2 | Preview matches what the run produces |  |
 | E20-5 | Import and export mappings as a workbook (reuse generate-from-mapping) | 3 | M2 | Round trip keeps every mapping |  |
