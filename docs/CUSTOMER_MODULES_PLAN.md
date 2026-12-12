@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 141 of 602 points (25 stories done, 44 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 141 of 602 points (25 stories done, 45 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -212,7 +212,7 @@ Move customer data in, in batch, by API and as a stream, and see how it is going
 | E19-5 | Ingestion monitor: backlog, lag, throughput, errors (metrics API and console) | 5 | M2 | Lag chart matches the metrics endpoint | partial: every collection request is recorded per minute and sender (migration 20: accepted, duplicates, invalid batches, rate-limited batches, last seen); GET /v1/ingestion/monitor?minutes=1..1440 returns totals, average and peak events per second, a zero-filled per-minute series, senders and lag since the last stored event; console page Data Ingestion draws the same series (checked in headless Chrome against real traffic: 2 batches accepted, 4 rate-limited, 1 invalid, 1 duplicate all matched the endpoint); no measurable cost (67k events/s with recording on). Not yet: collection is synchronous so there is no backlog to show and no lag for streaming (E19-4); no Prometheus export of these counters; no retention on the stats table; bars are per minute even for a 24 h window |
 | E19-6 | Replay and backfill from the console with approval | 5 | M2 | Backfill reuses E9 backfill; approval recorded |  |
 | E19-7 | Dead-letter queue with reprocess | 5 | M2 | Poison records isolated; reprocess after a fix | partial: NOT started, needs a decision: the landing table is emptied after promotion and failed values are kept masked on purpose, so there is nothing to reprocess from. A dead-letter queue and E22-6 reprocess need the raw failed row kept (with its personal data, under retention and access rules) or the source re-read; the founder should choose |
-| E19-8 | Load and soak test of the ingestion path | 5 | M4 | Report published with numbers |  |
+| E19-8 | Load and soak test of the ingestion path | 5 | M4 | Report published with numbers | partial: benchmarks/ingest_load.py and docs/INGESTION_LOAD_REPORT.md: 4 threads x 200-event batches for 240 s on a debug build, 2 shared vCPUs: 8,382,800 events accepted at 34,925 events/s, p99 39 ms per request, no errors, re-send recognised as duplicates, stored rows equal accepted (9,278,800 across two passes), API peak memory 87 MB. Limits stated in the report: minutes not hours, debug build, one node, no streaming source, no read load alongside, no failover. |
 
 ### E20 — Data mapping
 
