@@ -29,9 +29,11 @@ use control::Control;
 use control::audit::{AuditEntry, AuditOutcome, AuditQuery};
 use platform_core::Diagnostic;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A route: what it needs, and the audit action it records if privileged.
 #[derive(Clone, Copy, Debug)]
@@ -57,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 58] = [
+pub const ROUTES: [Route; 61] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -148,7 +150,7 @@ pub const ROUTES: [Route; 58] = [
     route(
         "post",
         "/v1/events",
-        Permission::CustomerWrite,
+        Permission::Collect,
         Some("event.append"),
     ),
     route(
@@ -210,6 +212,19 @@ pub const ROUTES: [Route; 58] = [
     route("get", "/v1/customers/{id}/identity", Permission::Read, None),
     route("get", "/v1/identity/stats", Permission::Read, None),
     route("get", "/v1/sources/{name}/quality", Permission::Read, None),
+    route("get", "/v1/write-keys", Permission::SourceManage, None),
+    route(
+        "post",
+        "/v1/write-keys",
+        Permission::SourceManage,
+        Some("writekey.create"),
+    ),
+    route(
+        "delete",
+        "/v1/write-keys/{id}",
+        Permission::SourceManage,
+        Some("writekey.revoke"),
+    ),
     route("get", "/v1/quality/rule-templates", Permission::Read, None),
     route("get", "/v1/sources/{name}/rules", Permission::Read, None),
     route(
@@ -304,6 +319,11 @@ impl Drop for Pool {
 }
 
 struct ApiState {
+    /// Write keys seen recently, by hash: a lookup per request would double the
+    /// database work of event collection. A revoked key stops within `KEY_CACHE`.
+    keys: Mutex<HashMap<String, (control::writekeys::WriteKey, Instant)>>,
+    /// Token buckets per write key: (tokens, when they were last topped up).
+    buckets: Mutex<HashMap<String, (f64, Instant)>>,
     pool: Pool,
     token: Option<String>,
     metrics_token: Option<String>,
@@ -336,6 +356,7 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
         Some("PLAT-CTL-004") => StatusCode::CONFLICT,
         Some("PLAT-CTL-001" | "PLAT-API-503") => StatusCode::SERVICE_UNAVAILABLE,
         Some("PLAT-API-401") => StatusCode::UNAUTHORIZED,
+        Some("PLAT-API-429") => StatusCode::TOO_MANY_REQUESTS,
         Some("PLAT-API-403") => StatusCode::FORBIDDEN,
         _ => match crate::exit::code(diagnostics) {
             crate::exit::INVALID | crate::exit::DATA_REJECTED => StatusCode::UNPROCESSABLE_ENTITY,
@@ -407,6 +428,8 @@ async fn with_control<R: Send + 'static>(
 #[allow(clippy::too_many_lines)] // one route table, read top to bottom
 pub fn router(options: &ApiOptions) -> Router {
     let state: Shared = Arc::new(ApiState {
+        keys: Mutex::new(HashMap::new()),
+        buckets: Mutex::new(HashMap::new()),
         pool: Pool {
             db: options.db.clone(),
             idle: Mutex::new(Vec::new()),
@@ -471,6 +494,14 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/{id}/identity", get(customer_identity))
         .route("/v1/identity/stats", get(identity_stats))
         .route("/v1/sources/{name}/quality", get(source_quality))
+        .route(
+            "/v1/write-keys",
+            get(list_write_keys).post(create_write_key),
+        )
+        .route(
+            "/v1/write-keys/{id}",
+            axum::routing::delete(revoke_write_key),
+        )
         .route("/v1/quality/rule-templates", get(rule_templates))
         .route(
             "/v1/sources/{name}/rules",
@@ -523,6 +554,7 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
         return Ok(Principal {
             subject: "local".into(),
             role: Role::Admin,
+            workspace: None,
         });
     }
     let presented = headers
@@ -542,6 +574,7 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
         return Ok(Principal {
             subject: "token".into(),
             role: Role::Admin,
+            workspace: None,
         });
     }
     if let Some(token) = &state.metrics_token
@@ -550,7 +583,11 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
         return Ok(Principal {
             subject: "metrics".into(),
             role: Role::Scraper,
+            workspace: None,
         });
+    }
+    if presented.starts_with(WRITE_KEY_PREFIX) {
+        return write_key_principal(state, &presented).await;
     }
     let Some(oidc) = state.oidc.clone() else {
         return Err(
@@ -566,6 +603,93 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
             Diagnostic::invalid("authorization", "the token could not be checked")
                 .with_code("PLAT-API-503")
         })),
+    }
+}
+
+const WRITE_KEY_PREFIX: &str = "cdpw_";
+/// How long a write key stays trusted without asking the database again.
+const KEY_CACHE: Duration = Duration::from_secs(5);
+
+fn hash_key(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(key.as_bytes())
+        .iter()
+        .fold(String::new(), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
+
+async fn write_key_principal(state: &Shared, presented: &str) -> Result<Principal, Diagnostic> {
+    let hash = hash_key(presented);
+    let cached = state.keys.lock().ok().and_then(|keys| {
+        keys.get(&hash)
+            .filter(|(_, at)| at.elapsed() < KEY_CACHE)
+            .map(|(k, _)| k.clone())
+    });
+    let key = if let Some(key) = cached {
+        key
+    } else {
+        {
+            let looked = with_control(state, {
+                let hash = hash.clone();
+                move |c| c.write_key_by_hash(&hash)
+            })
+            .await
+            .map_err(|e| {
+                e.0.into_iter().next().unwrap_or_else(|| {
+                    Diagnostic::invalid("authorization", "the key could not be checked")
+                        .with_code("PLAT-API-503")
+                })
+            })?;
+            let Some(key) = looked else {
+                if let Ok(mut keys) = state.keys.lock() {
+                    keys.remove(&hash);
+                }
+                return Err(Diagnostic::invalid(
+                    "authorization",
+                    "the write key is not valid or was revoked",
+                )
+                .with_code("PLAT-API-401"));
+            };
+            if let Ok(mut keys) = state.keys.lock() {
+                if keys.len() > 10_000 {
+                    keys.clear();
+                }
+                keys.insert(hash, (key.clone(), Instant::now()));
+            }
+            key
+        }
+    };
+    Ok(Principal {
+        subject: format!("writekey:{}", key.id),
+        role: Role::Collector,
+        workspace: Some(key.workspace),
+    })
+}
+
+/// Takes `cost` events from the key's bucket: the rate per second, with a
+/// burst of two seconds. Returns how many seconds to wait when it is empty.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small positive number of seconds
+fn take_events(state: &Shared, key_id: &str, rate: f64, cost: f64) -> Result<(), u64> {
+    let capacity = rate * 2.0;
+    let now = Instant::now();
+    let Ok(mut buckets) = state.buckets.lock() else {
+        return Ok(());
+    };
+    if buckets.len() > 10_000 {
+        buckets.clear();
+    }
+    let entry = buckets.entry(key_id.to_owned()).or_insert((capacity, now));
+    let refilled = (entry.0 + now.duration_since(entry.1).as_secs_f64() * rate).min(capacity);
+    // A batch larger than the burst can never fit; it is refused by the batch size cap anyway.
+    if refilled >= cost.min(capacity) {
+        *entry = (refilled - cost.min(capacity), now);
+        Ok(())
+    } else {
+        *entry = (refilled, now);
+        let wait = ((cost.min(capacity) - refilled) / rate).ceil();
+        Err(if wait < 1.0 { 1 } else { wait as u64 })
     }
 }
 
@@ -1107,6 +1231,7 @@ fn body_json(body: &str, code: &str) -> Result<Value, ApiError> {
 
 async fn append_events(
     State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
     Query(params): Query<EventParams>,
     body: String,
 ) -> ApiResult {
@@ -1139,7 +1264,45 @@ async fn append_events(
             source: text("source"),
         });
     }
-    let workspace = workspace(params.workspace);
+    let mut workspace = workspace(params.workspace.clone());
+    if let Some(only) = &principal.workspace {
+        // A write key writes to its own workspace and no other.
+        if params.workspace.as_deref().is_some_and(|w| w != only) {
+            return Err(Diagnostic::invalid(
+                "workspace",
+                "this write key belongs to another workspace",
+            )
+            .with_code("PLAT-API-403")
+            .into());
+        }
+        workspace.clone_from(only);
+        let key_id = principal.subject.trim_start_matches("writekey:").to_owned();
+        let rate = state
+            .keys
+            .lock()
+            .ok()
+            .and_then(|k| {
+                k.values()
+                    .find(|(key, _)| key.id == key_id)
+                    .map(|(key, _)| f64::from(key.rate_per_sec))
+            })
+            .unwrap_or(1000.0);
+        #[allow(clippy::cast_precision_loss)] // a batch is at most a thousand
+        if let Err(wait) = take_events(&state, &key_id, rate, events.len() as f64) {
+            let mut response = ApiError::from(
+                Diagnostic::invalid(
+                    "rate",
+                    format!("this key may send {rate} events a second: retry in {wait} s"),
+                )
+                .with_code("PLAT-API-429"),
+            )
+            .into_response();
+            if let Ok(value) = header::HeaderValue::from_str(&wait.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            return Ok(response);
+        }
+    }
     let state2 = state.clone();
     let ws_name = workspace.clone();
     let done = blocking(move || {
@@ -1747,6 +1910,91 @@ async fn source_quality(
     let workspace = workspace(params.workspace);
     let scores = with_control(&state, move |c| c.quality(&workspace, &name)).await?;
     Ok(ok(scores))
+}
+
+async fn list_write_keys(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let keys = with_control(&state, move |c| c.write_keys(&workspace)).await?;
+    Ok(ok(json!({ "keys": keys })))
+}
+
+async fn create_write_key(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-EVT-001")?;
+    let name = document
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let rate = document
+        .get("rate_per_sec")
+        .and_then(Value::as_i64)
+        .map_or(1000, |r| i32::try_from(r).unwrap_or(i32::MAX));
+    let mut random = [0_u8; 24];
+    getrandom::fill(&mut random).map_err(|e| {
+        Diagnostic::invalid("write_key", format!("no source of randomness: {e}"))
+            .with_code("PLAT-API-500")
+    })?;
+    let secret = random.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    });
+    let id = secret[..8].to_owned();
+    let key = format!("{WRITE_KEY_PREFIX}{id}_{}", &secret[8..]);
+    let hash = hash_key(&key);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: key {id} ({name}), {rate}/s");
+    let by = principal.subject;
+    with_control(&state, {
+        let (workspace, id, name) = (workspace.clone(), id.clone(), name.clone());
+        move |c| c.create_write_key(&workspace, &id, &hash, &name, rate, &by)
+    })
+    .await?;
+    // The key is shown here, once: only its hash is stored.
+    Ok(with_detail(
+        (
+            StatusCode::CREATED,
+            axum::Json(json!({
+                "id": id, "key": key, "workspace": workspace, "name": name, "rate_per_sec": rate,
+                "note": "Keep this key now: it cannot be shown again.",
+            })),
+        )
+            .into_response(),
+        detail,
+    ))
+}
+
+async fn revoke_write_key(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: key {id}");
+    let revoked = with_control(&state, {
+        let id = id.clone();
+        move |c| c.revoke_write_key(&workspace, &id)
+    })
+    .await?;
+    if !revoked {
+        return Err(
+            Diagnostic::invalid("id", format!("no live write key '{id}'"))
+                .with_code("PLAT-CTL-003")
+                .into(),
+        );
+    }
+    // The key stops working here at once, and everywhere within KEY_CACHE.
+    if let Ok(mut keys) = state.keys.lock() {
+        keys.retain(|_, (k, _)| k.id != id);
+    }
+    Ok(with_detail(ok(json!({ "revoked": id })), detail))
 }
 
 async fn rule_templates() -> ApiResult {

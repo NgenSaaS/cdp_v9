@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 /// A role, in increasing order of power.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
+    /// Event collection only: a write key (E19-3). Never granted by a token
+    /// or an OIDC claim, so it is not in [`Role::ALL`].
+    Collector,
     /// Metrics only, for Prometheus (`CDP_METRICS_TOKEN`).
     Scraper,
     Viewer,
@@ -48,6 +51,7 @@ impl Role {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Collector => "collector",
             Self::Scraper => "scraper",
             Self::Viewer => "viewer",
             Self::Operator => "operator",
@@ -59,7 +63,11 @@ impl Role {
     /// Whether this role holds `permission`.
     #[must_use]
     pub fn allows(self, permission: Permission) -> bool {
-        permission.least_role().is_none_or(|least| self >= least)
+        match permission {
+            // A write key, or anyone who may write customer data.
+            Permission::Collect => self == Self::Collector || self >= Self::Engineer,
+            _ => permission.least_role().is_none_or(|least| self >= least),
+        }
     }
 }
 
@@ -70,6 +78,8 @@ pub enum Permission {
     Public,
     /// Read metrics.
     Metrics,
+    /// Send events: a write key, or a role that writes customer data.
+    Collect,
     /// Read, validate and plan.
     Read,
     /// Queue, cancel, pause and resume runs.
@@ -93,6 +103,7 @@ impl Permission {
     pub fn least_role(self) -> Option<Role> {
         match self {
             Self::Public => None,
+            Self::Collect => Some(Role::Collector),
             Self::Metrics => Some(Role::Scraper),
             Self::Read => Some(Role::Viewer),
             Self::Operate => Some(Role::Operator),
@@ -107,6 +118,8 @@ impl Permission {
 pub struct Principal {
     pub subject: String,
     pub role: Role,
+    /// Set for a write key: the only workspace it may write to.
+    pub workspace: Option<String>,
 }
 
 /// How OIDC access tokens are checked.
@@ -426,7 +439,11 @@ impl Oidc {
             )
             .with_code("PLAT-API-403")
         })?;
-        Ok(Principal { subject, role })
+        Ok(Principal {
+            subject,
+            role,
+            workspace: None,
+        })
     }
 
     /// The highest role the token's roles claim grants.

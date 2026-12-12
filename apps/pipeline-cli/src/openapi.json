@@ -2849,7 +2849,7 @@
           "customers"
         ],
         "x-required-role": "engineer",
-        "description": "Requires the engineer role. 1 to 1000 events; the whole batch is refused if any is invalid. An event with the same `id` and `ts` is stored once, so a retried batch adds nothing: send an `id` for idempotency.",
+        "description": "Accepts an engineer token or a write key. A write key writes to its own workspace and is limited to its rate (429 with Retry-After). An event id is an idempotency key: duplicates are dropped.",
         "parameters": [
           {
             "name": "workspace",
@@ -4529,6 +4529,47 @@
           },
           "422": {
             "description": "Unknown rule (PLAT-DSRC-001)"
+          }
+        }
+      }
+    },
+    "/v1/write-keys": {
+      "get": {
+        "summary": "A workspace's write keys (never the keys themselves)",
+        "responses": {
+          "200": {
+            "description": "Keys"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a write key: it can only send events into one workspace; shown once",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The key, once"
+          }
+        }
+      }
+    },
+    "/v1/write-keys/{id}": {
+      "delete": {
+        "summary": "Revoke a write key",
+        "responses": {
+          "200": {
+            "description": "Revoked"
+          },
+          "404": {
+            "description": "No live key"
           }
         }
       }

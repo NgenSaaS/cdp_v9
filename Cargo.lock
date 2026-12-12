@@ -5336,6 +5336,7 @@ dependencies = [
  "executor-datafusion",
  "executor-native",
  "executor-risingwave",
+ "getrandom 0.3.4",
  "jsonschema",
  "jsonwebtoken",
  "kettle",
