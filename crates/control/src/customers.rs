@@ -387,12 +387,31 @@ impl Control {
         check_ids(workspace, Some(id))?;
         self.scope(workspace)?;
         let s = self.s().to_owned();
-        self.client
+        let found = self
+            .client
             .query_opt(
                 &format!(
                     "SELECT {COLUMNS} FROM {s}.customer_profiles WHERE workspace = $1 AND profile_id = $2"
                 ),
                 &[&workspace, &id],
+            )
+            .map(|r| r.as_ref().map(profile_row))
+            .map_err(|e| db_error("read profile", &e))?;
+        if found.is_some() {
+            return Ok(found);
+        }
+        // An id that was merged into another profile still resolves.
+        let survivor = self.resolve_alias(workspace, id)?;
+        let Some(survivor) = survivor else {
+            return Ok(None);
+        };
+        self.scope(workspace)?;
+        self.client
+            .query_opt(
+                &format!(
+                    "SELECT {COLUMNS} FROM {s}.customer_profiles WHERE workspace = $1 AND profile_id = $2"
+                ),
+                &[&workspace, &survivor],
             )
             .map(|r| r.as_ref().map(profile_row))
             .map_err(|e| db_error("read profile", &e))
