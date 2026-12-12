@@ -6044,6 +6044,53 @@
         },
         "x-required-role": "admin"
       }
+    },
+    "/v1/sources/{name}/freshness": {
+      "put": {
+        "operationId": "setSourceFreshness",
+        "summary": "Set how long a source may go without data (audited)",
+        "tags": [
+          "sources"
+        ],
+        "x-required-role": "engineer",
+        "description": "Body: `hours` (1 to 720) or null for the default of 24. A source quiet for longer is `stale` in /v1/sources/health (with `sla_breached` and `overdue_hours`) and appears in the activity feed as a `freshness_breach`.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The SLA now in force.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such source."
+          },
+          "422": {
+            "description": "Bad hours."
+          }
+        }
+      }
     }
   },
   "components": {

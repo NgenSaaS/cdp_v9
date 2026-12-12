@@ -689,6 +689,12 @@ CREATE POLICY workspace_isolation ON {s}.audience_changes
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // Freshness SLA per source (E22-8): how many hours without data before the
+    // source counts as late. Unset means the default of 24.
+    r"
+ALTER TABLE {s}.data_sources ADD COLUMN freshness_sla_hours integer
+    CHECK (freshness_sla_hours IS NULL OR freshness_sla_hours BETWEEN 1 AND 720);
+",
 ];
 
 impl Control {

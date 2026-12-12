@@ -1193,7 +1193,16 @@ async function lifecyclePanel(name, engineer) {
       h('span', { class: 'mute' }, health.last_sync_at ? 'last data ' + when(health.last_sync_at) : 'no data yet'),
       health.open_failed_records ? h('span', { class: 'mute' }, health.open_failed_records + ' failed records open') : null)];
     if (health.failure) rows.push(h('div', { class: 'error' }, health.failure.source + ': ' + health.failure.message));
+    if (health.sla_breached) rows.push(h('div', { class: 'error' }, 'Late: no data for ' + (health.freshness_sla_hours + (health.overdue_hours || 0)) + ' hours, and the freshness SLA is ' + health.freshness_sla_hours + '.'));
     if (engineer) {
+      const sla = h('input', { type: 'number', min: '1', max: '720', value: String(health.freshness_sla_hours), 'aria-label': 'Freshness SLA in hours' });
+      const slaMsg = h('span', { class: 'mute' });
+      const saveSla = h('button', { onclick: async () => {
+        slaMsg.textContent = '';
+        try { await call('PUT', ws(base + '/freshness'), JSON.stringify({ hours: Number(sla.value) })); await paint(); }
+        catch (e) { slaMsg.textContent = e.message; }
+      } }, 'Set freshness SLA (hours)');
+      rows.push(h('div', { class: 'row' }, sla, saveSla, h('span', { class: 'mute' }, 'Late when no data arrives for this long. Default 24.'), slaMsg));
       const flip = h('button', { onclick: async () => {
         flip.disabled = true;
         try { await post(ws(base + (health.paused ? '/resume' : '/pause'))); await paint(); }
