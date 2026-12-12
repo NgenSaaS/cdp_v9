@@ -556,15 +556,17 @@ mod tests {
 
     #[test]
     fn placeholders_and_unusable_values_are_not_keys() {
-        assert!(
+        let none: Vec<(&str, String)> = Vec::new();
+        assert_eq!(
             keys(
                 "crm",
                 &attrs(&[("email", "noreply@shop.test"), ("phone", "12345")])
-            )
-            .is_empty()
+            ),
+            none
         );
-        assert!(
-            keys("crm", &attrs(&[("first_name", "Ada"), ("city", "London")])).is_empty(),
+        assert_eq!(
+            keys("crm", &attrs(&[("first_name", "Ada"), ("city", "London")])),
+            none,
             "names never link"
         );
     }
