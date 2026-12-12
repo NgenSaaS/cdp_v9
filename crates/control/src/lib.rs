@@ -35,6 +35,7 @@ pub mod identity;
 pub mod ingest;
 pub mod ingestlog;
 pub mod mappings;
+pub mod lifecycle;
 pub mod metrics;
 pub mod normalise;
 pub mod overview;
@@ -485,6 +486,13 @@ ALTER TABLE {s}.ingest_stats FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.ingest_stats
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Pausing a source remembers which schedules it stopped (E18-7).
+    r"
+ALTER TABLE {s}.data_sources
+    ADD COLUMN paused_at timestamptz,
+    ADD COLUMN paused_by text,
+    ADD COLUMN paused_schedules jsonb NOT NULL DEFAULT '[]';
 ",
 ];
 

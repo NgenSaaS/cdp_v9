@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 77 of 602 points (15 stories done, 19 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 77 of 602 points (15 stories done, 21 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -196,8 +196,8 @@ Register, test and manage the systems customer data comes from.
 | E18-3 | Schema discovery API through the connector contract, with masked samples | 8 | M1 | Works for PostgreSQL, MySQL, SQL Server, CSV/SFTP | partial: GET /v1/sources/{name}/schema for PostgreSQL; no samples yet; MySQL, SQL Server, CSV/SFTP not yet |
 | E18-4 | Console: sources list with filters, status and detail drawer | 5 | M1 | Matches the approved mock-up; data from the registry | partial: sources list and detail page with test and schema; filters and detail drawer not yet |
 | E18-5 | Console: eight-step connection wizard (type, credentials by reference, test, schema, mapping, sync, validate, review) | 13 | M2 | A new source can be created end to end without the CLI |  |
-| E18-6 | Source health: last sync, freshness, failure reasons derived from runs | 5 | M2 | Failed run shows its reason on the source |  |
-| E18-7 | Pause, resume, disconnect with an impact preview of dependent pipelines; audited | 5 | M2 | Disconnect lists what will stop before it happens |  |
+| E18-6 | Source health: last sync, freshness, failure reasons derived from runs | 5 | M2 | Failed run shows its reason on the source | partial: GET /v1/sources/health derives healthy, stale (24 h without data), failing, paused or never_synced from the ingestion pipeline's runs, the landed records and the last connection test; a failure shows its source (run or test) and message; console shows it on the list and source page. Tested for state precedence and never_synced/paused; a failed-run reason is not covered by an integration test |
+| E18-7 | Pause, resume, disconnect with an impact preview of dependent pipelines; audited | 5 | M2 | Disconnect lists what will stop before it happens | partial: POST /v1/sources/{name}/pause and /resume (audited) stop promotion (PLAT-DSRC-002) and the schedules of dependent pipelines, resuming only what pausing stopped; GET /v1/sources/{name}/impact lists dependents (generated ingestion pipeline, or any pipeline using a secret reference of the source), their schedules and waiting jobs; console Disconnect shows that list before it deletes. Tested end to end (migration 21). Dependence is by secret reference, so a pipeline using the same database through another reference is not found; plan and the connection test are not blocked while paused |
 
 ### E19 — Data ingestion
 

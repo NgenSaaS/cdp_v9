@@ -661,19 +661,59 @@ function checkRows(test) {
     h('span', { class: 'mute' }, c.ok ? c.note : (c.code + ': ' + c.message + (c.remediation ? ' — ' + c.remediation : '')))));
 }
 
-const sourceHealth = (src) => {
-  if (!src.last_test) return h('span', { class: 'badge queued' }, 'untested');
-  return h('span', { class: 'badge ' + (src.last_test.ok ? 'succeeded' : 'failed') }, src.last_test.ok ? 'healthy' : 'failing');
-};
+const HEALTH_BADGE = { healthy: 'succeeded', failing: 'failed', stale: 'queued', paused: 'queued', never_synced: 'queued' };
+const healthBadge = (x) => h('span', { class: 'badge ' + (HEALTH_BADGE[x.state] || 'queued') }, x.state.replace('_', ' '));
 
 async function sourcesView() {
-  const list = await get(ws('/v1/sources'));
+  const [list, health] = await Promise.all([get(ws('/v1/sources')), get(ws('/v1/sources/health'))]);
+  const byName = {};
+  health.sources.forEach((x) => { byName[x.name] = x; });
   view.replaceChildren(h('h1', {}, 'Data Sources'),
     h('p', { class: 'lead' }, 'Where customer data comes from. A source holds secret references, never credentials. Register one with PUT /v1/sources/{name}; the connection wizard comes later.'),
-    list.length ? table(['Source', 'Connector', 'Health', 'Last tested', 'Owner'],
-      list.map((x) => ({ name: x.name, cells: [x.name, x.connector, sourceHealth(x), x.last_test ? when(x.last_test.at) : 'never', x.owner || ''] })),
+    list.length ? table(['Source', 'Connector', 'Health', 'Last data', 'Owner'],
+      list.map((x) => ({ name: x.name, cells: [x.name, x.connector, byName[x.name] ? healthBadge(byName[x.name]) : '', byName[x.name] && byName[x.name].last_sync_at ? when(byName[x.name].last_sync_at) : 'never', x.owner || ''] })),
       (r) => { location.hash = '#/sources/' + encodeURIComponent(r.name); })
       : h('div', { class: 'empty' }, 'No data sources yet.'));
+}
+
+// Health, pause and disconnect (E18-6, E18-7). Disconnecting first lists what
+// depends on the source; nothing is removed until that list is confirmed.
+async function lifecyclePanel(name, engineer) {
+  const base = '/v1/sources/' + encodeURIComponent(name);
+  const box = h('div', {});
+  const paint = async () => {
+    const health = (await get(ws('/v1/sources/health'))).sources.find((x) => x.name === name);
+    if (!health) { box.replaceChildren(); return; }
+    const rows = [h('div', { class: 'row' }, healthBadge(health),
+      h('span', { class: 'mute' }, health.last_sync_at ? 'last data ' + when(health.last_sync_at) : 'no data yet'),
+      health.open_failed_records ? h('span', { class: 'mute' }, health.open_failed_records + ' failed records open') : null)];
+    if (health.failure) rows.push(h('div', { class: 'error' }, health.failure.source + ': ' + health.failure.message));
+    if (engineer) {
+      const flip = h('button', { onclick: async () => {
+        flip.disabled = true;
+        try { await post(ws(base + (health.paused ? '/resume' : '/pause'))); await paint(); }
+        catch (e) { box.replaceChildren(h('div', { class: 'error' }, e.message)); }
+      } }, health.paused ? 'Resume' : 'Pause');
+      const impactBox = h('div', {});
+      const drop = h('button', { onclick: async () => {
+        const impact = await get(ws(base + '/impact'));
+        const confirm = h('button', { class: 'primary', onclick: async () => {
+          confirm.disabled = true;
+          try { await call('DELETE', ws(base)); location.hash = '#/sources'; }
+          catch (e) { impactBox.replaceChildren(h('div', { class: 'error' }, e.message)); }
+        } }, 'Disconnect ' + name);
+        impactBox.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, 'Disconnecting stops'),
+          h('div', { class: 'pb' },
+            impact.pipelines.length ? impact.pipelines.map((d) => h('div', { class: 'row' }, h('b', {}, d.pipeline), h('span', { class: 'mute' }, d.reason + (d.schedule ? ' · schedule ' + (d.schedule.enabled ? 'on' : 'off') : '') + ' · ' + d.queued_or_running_jobs + ' jobs waiting')))
+              : h('p', { class: 'mute' }, 'No pipelines depend on this source.'),
+            h('p', { class: 'mute' }, impact.note), confirm)));
+      } }, 'Disconnect…');
+      rows.push(h('div', { class: 'row' }, flip, drop), impactBox);
+    }
+    box.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, 'Health'), h('div', { class: 'pb' }, rows)));
+  };
+  await paint();
+  return box;
 }
 
 // The mapping editor (E20-4): which source column feeds each customer
@@ -786,7 +826,7 @@ async function sourceView(name) {
   view.replaceChildren(h('h1', {}, src.name), h('p', { class: 'lead' }, src.connector + (src.description ? ' · ' + src.description : '') + (src.owner ? ' · owner ' + src.owner : '')),
     h('div', { class: 'pn' }, h('h3', {}, 'Configuration (secret references only)'), h('div', { class: 'pb' }, h('pre', {}, JSON.stringify(src.config, null, 2)))),
     engineer ? h('div', { class: 'row' }, testBtn, src.connector === 'postgresql' ? schemaBtn : null) : h('p', { class: 'mute' }, 'Testing a connection needs the engineer role.'),
-    out, schemaBox, await mappingPanel(name, src.connector, engineer));
+    await lifecyclePanel(name, engineer), out, schemaBox, await mappingPanel(name, src.connector, engineer));
 }
 
 // The ingestion monitor (E19-5): what the event collection API took in, per
