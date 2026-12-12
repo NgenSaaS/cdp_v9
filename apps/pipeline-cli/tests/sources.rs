@@ -280,6 +280,47 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
     assert_eq!(status, 200, "{plan}");
     assert_eq!(plan["mapping_version"], 1);
 
+    // Suggestions come from the names, types and values, and repeat none of them.
+    let (status, suggestions) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/mapping/suggest?workspace=acme",
+        None,
+    );
+    assert_eq!(status, 200, "{suggestions}");
+    assert_eq!(suggestions["suggested"], true);
+    assert_eq!(suggestions["id_column"], "id");
+    let link = |attribute: &str| {
+        suggestions["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["attribute"] == attribute)
+            .map(|l| l["column"].clone())
+    };
+    assert_eq!(
+        link("first_name"),
+        None,
+        "'nm' is not a name anyone can read"
+    );
+    assert_eq!(
+        link("lifetime_value"),
+        Some(json!("ltv")),
+        "ltv is a usual name for lifetime value"
+    );
+    assert_eq!(link("city"), Some(json!("town")));
+    assert!(
+        !suggestions.to_string().contains("example.test"),
+        "no sample value is returned"
+    );
+    let (status, _) = call(
+        a,
+        "POST",
+        "/v1/sources/missing/mapping/suggest?workspace=acme",
+        None,
+    );
+    assert_eq!(status, 404);
+
     // The mapping is versioned. v1 was used by that plan and never changes.
     let (status, v1) = call(a, "GET", "/v1/sources/crm/mapping?workspace=acme", None);
     assert_eq!(status, 200);

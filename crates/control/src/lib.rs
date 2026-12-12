@@ -40,6 +40,7 @@ pub mod registry;
 pub mod runs;
 pub mod schedule;
 pub mod sources;
+pub mod suggest;
 
 use platform_core::Diagnostic;
 use postgres::Client;

@@ -243,3 +243,93 @@ pub fn discover(
     }
     Ok(json!({ "tables": tables, "truncated": truncated }))
 }
+
+/// The most values read from each column for suggestions.
+const SAMPLE_VALUES: i64 = 20;
+
+fn plain(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The columns of a `PostgreSQL` source's table with a few of each one's
+/// values as text, for mapping suggestions (E20-3). Values are read, scored
+/// and dropped; they are never stored or returned.
+///
+/// # Errors
+/// `PLAT-DSRC-100` for a connector without it or a source with no table;
+/// the connection diagnostics otherwise.
+pub fn sample_columns(
+    source: &Source,
+    secrets: &PlatformSecrets,
+) -> Result<Vec<control::suggest::Column>, Diagnostic> {
+    let table = source.config.get("table").and_then(Value::as_str);
+    let (true, Some(table)) = (source.connector == "postgresql", table) else {
+        return Err(failure(
+            "PLAT-DSRC-100",
+            "suggestions need a PostgreSQL source with a configured table",
+            "set config.table to a table name, or schema.table",
+        ));
+    };
+    let (schema, name) = table
+        .split_once('.')
+        .map_or(("public", table), |(s, t)| (s, t));
+    if !plain(schema) || !plain(name) {
+        return Err(failure(
+            "PLAT-DSRC-101",
+            "config.table: use letters, digits and underscores",
+            "name the table plainly, or schema.table",
+        ));
+    }
+    let url = config_text(&source.config, "url", secrets)?;
+    let (mut client, _) = connectors::pg::connect(&url, &source.config)?;
+    let db = |e: postgres::Error| {
+        failure(
+            "PLAT-DSRC-103",
+            e.as_db_error()
+                .map_or_else(|| e.to_string(), |d| d.message().to_owned()),
+            "grant the account read access to the table",
+        )
+    };
+    let columns = client
+        .query(
+            "SELECT column_name, data_type FROM information_schema.columns
+             WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position",
+            &[&schema, &name],
+        )
+        .map_err(db)?;
+    if columns.is_empty() {
+        return Err(failure(
+            "PLAT-DSRC-103",
+            format!("table '{table}' has no readable columns"),
+            "check the table name and the account's access",
+        ));
+    }
+    let mut out = Vec::new();
+    for c in &columns {
+        let (column, data_type): (String, String) = (c.get(0), c.get(1));
+        let mut samples = Vec::new();
+        if plain(&column) {
+            let rows = client
+                .query(
+                    &format!(
+                        "SELECT \"{column}\"::text FROM \"{schema}\".\"{name}\" \
+                         WHERE \"{column}\" IS NOT NULL LIMIT {SAMPLE_VALUES}"
+                    ),
+                    &[],
+                )
+                .map_err(db)?;
+            samples = rows
+                .iter()
+                .filter_map(|r| r.get::<_, Option<String>>(0))
+                .collect();
+        }
+        out.push(control::suggest::Column {
+            name: column,
+            data_type,
+            samples,
+        });
+    }
+    Ok(out)
+}
