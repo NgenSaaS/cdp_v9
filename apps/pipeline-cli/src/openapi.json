@@ -5692,6 +5692,358 @@
           }
         }
       }
+    },
+    "/v1/audiences": {
+      "get": {
+        "operationId": "listAudiences",
+        "summary": "List audiences",
+        "tags": [
+          "audiences"
+        ],
+        "description": "With what each destination holds now and the last sync.",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such audience or sync."
+          },
+          "422": {
+            "description": "Bad input."
+          }
+        }
+      }
+    },
+    "/v1/audiences/{name}": {
+      "get": {
+        "operationId": "getAudience",
+        "summary": "One audience with versions and recent syncs",
+        "tags": [
+          "audiences"
+        ],
+        "description": "",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such audience or sync."
+          },
+          "422": {
+            "description": "Bad input."
+          }
+        }
+      },
+      "put": {
+        "operationId": "putAudience",
+        "summary": "Create or save a new version",
+        "tags": [
+          "audiences"
+        ],
+        "description": "Body: `segment`, `purpose` (the consent purpose), optional `description` and `destination`. Only `{\"kind\": \"pull\"}` exists so far; other kinds are refused.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such audience or sync."
+          },
+          "422": {
+            "description": "Bad input."
+          }
+        },
+        "x-required-role": "engineer"
+      }
+    },
+    "/v1/audiences/{name}/sync": {
+      "post": {
+        "operationId": "syncAudience",
+        "summary": "Sync the audience (admin, audited)",
+        "tags": [
+          "audiences"
+        ],
+        "description": "Evaluates the segment, keeps customers with a granted consent for the purpose, and records who to add and remove. `excluded_no_consent` counts those left out. Body: optional `key`; the same key again returns the first answer and changes nothing.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such audience or sync."
+          },
+          "422": {
+            "description": "Bad input."
+          }
+        },
+        "x-required-role": "admin"
+      }
+    },
+    "/v1/audiences/{name}/syncs": {
+      "get": {
+        "operationId": "audienceSyncs",
+        "summary": "Sync history, newest first",
+        "tags": [
+          "audiences"
+        ],
+        "description": "Failures carry their reason.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such audience or sync."
+          },
+          "422": {
+            "description": "Bad input."
+          }
+        }
+      }
+    },
+    "/v1/audiences/{name}/syncs/{id}/changes": {
+      "get": {
+        "operationId": "audienceChanges",
+        "summary": "Who to add and who to remove",
+        "tags": [
+          "audiences"
+        ],
+        "description": "Keyset paging: pass `next` as `after`.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such audience or sync."
+          },
+          "422": {
+            "description": "Bad input."
+          }
+        }
+      }
+    },
+    "/v1/audiences/{name}/syncs/{id}/ack": {
+      "post": {
+        "operationId": "ackAudienceSync",
+        "summary": "Report how many members the destination holds (admin, audited)",
+        "tags": [
+          "audiences"
+        ],
+        "description": "Body: `received`. Stored with the run; `reconciled` is true when it equals `held`.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such audience or sync."
+          },
+          "422": {
+            "description": "Bad input."
+          }
+        },
+        "x-required-role": "admin"
+      }
     }
   },
   "components": {

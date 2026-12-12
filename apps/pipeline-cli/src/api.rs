@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 87] = [
+pub const ROUTES: [Route; 94] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -126,6 +126,33 @@ pub const ROUTES: [Route; 87] = [
     route("post", "/v1/customers/search", Permission::Read, None),
     route("post", "/v1/customers/estimate", Permission::Read, None),
     route("post", "/v1/customers/sql", Permission::Read, None),
+    route("get", "/v1/audiences", Permission::Read, None),
+    route("get", "/v1/audiences/{name}", Permission::Read, None),
+    route(
+        "put",
+        "/v1/audiences/{name}",
+        Permission::CustomerWrite,
+        Some("audience.write"),
+    ),
+    route(
+        "post",
+        "/v1/audiences/{name}/sync",
+        Permission::Export,
+        Some("audience.sync"),
+    ),
+    route("get", "/v1/audiences/{name}/syncs", Permission::Read, None),
+    route(
+        "get",
+        "/v1/audiences/{name}/syncs/{id}/changes",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "post",
+        "/v1/audiences/{name}/syncs/{id}/ack",
+        Permission::Export,
+        Some("audience.ack"),
+    ),
     route("get", "/v1/searches", Permission::Read, None),
     route("get", "/v1/searches/{name}", Permission::Read, None),
     route(
@@ -555,6 +582,15 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/search", post(search_customers))
         .route("/v1/customers/estimate", post(estimate_customers))
         .route("/v1/customers/sql", post(customers_sql))
+        .route("/v1/audiences", get(list_audiences))
+        .route("/v1/audiences/{name}", get(get_audience).put(put_audience))
+        .route("/v1/audiences/{name}/sync", post(sync_audience))
+        .route("/v1/audiences/{name}/syncs", get(audience_syncs))
+        .route(
+            "/v1/audiences/{name}/syncs/{id}/changes",
+            get(audience_changes),
+        )
+        .route("/v1/audiences/{name}/syncs/{id}/ack", post(ack_audience))
         .route("/v1/searches", get(list_searches))
         .route(
             "/v1/searches/{name}",
@@ -2012,6 +2048,165 @@ async fn segment_history(
     })
     .await?;
     found.map(ok).ok_or_else(|| no_segment(&name))
+}
+
+fn no_audience(name: &str) -> ApiError {
+    Diagnostic::invalid("audience", format!("no audience '{name}'"))
+        .with_code("PLAT-CTL-003")
+        .into()
+}
+
+async fn list_audiences(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, move |c| c.audiences(&workspace)).await?;
+    Ok(ok(json!({ "audiences": found })))
+}
+
+async fn get_audience(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.audience(&workspace, &name)
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| no_audience(&name))
+}
+
+async fn put_audience(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-QRY-001")?;
+    let text = |k: &str| document.get(k).and_then(Value::as_str).map(str::to_owned);
+    let (segment, purpose, description) = (
+        text("segment").unwrap_or_default(),
+        text("purpose").unwrap_or_default(),
+        text("description"),
+    );
+    let destination = document
+        .get("destination")
+        .cloned()
+        .unwrap_or(json!({"kind": "pull"}));
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}: {segment} for {purpose}");
+    let me = principal.subject;
+    let (saved, created) = with_control(&state, move |c| {
+        c.put_audience(
+            &workspace,
+            &name,
+            &me,
+            description.as_deref(),
+            &segment,
+            &purpose,
+            &destination,
+        )
+    })
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok(with_detail(
+        (status, axum::Json(saved)).into_response(),
+        detail,
+    ))
+}
+
+async fn sync_audience(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-QRY-001")?
+    };
+    let key = document
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let me = principal.subject;
+    let done = with_control(&state, move |c| {
+        c.sync_audience(&workspace, &name, &me, key.as_deref())
+    })
+    .await?;
+    Ok(with_detail(ok(done), detail))
+}
+
+async fn audience_syncs(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(50);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.audience_syncs(&workspace, &name, limit)
+    })
+    .await?;
+    found
+        .map(|s| ok(json!({ "syncs": s })))
+        .ok_or_else(|| no_audience(&name))
+}
+
+async fn audience_changes(
+    State(state): State<Shared>,
+    Path((name, id)): Path<(String, i64)>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let (limit, after) = (params.limit.unwrap_or(1000), params.after);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.sync_changes(&workspace, &name, id, limit, after.as_deref())
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| no_audience(&name))
+}
+
+async fn ack_audience(
+    State(state): State<Shared>,
+    Path((name, id)): Path<(String, i64)>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-QRY-001")?;
+    let received = document
+        .get("received")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| {
+            ApiError::from(
+                Diagnostic::invalid(
+                    "audience",
+                    "received: how many members the destination holds",
+                )
+                .with_code("PLAT-QRY-001"),
+            )
+        })?;
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}/{id}: {received}");
+    let done = with_control(&state, move |c| {
+        c.acknowledge_sync(&workspace, &name, id, received)
+    })
+    .await?;
+    Ok(with_detail(ok(done), detail))
 }
 
 /// A customer's consent and its history (E24-4).

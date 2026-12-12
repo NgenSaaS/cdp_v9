@@ -28,6 +28,7 @@
 //! Every table lives in one schema (default `cdp_control`), created and
 //! migrated on connect.
 pub mod activity;
+pub mod audiences;
 pub mod audit;
 pub mod catalog;
 pub mod consent;
@@ -614,6 +615,77 @@ CREATE POLICY workspace_isolation ON {s}.segment_members
 ALTER TABLE {s}.segment_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.segment_history FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.segment_history
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Audiences (E26): a segment sent to a destination for one consent
+    // purpose. The members table is what the destination holds now; each sync
+    // writes only the differences, and they are kept.
+    r"
+CREATE TABLE {s}.audiences (
+    workspace text NOT NULL, name text NOT NULL,
+    description text, owner text NOT NULL,
+    segment text NOT NULL, purpose text NOT NULL, destination jsonb NOT NULL,
+    version integer NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, name)
+);
+CREATE TABLE {s}.audience_versions (
+    workspace text NOT NULL, name text NOT NULL, version integer NOT NULL,
+    segment text NOT NULL, purpose text NOT NULL, destination jsonb NOT NULL,
+    created_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, name, version)
+);
+CREATE TABLE {s}.audience_members (
+    workspace text NOT NULL, audience text NOT NULL, profile_id text NOT NULL,
+    PRIMARY KEY (workspace, audience, profile_id)
+);
+CREATE TABLE {s}.audience_syncs (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL, audience text NOT NULL, version integer NOT NULL,
+    idempotency_key text, requested_by text NOT NULL,
+    status text NOT NULL CHECK (status IN ('succeeded', 'failed')),
+    started_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz,
+    segment_evaluated_at timestamptz,
+    in_segment bigint, eligible bigint, excluded_no_consent bigint,
+    added bigint, removed bigint, held bigint,
+    received bigint, reconciled boolean, error text
+);
+CREATE UNIQUE INDEX audience_syncs_key ON {s}.audience_syncs (workspace, audience, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE INDEX audience_syncs_audience ON {s}.audience_syncs (workspace, audience, id DESC);
+CREATE TABLE {s}.audience_changes (
+    sync_id bigint NOT NULL, workspace text NOT NULL, audience text NOT NULL,
+    profile_id text NOT NULL, change text NOT NULL CHECK (change IN ('add', 'remove')),
+    PRIMARY KEY (sync_id, profile_id)
+);
+CREATE TRIGGER audience_versions_no_change BEFORE UPDATE OR DELETE ON {s}.audience_versions
+    FOR EACH ROW EXECUTE FUNCTION {s}.segment_log_append_only();
+CREATE TRIGGER audience_changes_no_change BEFORE UPDATE OR DELETE ON {s}.audience_changes
+    FOR EACH ROW EXECUTE FUNCTION {s}.segment_log_append_only();
+ALTER TABLE {s}.audiences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.audiences FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.audiences
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.audience_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.audience_versions FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.audience_versions
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.audience_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.audience_members FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.audience_members
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.audience_syncs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.audience_syncs FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.audience_syncs
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.audience_changes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.audience_changes FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.audience_changes
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
