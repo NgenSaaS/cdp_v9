@@ -4744,6 +4744,48 @@
         },
         "x-required-role": "engineer"
       }
+    },
+    "/v1/activity": {
+      "get": {
+        "operationId": "activity",
+        "summary": "Recent activity: audit events, failed syncs, quarantined records",
+        "tags": [
+          "overview"
+        ],
+        "description": "Newest first. Names no people. Quarantine items count open failed records from the last 24 hours.",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 30,
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

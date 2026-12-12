@@ -27,6 +27,7 @@
 //!
 //! Every table lives in one schema (default `cdp_control`), created and
 //! migrated on connect.
+pub mod activity;
 pub mod audit;
 pub mod catalog;
 pub mod customers;

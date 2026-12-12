@@ -634,6 +634,17 @@ async function commandCenter() {
 const WORKSPACE = 'default';
 const ws = (path) => path + (path.includes('?') ? '&' : '?') + 'workspace=' + encodeURIComponent(WORKSPACE);
 
+const FEED_BADGE = { error: 'failed', warning: 'queued', info: 'succeeded' };
+
+async function activityPanel() {
+  const feed = (await get(ws('/v1/activity?limit=15'))).items;
+  return h('div', { class: 'pn', style: 'margin-top:12px' }, h('h3', {}, 'Recent activity'),
+    h('div', { class: 'pb' }, feed.length ? feed.map((i) => h('div', { class: 'row' },
+      h('span', { class: 'badge ' + (FEED_BADGE[i.level] || 'queued') }, i.level),
+      h('b', {}, i.text), i.reason ? h('span', { class: 'mute' }, i.reason) : null,
+      h('span', { class: 'mute' }, when(i.at)))) : h('p', { class: 'mute' }, 'Nothing has happened yet.')));
+}
+
 async function overviewView() {
   const o = await get(ws('/v1/overview'));
   const p = o.platform, s = o.sources;
@@ -651,7 +662,8 @@ async function overviewView() {
       h('h3', {}, 'Set up this workspace (' + done + ' of ' + o.checklist.length + ')'),
       h('div', { class: 'pb' }, o.checklist.map((c) => h('div', { class: 'row' },
         h('span', { class: 'badge ' + (c.done ? 'succeeded' : 'queued') }, c.done ? 'done' : 'to do'),
-        h('a', { href: c.href }, c.title))))));
+        h('a', { href: c.href }, c.title))))),
+    await activityPanel());
 }
 
 function checkRows(test) {
