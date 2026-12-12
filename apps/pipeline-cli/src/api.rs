@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 66] = [
+pub const ROUTES: [Route; 67] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -122,6 +122,7 @@ pub const ROUTES: [Route; 66] = [
     route("get", "/v1/datasets/{id}/lineage", Permission::Read, None),
     route("get", "/v1/overview", Permission::Read, None),
     route("get", "/v1/sources", Permission::Read, None),
+    route("get", "/v1/activity", Permission::Read, None),
     route("get", "/v1/sources/health", Permission::Read, None),
     route("get", "/v1/sources/{name}", Permission::Read, None),
     route("get", "/v1/sources/{name}/impact", Permission::Read, None),
@@ -485,6 +486,7 @@ pub fn router(options: &ApiOptions) -> Router {
             "/v1/sources/{name}",
             get(source).put(put_source).delete(delete_source),
         )
+        .route("/v1/activity", get(activity_feed))
         .route("/v1/sources/health", get(sources_health))
         .route("/v1/sources/{name}/impact", get(source_impact))
         .route("/v1/sources/{name}/pause", post(pause_source))
@@ -1167,6 +1169,18 @@ async fn delete_source(
         return Err(no_source(&name));
     }
     Ok(with_detail(ok(json!({ "deleted": name })), detail))
+}
+
+/// Recent happenings: audit, failed syncs, quarantined records (E17-7).
+async fn activity_feed(
+    State(state): State<Shared>,
+    Query(params): Query<AuditParams>,
+    Query(w): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(w.workspace);
+    let limit = usize::try_from(params.limit.unwrap_or(30).clamp(1, 200)).unwrap_or(30);
+    let items = with_control(&state, move |c| c.activity(&workspace, limit)).await?;
+    Ok(ok(json!({ "items": items })))
 }
 
 async fn sources_health(

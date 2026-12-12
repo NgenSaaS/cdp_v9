@@ -164,3 +164,49 @@ fn a_paused_source_stops_its_work_and_resumes_it() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn the_activity_feed_shows_changes_and_names_no_one() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_REQUIRE_ALL requires CDP_IT_PG_URL"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_feed_{}", std::process::id());
+    let (mut child, a) = serve(&url, &schema);
+    let admin = |m: &str, p: &str, b: Option<&Value>| call(&a, "t0ken", m, p, b);
+
+    let (_, _, empty) = admin("GET", "/v1/activity", None);
+    assert_eq!(empty["items"], json!([]), "{empty}");
+
+    admin(
+        "PUT",
+        "/v1/sources/crm",
+        Some(
+            &json!({"connector": "postgresql", "config": {"url": "secret://env/FEED_URL", "table": "t"}}),
+        ),
+    );
+    admin("POST", "/v1/sources/crm/pause", None);
+    let (status, _, feed) = admin("GET", "/v1/activity?limit=10", None);
+    assert_eq!(status, 200, "{feed}");
+    let text = feed.to_string();
+    assert!(text.contains("source pause"), "{text}");
+    assert!(!text.contains("token"), "the feed names no actor: {text}");
+    assert!(
+        !text.contains("audit read"),
+        "reading is not activity: {text}"
+    );
+    let (_, _, one) = admin("GET", "/v1/activity?limit=1", None);
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

@@ -1,0 +1,178 @@
+//! The activity feed (E17-7): what happened lately, in one list, from the
+//! audit log, failed ingestion runs and records waiting in quarantine.
+//!
+//! The feed names no people: it shows what happened and to what, so a viewer
+//! can read it without the audit permission.
+
+use crate::customers::valid_workspace;
+use crate::{Control, db_error};
+use chrono::{DateTime, Utc};
+use platform_core::Diagnostic;
+use serde_json::{Value, json};
+
+/// The longest failure message in a feed item.
+const MAX_ERROR: usize = 200;
+/// Quarantined records count as a breach when this recent.
+const REJECT_WINDOW_HOURS: i64 = 24;
+
+/// A sentence for an audit action, or `None` for ones not worth a feed line.
+#[must_use]
+pub fn describe(action: &str, outcome: &str) -> Option<String> {
+    if action == "audit.read" || outcome == "allowed" {
+        return None;
+    }
+    let what = action.replace(['.', '_'], " ");
+    Some(match outcome {
+        "failed" => format!("{what} failed"),
+        "denied" => format!("{what} was refused"),
+        _ => what,
+    })
+}
+
+fn cap(mut text: String) -> String {
+    if text.len() > MAX_ERROR {
+        let mut end = MAX_ERROR;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+impl Control {
+    /// The newest activity first, at most `limit` items.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad workspace; a database diagnostic.
+    pub fn activity(&mut self, workspace: &str, limit: usize) -> Result<Vec<Value>, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(
+                Diagnostic::invalid("workspace", "lower-case letters, digits, '-' or '_'")
+                    .with_code("PLAT-DSRC-001"),
+            );
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let take = i64::try_from(limit).unwrap_or(50);
+        let mut items: Vec<(DateTime<Utc>, Value)> = Vec::new();
+
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT at, action, resource, outcome FROM {s}.audit_log
+                     WHERE outcome IN ('succeeded', 'failed', 'denied') AND action <> 'audit.read'
+                     ORDER BY id DESC LIMIT $1"
+                ),
+                &[&take],
+            )
+            .map_err(|e| db_error("activity", &e))?;
+        for r in &rows {
+            let (at, action, resource, outcome): (DateTime<Utc>, String, String, String) =
+                (r.get(0), r.get(1), r.get(2), r.get(3));
+            if let Some(text) = describe(&action, &outcome) {
+                let level = if outcome == "succeeded" {
+                    "info"
+                } else {
+                    "warning"
+                };
+                items.push((
+                    at,
+                    json!({
+                        "kind": "audit", "level": level, "at": at.to_rfc3339(),
+                        "text": text, "resource": resource,
+                    }),
+                ));
+            }
+        }
+
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT finished_at, pipeline, error FROM {s}.jobs
+                     WHERE state = 'failed' AND finished_at IS NOT NULL AND pipeline LIKE $1
+                     ORDER BY finished_at DESC LIMIT $2"
+                ),
+                &[&format!("ingest-{workspace}-%"), &take],
+            )
+            .map_err(|e| db_error("activity", &e))?;
+        for r in &rows {
+            let at: DateTime<Utc> = r.get(0);
+            let pipeline: String = r.get(1);
+            let source = pipeline
+                .strip_prefix(&format!("ingest-{workspace}-"))
+                .unwrap_or(&pipeline)
+                .to_owned();
+            items.push((
+                at,
+                json!({
+                    "kind": "sync_failed", "level": "error", "at": at.to_rfc3339(),
+                    "text": format!("Sync of {source} failed"), "source": source,
+                    "reason": cap(r.get::<_, Option<String>>(2).unwrap_or_default()),
+                }),
+            ));
+        }
+
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT source, count(*), max(at) FROM {s}.customer_rejects
+                     WHERE workspace = $1 AND status = 'open'
+                       AND at > now() - make_interval(hours => {REJECT_WINDOW_HOURS})
+                     GROUP BY source ORDER BY max(at) DESC LIMIT $2"
+                ),
+                &[&workspace, &take],
+            )
+            .map_err(|e| db_error("activity", &e))?;
+        for r in &rows {
+            let source: String = r.get(0);
+            let count: i64 = r.get(1);
+            let at: DateTime<Utc> = r.get(2);
+            items.push((
+                at,
+                json!({
+                    "kind": "quality_breach", "level": "warning", "at": at.to_rfc3339(),
+                    "text": format!("{count} failed records waiting in {source}"),
+                    "source": source, "count": count,
+                }),
+            ));
+        }
+
+        items.sort_by_key(|i| std::cmp::Reverse(i.0));
+        items.truncate(limit);
+        Ok(items.into_iter().map(|i| i.1).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_actions_read_as_sentences_and_noise_is_dropped() {
+        assert_eq!(
+            describe("source.pause", "succeeded").as_deref(),
+            Some("source pause")
+        );
+        assert_eq!(
+            describe("quality.dismiss", "failed").as_deref(),
+            Some("quality dismiss failed")
+        );
+        assert_eq!(
+            describe("writekey.create", "denied").as_deref(),
+            Some("writekey create was refused")
+        );
+        assert_eq!(describe("audit.read", "succeeded"), None);
+        assert_eq!(describe("source.pause", "allowed"), None);
+    }
+
+    #[test]
+    fn long_reasons_are_cut_on_a_character_boundary() {
+        let text = "é".repeat(300);
+        let cut = cap(text);
+        assert!(cut.len() <= MAX_ERROR && cut.chars().all(|c| c == 'é'));
+    }
+}
