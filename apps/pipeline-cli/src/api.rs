@@ -24,7 +24,7 @@ use axum::extract::{Extension, MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use control::Control;
 use control::audit::{AuditEntry, AuditOutcome, AuditQuery};
 use platform_core::Diagnostic;
@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 75] = [
+pub const ROUTES: [Route; 77] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -246,6 +246,13 @@ pub const ROUTES: [Route; 75] = [
         "/v1/customers/{id}/identity/graph",
         Permission::Read,
         None,
+    ),
+    route("get", "/v1/customers/{id}/consent", Permission::Read, None),
+    route(
+        "put",
+        "/v1/customers/{id}/consent/{purpose}",
+        Permission::CustomerWrite,
+        Some("consent.change"),
     ),
     route(
         "get",
@@ -550,6 +557,8 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/{id}/identity", get(customer_identity))
         .route("/v1/customers/{id}/aggregate", get(customer_aggregate))
         .route("/v1/customers/{id}/identity/graph", get(customer_graph))
+        .route("/v1/customers/{id}/consent", get(customer_consent))
+        .route("/v1/customers/{id}/consent/{purpose}", put(set_consent))
         .route("/v1/identity/stats", get(identity_stats))
         .route("/v1/sources/{name}/quality", get(source_quality))
         .route("/v1/ingestion/monitor", get(ingestion_monitor))
@@ -1767,6 +1776,66 @@ async fn customer_graph(
             .with_code("PLAT-CTL-003")
             .into()
     })
+}
+
+/// A customer's consent and its history (E24-4).
+async fn customer_consent(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let id = id.clone();
+        move |c| c.consent_of(&workspace, &id)
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| {
+        Diagnostic::invalid("customer", format!("no customer '{id}'"))
+            .with_code("PLAT-CTL-003")
+            .into()
+    })
+}
+
+/// Grants or withdraws one purpose; audited, and kept in the history.
+async fn set_consent(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path((id, purpose)): Path<(String, String)>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-CUST-001")?;
+    let status = document
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let reason = document
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{id}: {purpose} {status}");
+    let actor = principal.subject;
+    let changed = with_control(&state, {
+        let (id, purpose) = (id.clone(), purpose.clone());
+        move |c| {
+            c.set_consent(
+                &workspace,
+                &id,
+                &purpose,
+                &status,
+                &actor,
+                reason.as_deref(),
+            )
+        }
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({ "purpose": purpose, "changed": changed })),
+        detail,
+    ))
 }
 
 /// One customer with where each attribute came from (E24-1).

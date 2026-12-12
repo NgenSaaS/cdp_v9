@@ -400,3 +400,123 @@ fn saved_searches_are_private_until_shared_and_kept_by_their_owner() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+/// Consent: changes are kept, repeats are not, and a withdrawal leaves a
+/// segment (a consent filter) at once.
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn consent_is_kept_with_history_and_honoured_by_filters() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_cons_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    for id in ["a", "b", "c"] {
+        put(&mut c, "acme", id, &json!({"city": "Pune"}));
+    }
+    let granted = json!({"consent": {"purpose": "marketing_email", "status": "granted"}});
+    let withdrawn = json!({"consent": {"purpose": "marketing_email", "status": "withdrawn"}});
+    let count = |c: &mut Control, f: &Value| c.count_customers("acme", f, false).unwrap();
+
+    assert!(
+        c.set_consent(
+            "acme",
+            "a",
+            "marketing_email",
+            "granted",
+            "ana",
+            Some("signed up")
+        )
+        .unwrap()
+    );
+    assert!(
+        c.set_consent("acme", "b", "marketing_email", "granted", "ana", None)
+            .unwrap()
+    );
+    assert!(
+        !c.set_consent("acme", "a", "marketing_email", "granted", "bo", None)
+            .unwrap(),
+        "same status writes nothing"
+    );
+    assert_eq!(
+        count(&mut c, &granted),
+        2,
+        "c was never asked, so is not consent"
+    );
+    assert_eq!(
+        count(
+            &mut c,
+            &json!({"and": [granted.clone(), {"field": "city", "op": "eq", "value": "Pune"}]})
+        ),
+        2
+    );
+
+    // A withdrawal leaves the segment at once.
+    assert!(
+        c.set_consent(
+            "acme",
+            "a",
+            "marketing_email",
+            "withdrawn",
+            "ana",
+            Some("asked to stop")
+        )
+        .unwrap()
+    );
+    assert_eq!(count(&mut c, &granted), 1);
+    assert_eq!(count(&mut c, &withdrawn), 1);
+    let found = c.consent_of("acme", "a").unwrap().unwrap();
+    assert_eq!(found["purposes"][0]["status"], "withdrawn");
+    let history = found["history"].as_array().unwrap();
+    assert_eq!(
+        history.len(),
+        2,
+        "grant then withdrawal; the repeat left nothing: {found}"
+    );
+    assert_eq!(
+        (history[0]["status"].as_str(), history[0]["reason"].as_str()),
+        (Some("withdrawn"), Some("asked to stop"))
+    );
+    assert_eq!(history[1]["actor"], "ana");
+
+    // Bad input, other workspaces, and a history nobody can edit.
+    assert!(
+        c.set_consent("acme", "a", "Bad Purpose", "granted", "ana", None)
+            .is_err()
+    );
+    assert!(
+        c.set_consent("acme", "a", "sms", "maybe", "ana", None)
+            .is_err()
+    );
+    assert!(
+        c.set_consent("acme", "nobody", "sms", "granted", "ana", None)
+            .is_err()
+    );
+    assert!(c.consent_of("other", "a").unwrap().is_none());
+    assert!(
+        c.count_customers(
+            "acme",
+            &json!({"consent": {"purpose": "x", "status": "granted", "extra": 1}}),
+            false
+        )
+        .is_ok(),
+        "extra keys inside the spec are ignored"
+    );
+    assert!(
+        c.count_customers("acme", &json!({"consent": {"purpose": "x"}}), false)
+            .is_err()
+    );
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    assert!(
+        raw.batch_execute(&format!(
+            "SELECT set_config('cdp.workspace', 'acme', false); DELETE FROM {schema}.consent_history"
+        ))
+            .is_err()
+    );
+    drop(c);
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
