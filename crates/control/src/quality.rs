@@ -1,0 +1,153 @@
+//! Quality scores for a customer source (E22-2).
+//!
+//! Five dimensions, each a number from 0 to 1 (1 is best) or `null` when
+//! there is nothing to measure. They are computed only from records the
+//! source has landed *and resolved* (`promote?resolve=true`) and from its
+//! rejected rows, so a score can be reproduced by re-running the same queries.
+//!
+//! * **validity**: records / (records + distinct rejected rows not since fixed).
+//! * **completeness**: the mean, over the attributes that appear in at least
+//!   one record, of the share of records that carry that attribute.
+//! * **uniqueness**: distinct e-mail and phone keys / all such keys, so a
+//!   customer repeated inside one source lowers it.
+//! * **consistency**: 1 − (profiles of this source that were involved in a
+//!   blocked merge) / (profiles of this source).
+//! * **freshness**: 1 when the newest record is at most 24 hours old, 0 at
+//!   7 days or more, linear between.
+//!
+//! The overall score is the mean of the dimensions that could be measured.
+//! No customer value appears in the result.
+
+use crate::customers::valid_workspace;
+use crate::sources::valid_name;
+use crate::{Control, db_error};
+use platform_core::Diagnostic;
+use serde_json::{Value, json};
+
+fn round(x: f64) -> f64 {
+    (x * 10_000.0).round() / 10_000.0
+}
+
+/// Freshness from the age of the newest record in hours.
+#[must_use]
+pub fn freshness_score(age_hours: f64) -> f64 {
+    if age_hours <= 24.0 {
+        1.0
+    } else if age_hours >= 168.0 {
+        0.0
+    } else {
+        1.0 - (age_hours - 24.0) / 144.0
+    }
+}
+
+impl Control {
+    /// The quality scores of one source in a workspace.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name; a database diagnostic.
+    #[allow(clippy::too_many_lines, clippy::cast_precision_loss)] // counts are far below 2^52
+    pub fn quality(&mut self, workspace: &str, source: &str) -> Result<Value, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(source) {
+            return Err(Diagnostic::invalid(
+                "source",
+                "workspace and source: lower-case letters, digits, '-' or '_'",
+            )
+            .with_code("PLAT-DSRC-001"));
+        }
+        self.client
+            .execute(
+                "SELECT set_config('cdp.workspace', $1, false)",
+                &[&workspace],
+            )
+            .map_err(|e| db_error("set workspace", &e))?;
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("quality", &e);
+        let row = self
+            .client
+            .query_one(
+                &format!(
+                    "SELECT
+                       (SELECT count(*) FROM {s}.customer_records WHERE workspace = $1 AND source = $2),
+                       (SELECT count(DISTINCT profile_id) FROM {s}.customer_rejects x
+                          WHERE x.workspace = $1 AND x.source = $2
+                            AND NOT EXISTS (SELECT 1 FROM {s}.customer_records r
+                                            WHERE r.workspace = $1 AND r.source = $2 AND r.record_id = x.profile_id)),
+                       (SELECT count(*) FROM {s}.identity_keys WHERE workspace = $1 AND source = $2 AND kind IN ('email','phone')),
+                       (SELECT count(DISTINCT (kind, key_hash)) FROM {s}.identity_keys WHERE workspace = $1 AND source = $2 AND kind IN ('email','phone')),
+                       (SELECT count(DISTINCT profile_id) FROM {s}.customer_records WHERE workspace = $1 AND source = $2),
+                       (SELECT count(DISTINCT p) FROM (
+                            SELECT m.survivor AS p FROM {s}.identity_merges m WHERE m.workspace = $1 AND m.action = 'blocked'
+                            UNION SELECT m.absorbed FROM {s}.identity_merges m WHERE m.workspace = $1 AND m.action = 'blocked') b
+                          WHERE p IN (SELECT profile_id FROM {s}.customer_records WHERE workspace = $1 AND source = $2)),
+                       (SELECT (extract(epoch FROM now() - max(updated_at)) / 3600.0)::float8 FROM {s}.customer_records WHERE workspace = $1 AND source = $2)"
+                ),
+                &[&workspace, &source],
+            )
+            .map_err(db)?;
+        let records: i64 = row.get(0);
+        let rejected: i64 = row.get(1);
+        let key_rows: i64 = row.get(2);
+        let key_distinct: i64 = row.get(3);
+        let profiles: i64 = row.get(4);
+        let blocked: i64 = row.get(5);
+        let age: Option<f64> = row.get(6);
+
+        let fills = self
+            .client
+            .query(
+                &format!("SELECT k, count(*) FROM {s}.customer_records r, jsonb_object_keys(r.attributes) k WHERE r.workspace = $1 AND r.source = $2 GROUP BY k ORDER BY k"),
+                &[&workspace, &source],
+            )
+            .map_err(db)?;
+
+        let validity =
+            (records + rejected > 0).then(|| records as f64 / (records + rejected) as f64);
+        let completeness = (records > 0 && !fills.is_empty()).then(|| {
+            fills
+                .iter()
+                .map(|r| r.get::<_, i64>(1) as f64 / records as f64)
+                .sum::<f64>()
+                / fills.len() as f64
+        });
+        let uniqueness = (key_rows > 0).then(|| key_distinct as f64 / key_rows as f64);
+        let consistency = (profiles > 0).then(|| 1.0 - blocked as f64 / profiles as f64);
+        let freshness = age.map(freshness_score);
+
+        let scores = [validity, completeness, uniqueness, consistency, freshness];
+        let measured: Vec<f64> = scores.iter().flatten().copied().collect();
+        let overall =
+            (!measured.is_empty()).then(|| measured.iter().sum::<f64>() / measured.len() as f64);
+        let dim = |score: Option<f64>, detail: Value| json!({"score": score.map(round), "detail": detail});
+        Ok(json!({
+            "source": source,
+            "records": records,
+            "overall": overall.map(round),
+            "dimensions": {
+                "validity": dim(validity, json!({"records": records, "rejected_rows": rejected})),
+                "completeness": dim(completeness, json!({
+                    "attributes": fills.iter().map(|r| json!({
+                        "attribute": r.get::<_, String>(0),
+                        "filled": r.get::<_, i64>(1),
+                    })).collect::<Vec<_>>(),
+                })),
+                "uniqueness": dim(uniqueness, json!({"keys": key_rows, "distinct_keys": key_distinct})),
+                "consistency": dim(consistency, json!({"profiles": profiles, "profiles_in_blocked_merges": blocked})),
+                "freshness": dim(freshness, json!({"newest_record_age_hours": age.map(round)})),
+            },
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::freshness_score;
+
+    #[test]
+    fn freshness_is_full_then_linear_then_zero() {
+        assert!((freshness_score(1.0) - 1.0).abs() < 1e-9);
+        assert!((freshness_score(24.0) - 1.0).abs() < 1e-9);
+        assert!((freshness_score(96.0) - 0.5).abs() < 1e-9);
+        assert!(freshness_score(168.0).abs() < 1e-9);
+        assert!(freshness_score(1000.0).abs() < 1e-9);
+    }
+}

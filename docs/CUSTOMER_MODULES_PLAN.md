@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 77 of 602 points (15 stories done, 13 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 77 of 602 points (15 stories done, 14 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -252,7 +252,7 @@ Build on the platform's quality rules and evidence; add scores, quarantine and a
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
 | E22-1 | Quality results API: rule outcomes per run and source, with history (from run evidence) | 5 | M1 | Matches evidence.json for the same run |  |
-| E22-2 | Quality scores per source and dimension (validity, completeness, uniqueness, consistency, freshness) | 8 | M2 | Score definition documented and reproducible |  |
+| E22-2 | Quality scores per source and dimension (validity, completeness, uniqueness, consistency, freshness) | 8 | M2 | Score definition documented and reproducible | partial: five scores (validity, completeness, uniqueness, consistency, freshness) per source plus an overall mean, each with the counts behind it, no customer values; definitions are in crates/control/src/quality.rs and tested against hand-computed numbers; GET /v1/sources/{name}/quality. Not yet: scores cover only records landed with resolve=true, no history over time, fixed freshness thresholds (24 h to 7 d), no console view (E22-5) |
 | E22-3 | Rule library for customer data (email, phone, country, birth date) as templates | 5 | M2 | Applied to a source in one step |  |
 | E22-4 | Quarantine store in the database and failed-records API (today quarantine goes to files) | 8 | M2 | Failed record shows rule, value and source |  |
 | E22-5 | Console: scores, rule editor, failed records, reprocess and dismiss | 13 | M2 | Dismiss is audited |  |

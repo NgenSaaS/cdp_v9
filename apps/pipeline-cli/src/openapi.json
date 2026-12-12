@@ -4468,6 +4468,16 @@
           }
         }
       }
+    },
+    "/v1/sources/{name}/quality": {
+      "get": {
+        "summary": "Quality scores for a source: validity, completeness, uniqueness, consistency, freshness (0 to 1)",
+        "responses": {
+          "200": {
+            "description": "Scores with the counts behind each"
+          }
+        }
+      }
     }
   },
   "components": {
