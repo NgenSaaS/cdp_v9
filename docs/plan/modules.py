@@ -128,6 +128,7 @@ EPICS = [
 
 # Progress: story id -> (state, note). Only what is merged and tested is "done".
 STATUS = {
+    "E20-3": ("partial", "deterministic suggestions (names, types, sample values) with confidence and reasons, labelled as suggestions, no sample value returned; POST /v1/sources/{name}/mapping/suggest. Accuracy: 19 of 19 on 3 sets of my own (not independent data), so real-world accuracy is unmeasured; PostgreSQL only"),
     "E20-1": ("done", "customer_mappings: append-only versions per source, id column plus attribute-to-column map; plan records the version used (used_at); GET/PUT mapping and versions endpoints"),
     "E20-2": ("partial", "mapping checked against the model before storing (every reason listed) and compiled by the ingestion plan; source columns are not yet checked against the source schema; derive and cast transforms beyond the typed casts not yet available"),
     "E19-1": ("partial", "plan endpoint generates a platform/v2 pipeline (source, project, landing sink); run it with the CLI. PostgreSQL sources only; not yet registered or scheduled from the API"),

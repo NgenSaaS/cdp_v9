@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 44] = [
+pub const ROUTES: [Route; 45] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -163,6 +163,12 @@ pub const ROUTES: [Route; 44] = [
         "/v1/sources/{name}/mapping",
         Permission::SourceManage,
         Some("mapping.put"),
+    ),
+    route(
+        "post",
+        "/v1/sources/{name}/mapping/suggest",
+        Permission::SourceManage,
+        Some("mapping.suggest"),
     ),
     route(
         "get",
@@ -406,6 +412,7 @@ pub fn router(options: &ApiOptions) -> Router {
             get(get_mapping).put(put_mapping),
         )
         .route("/v1/sources/{name}/mapping/versions", get(mapping_versions))
+        .route("/v1/sources/{name}/mapping/suggest", post(suggest_mapping))
         .route("/v1/sources/{name}/ingestion/plan", post(plan_ingestion))
         .route(
             "/v1/sources/{name}/ingestion/promote",
@@ -1267,6 +1274,34 @@ async fn mapping_versions(
     Ok(ok(Value::Array(
         list.iter().map(control::mappings::Mapping::view).collect(),
     )))
+}
+
+async fn suggest_mapping(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let state2 = state.clone();
+    let out = blocking({
+        let name = name.clone();
+        move || {
+            let source = state2
+                .pool
+                .with(|c| c.source(&workspace, &name))
+                .map_err(ApiError::from)?
+                .ok_or_else(|| no_source(&name))?;
+            let columns = crate::sources::sample_columns(
+                &source,
+                &connectors::secrets::PlatformSecrets::from_env(),
+            )?;
+            Ok(control::suggest::suggest(&columns))
+        }
+    })
+    .await?;
+    let links = out["links"].as_array().map_or(0, Vec::len);
+    Ok(with_detail(ok(out), format!("{detail}: {links} suggested")))
 }
 
 async fn plan_ingestion(
