@@ -1,0 +1,263 @@
+//! Identity resolution (E21-3, ADR-0014): records that share a normalised key
+//! become one profile; the guards keep strangers apart; every decision is
+//! explained and the log cannot be rewritten.
+#![cfg(feature = "it")]
+use control::Control;
+use control::identity::MAX_KEY_SHARE;
+use serde_json::{Map, Value, json};
+
+fn database() -> Option<String> {
+    let url = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty());
+    if url.is_none() {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+    }
+    url
+}
+
+fn attrs(pairs: &[(&str, &str)]) -> Map<String, Value> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), json!(v)))
+        .collect()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn records_that_share_a_key_become_one_profile_and_the_guards_hold() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = format!("cdp_it_idn_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let ws = "acme";
+
+    // Ada appears in three sources under three ids, written differently.
+    let r = c
+        .resolve_record(
+            ws,
+            "crm",
+            "1",
+            &attrs(&[
+                ("email", "Ada@Example.test"),
+                ("phone", "+44 20 7946 0958"),
+                ("first_name", "Ada"),
+                ("birth_date", "1990-01-02"),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(
+        (r.profile_id.as_str(), r.record_new, r.merged.len()),
+        ("crm:1", true, 0)
+    );
+    let r = c
+        .resolve_record(
+            ws,
+            "shop",
+            "77",
+            &attrs(&[
+                ("email", " ada@example.test "),
+                ("first_name", "Adaline"),
+                ("city", "London"),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(r.profile_id, "crm:1", "the shared email joins the cluster");
+    let r = c
+        .resolve_record(
+            ws,
+            "web",
+            "9",
+            &attrs(&[
+                ("phone", "020 7946 0958"),
+                ("country", "GB"),
+                ("last_name", "Lovelace"),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(
+        r.profile_id, "crm:1",
+        "the same phone, written nationally, joins it too"
+    );
+    let ada = c.profile(ws, "crm:1").unwrap().unwrap();
+    assert_eq!(
+        ada.attributes["first_name"], "Adaline",
+        "the most recent record wins an attribute"
+    );
+    assert_eq!(ada.attributes["last_name"], "Lovelace");
+    assert_eq!(ada.attributes["city"], "London");
+    assert_eq!(
+        ada.attributes["birth_date"], "1990-01-02",
+        "nothing is lost"
+    );
+
+    // Resolving the same record again changes nothing.
+    let version = ada.version;
+    let again = c
+        .resolve_record(
+            ws,
+            "crm",
+            "1",
+            &attrs(&[
+                ("email", "Ada@Example.test"),
+                ("phone", "+44 20 7946 0958"),
+                ("first_name", "Ada"),
+                ("birth_date", "1990-01-02"),
+            ]),
+        )
+        .unwrap();
+    assert_eq!((again.record_new, again.record_changed), (false, false));
+    assert_eq!(c.profile(ws, "crm:1").unwrap().unwrap().version, version);
+
+    // Two profiles that a new record bridges are merged; the oldest id survives.
+    c.resolve_record(ws, "crm", "3", &attrs(&[("email", "cy@example.test")]))
+        .unwrap();
+    c.resolve_record(ws, "shop", "3", &attrs(&[("phone", "+1 415 555 2671")]))
+        .unwrap();
+    assert!(c.profile(ws, "shop:3").unwrap().is_some());
+    let r = c
+        .resolve_record(
+            ws,
+            "web",
+            "3",
+            &attrs(&[
+                ("email", "CY@example.test"),
+                ("phone", "(415) 555-2671"),
+                ("country", "US"),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(r.profile_id, "crm:3");
+    assert_eq!(r.merged, ["shop:3"]);
+    let via_alias = c.profile(ws, "shop:3").unwrap().unwrap();
+    assert_eq!(via_alias.id, "crm:3", "a merged id still resolves");
+    assert_eq!(
+        c.resolve_alias(ws, "shop:3").unwrap().as_deref(),
+        Some("crm:3")
+    );
+    let why = c.identity_of(ws, "crm:3").unwrap().unwrap();
+    assert_eq!(why["records"].as_array().unwrap().len(), 3);
+    assert_eq!(why["aliases"], json!(["shop:3"]));
+    let rules: Vec<_> = why["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["rule"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        rules.iter().any(|r| r == "phone" || r == "email"),
+        "{rules:?}"
+    );
+    assert!(
+        !why.to_string().contains("example.test") && !why.to_string().contains("415"),
+        "no value is returned"
+    );
+
+    // Different birth dates keep two people apart even with a shared email.
+    c.resolve_record(
+        ws,
+        "crm",
+        "4",
+        &attrs(&[("email", "dan@example.test"), ("birth_date", "1970-01-01")]),
+    )
+    .unwrap();
+    let r = c
+        .resolve_record(
+            ws,
+            "shop",
+            "4",
+            &attrs(&[("email", "dan@example.test"), ("birth_date", "1999-09-09")]),
+        )
+        .unwrap();
+    assert_eq!(r.profile_id, "shop:4");
+    assert_eq!(r.blocked.len(), 1, "{r:?}");
+
+    // A key shared too widely links nobody.
+    let share = usize::try_from(MAX_KEY_SHARE).unwrap();
+    let over = MAX_KEY_SHARE + 1;
+    for n in 1..=share + 1 {
+        let r = c
+            .resolve_record(
+                ws,
+                "office",
+                &n.to_string(),
+                &attrs(&[("phone", "+44 20 7946 0001")]),
+            )
+            .unwrap();
+        if n <= share {
+            assert_eq!(r.profile_id, "office:1", "record {n} joins the first");
+        } else {
+            assert_eq!(
+                r.profile_id,
+                format!("office:{n}"),
+                "the record over the limit stays alone"
+            );
+            assert_eq!(r.oversized, ["phone"]);
+        }
+    }
+
+    // Placeholders and names never link.
+    c.resolve_record(
+        ws,
+        "crm",
+        "p1",
+        &attrs(&[("email", "noreply@shop.test"), ("first_name", "Sam")]),
+    )
+    .unwrap();
+    let r = c
+        .resolve_record(
+            ws,
+            "crm",
+            "p2",
+            &attrs(&[("email", "noreply@shop.test"), ("first_name", "Sam")]),
+        )
+        .unwrap();
+    assert_eq!(r.profile_id, "crm:p2");
+
+    // A second workspace shares nothing.
+    c.resolve_record(
+        "globex",
+        "crm",
+        "1",
+        &attrs(&[("email", "ada@example.test")]),
+    )
+    .unwrap();
+    assert_eq!(c.identity_stats("globex").unwrap().records, 1);
+    assert_eq!(
+        c.profile("globex", "crm:1")
+            .unwrap()
+            .unwrap()
+            .attributes
+            .len(),
+        1
+    );
+
+    let stats = c.identity_stats(ws).unwrap();
+    assert_eq!(stats.records, 3 + 3 + 2 + over + 2, "{stats:?}");
+    assert_eq!(stats.clusters_with_many, 3, "Ada, Cy and the office phone");
+    assert_eq!(stats.blocked, 1);
+    assert_eq!(stats.oversized_keys, 1);
+    assert_eq!(stats.merges, 2 + 2 + (MAX_KEY_SHARE - 1), "{stats:?}");
+    assert_eq!(stats.profiles, 1 + 1 + 2 + 2 + 2, "{stats:?}");
+
+    // The decision log cannot be rewritten.
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    for statement in [
+        format!("UPDATE {schema}.identity_merges SET rule = 'x'"),
+        format!("DELETE FROM {schema}.identity_merges"),
+        format!("TRUNCATE {schema}.identity_merges"),
+    ] {
+        let err = raw.batch_execute(&statement).unwrap_err();
+        let message = err
+            .as_db_error()
+            .map_or_else(|| err.to_string(), |d| d.message().to_owned());
+        assert!(message.contains("append-only"), "{statement}: {message}");
+    }
+    drop(c);
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

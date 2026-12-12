@@ -31,6 +31,7 @@ pub mod audit;
 pub mod catalog;
 pub mod customers;
 pub mod events;
+pub mod identity;
 pub mod ingest;
 pub mod mappings;
 pub mod metrics;
@@ -314,6 +315,90 @@ CREATE TABLE {s}.customer_mappings (
 ALTER TABLE {s}.customer_mappings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.customer_mappings FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.customer_mappings
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Identity resolution (E21-3, ADR-0014). Source records, the hashed match
+    // keys that link them, the aliases of merged profile ids, the keys too
+    // widely shared to link anyone, and an append-only log of every decision.
+    // All isolated by workspace.
+    r"
+CREATE TABLE {s}.customer_records (
+    workspace text NOT NULL,
+    source text NOT NULL,
+    record_id text NOT NULL,
+    profile_id text NOT NULL,
+    attributes jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, source, record_id)
+);
+CREATE INDEX customer_records_profile ON {s}.customer_records (workspace, profile_id);
+CREATE TABLE {s}.identity_keys (
+    workspace text NOT NULL,
+    kind text NOT NULL,
+    key_hash text NOT NULL,
+    source text NOT NULL,
+    record_id text NOT NULL,
+    PRIMARY KEY (workspace, kind, key_hash, source, record_id)
+);
+CREATE INDEX identity_keys_record ON {s}.identity_keys (workspace, source, record_id);
+CREATE TABLE {s}.profile_aliases (
+    workspace text NOT NULL,
+    alias_id text NOT NULL,
+    profile_id text NOT NULL,
+    PRIMARY KEY (workspace, alias_id)
+);
+CREATE TABLE {s}.identity_oversized (
+    workspace text NOT NULL,
+    kind text NOT NULL,
+    key_hash text NOT NULL,
+    records bigint NOT NULL,
+    first_seen timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, kind, key_hash)
+);
+CREATE TABLE {s}.identity_merges (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    at timestamptz NOT NULL DEFAULT now(),
+    action text NOT NULL,
+    rule text NOT NULL,
+    key_hash text,
+    survivor text NOT NULL,
+    absorbed text,
+    members jsonb NOT NULL DEFAULT '[]'
+);
+CREATE INDEX identity_merges_workspace ON {s}.identity_merges (workspace, id);
+CREATE FUNCTION {s}.identity_merges_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'the identity decision log is append-only';
+END
+$$;
+CREATE TRIGGER identity_merges_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON {s}.identity_merges
+    FOR EACH STATEMENT EXECUTE FUNCTION {s}.identity_merges_append_only();
+ALTER TABLE {s}.customer_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.customer_records FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.customer_records
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.identity_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.identity_keys FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.identity_keys
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.profile_aliases ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.profile_aliases FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.profile_aliases
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.identity_oversized ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.identity_oversized FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.identity_oversized
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.identity_merges ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.identity_merges FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.identity_merges
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",

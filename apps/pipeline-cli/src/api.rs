@@ -29,6 +29,7 @@ use control::Control;
 use control::audit::{AuditEntry, AuditOutcome, AuditQuery};
 use platform_core::Diagnostic;
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -56,7 +57,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 48] = [
+pub const ROUTES: [Route; 50] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -206,6 +207,8 @@ pub const ROUTES: [Route; 48] = [
         Permission::CustomerWrite,
         Some("ingest.promote"),
     ),
+    route("get", "/v1/customers/{id}/identity", Permission::Read, None),
+    route("get", "/v1/identity/stats", Permission::Read, None),
     route("get", "/v1/customer-model", Permission::Read, None),
     route("get", "/v1/customers", Permission::Read, None),
     route("get", "/v1/customers/{id}", Permission::Read, None),
@@ -441,6 +444,8 @@ pub fn router(options: &ApiOptions) -> Router {
             "/v1/sources/{name}/ingestion/promote",
             post(promote_ingestion),
         )
+        .route("/v1/customers/{id}/identity", get(customer_identity))
+        .route("/v1/identity/stats", get(identity_stats))
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -891,6 +896,8 @@ struct SourceParams {
     schema: Option<String>,
     /// Mapping: this version instead of the latest.
     version: Option<i32>,
+    /// Ingestion promote: resolve rows into clusters (ADR-0014).
+    resolve: Option<bool>,
 }
 
 fn no_source(name: &str) -> ApiError {
@@ -1569,23 +1576,71 @@ async fn promote_ingestion(
     let workspace = workspace(params.workspace);
     let detail = format!("{workspace}/{name}");
     let state2 = state.clone();
+    let resolve = params.resolve.unwrap_or(false);
     let result = blocking(move || {
         state2
             .pool
-            .with(|c| c.promote_landing(&workspace, &name))
+            .with(|c| c.promote_landing(&workspace, &name, resolve))
             .map_err(ApiError::from)
     })
     .await?;
-    Ok(with_detail(
-        ok(json!({
-            "read": result.read, "created": result.created, "replaced": result.replaced,
-            "unchanged": result.unchanged, "rejected": result.rejected,
-        })),
-        format!(
-            "{detail}: {} created, {} replaced, {} unchanged, {} rejected",
-            result.created, result.replaced, result.unchanged, result.rejected
-        ),
-    ))
+    let mut body = json!({
+        "read": result.read, "created": result.created, "replaced": result.replaced,
+        "unchanged": result.unchanged, "rejected": result.rejected,
+    });
+    let mut summary = format!(
+        "{detail}: {} created, {} replaced, {} unchanged, {} rejected",
+        result.created, result.replaced, result.unchanged, result.rejected
+    );
+    if resolve {
+        body["merged"] = json!(result.merged);
+        body["blocked"] = json!(result.blocked);
+        let _ = write!(
+            summary,
+            ", {} merged, {} blocked (resolved)",
+            result.merged, result.blocked
+        );
+    }
+    Ok(with_detail(ok(body), summary))
+}
+
+async fn customer_identity(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let id = id.clone();
+        move |c| {
+            let target = c.resolve_alias(&workspace, &id)?.unwrap_or(id);
+            c.identity_of(&workspace, &target)
+        }
+    })
+    .await?;
+    found.map_or_else(
+        || {
+            Err(
+                Diagnostic::invalid("customer", format!("no identity record for '{id}'"))
+                    .with_code("PLAT-CTL-003")
+                    .into(),
+            )
+        },
+        |v| Ok(ok(v)),
+    )
+}
+
+async fn identity_stats(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let counts = with_control(&state, move |c| c.identity_stats(&workspace)).await?;
+    Ok(ok(json!({
+        "records": counts.records, "profiles": counts.profiles,
+        "clusters_with_many_records": counts.clusters_with_many, "merges": counts.merges,
+        "blocked": counts.blocked, "oversized_keys": counts.oversized_keys,
+    })))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {

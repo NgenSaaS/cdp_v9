@@ -644,6 +644,49 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
     let (_, ada) = call(a, "GET", "/v1/customers/1?workspace=acme", None);
     assert_eq!(ada["version"], 1);
 
+    // With ?resolve=true the rows become source records that join clusters.
+    let rerun = Command::new(CLI)
+        .arg("run")
+        .arg(&file)
+        .current_dir(&dir)
+        .env("CDP_SECRET_CRM", &url)
+        .env("CDP_SECRET_LANDING", &url)
+        .output()
+        .unwrap();
+    assert!(rerun.status.success());
+    let (status, resolved) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/promote?workspace=acme&resolve=true",
+        None,
+    );
+    assert_eq!(status, 200, "{resolved}");
+    assert_eq!(
+        resolved,
+        json!({ "read": 3, "created": 1, "replaced": 0, "unchanged": 0, "rejected": 2, "merged": 0, "blocked": 0 })
+    );
+    let (status, who) = call(
+        a,
+        "GET",
+        "/v1/customers/crm:1/identity?workspace=acme",
+        None,
+    );
+    assert_eq!(status, 200, "{who}");
+    assert_eq!(who["records"][0]["source"], "crm");
+    let (status, counts) = call(a, "GET", "/v1/identity/stats?workspace=acme", None);
+    assert_eq!(status, 200, "{counts}");
+    assert_eq!(
+        (counts["records"].clone(), counts["profiles"].clone()),
+        (json!(1), json!(1))
+    );
+    let (status, _) = call(
+        a,
+        "GET",
+        "/v1/customers/nobody/identity?workspace=acme",
+        None,
+    );
+    assert_eq!(status, 404);
+
     // The audit log names the steps.
     let (_, log) = call(a, "GET", "/v1/audit?limit=100", None);
     let entries = log.as_array().unwrap();

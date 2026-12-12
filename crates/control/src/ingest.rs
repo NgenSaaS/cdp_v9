@@ -138,6 +138,10 @@ pub struct Promotion {
     pub replaced: u64,
     pub unchanged: u64,
     pub rejected: u64,
+    /// With identity resolution: profiles merged into another by these rows.
+    pub merged: u64,
+    /// With identity resolution: links the guards refused.
+    pub blocked: u64,
 }
 
 /// A landing value as the model's JSON type, or the reason it is not one.
@@ -210,7 +214,8 @@ impl Control {
         Ok(format!("{s}.{table}"))
     }
 
-    /// Validates the landing rows and writes them as profiles.
+    /// Validates the landing rows and writes them as profiles, or, with
+    /// `resolve`, as source records that join clusters (ADR-0014).
     ///
     /// # Errors
     /// `PLAT-ING-001` if there is no landing table; a database diagnostic.
@@ -218,6 +223,7 @@ impl Control {
         &mut self,
         workspace: &str,
         source: &str,
+        resolve: bool,
     ) -> Result<Promotion, Diagnostic> {
         if !valid_workspace(workspace) || !valid_name(source) {
             return Err(invalid(
@@ -251,6 +257,8 @@ impl Control {
             replaced: 0,
             unchanged: 0,
             rejected: 0,
+            merged: 0,
+            blocked: 0,
         };
         for row in &rows {
             out.read += 1;
@@ -262,7 +270,25 @@ impl Control {
                 out.rejected += 1;
                 continue;
             };
-            if reasons.is_empty() {
+            if reasons.is_empty() && resolve {
+                // Records, not profiles: each row joins a cluster (ADR-0014).
+                match self.resolve_record(workspace, source, &id, &attributes) {
+                    Ok(r) => {
+                        out.merged += u64::try_from(r.merged.len()).unwrap_or(0);
+                        out.blocked += u64::try_from(r.blocked.len()).unwrap_or(0);
+                        if r.record_new {
+                            out.created += 1;
+                        } else if r.record_changed {
+                            out.replaced += 1;
+                        } else {
+                            out.unchanged += 1;
+                        }
+                    }
+                    Err(diagnostics) => {
+                        reasons.extend(diagnostics.into_iter().map(|d| d.message));
+                    }
+                }
+            } else if reasons.is_empty() {
                 let before = self
                     .profile(workspace, &id)?
                     .map(|p| (p.version, p.attributes));

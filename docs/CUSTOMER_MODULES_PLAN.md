@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 77 of 602 points (15 stories done, 11 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 77 of 602 points (15 stories done, 12 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -236,7 +236,7 @@ Decide which records are the same person, show why, and allow undoing it.
 |---|---|---|---|---|---|
 | E21-1 | ADR-0014 identity resolution: deterministic first, probabilistic second, graph in PostgreSQL | 3 | M2 | ADR accepted | done: 05_ADR/ADR-0014-Identity-Resolution.md, accepted by engineering; the founder decision on probabilistic matching (E21-5) stays open |
 | E21-2 | Identifier normalisation: email, phone (E.164), address | 5 | M2 | Golden tests per locale | partial: crates/control normalise.rs: email, phone to E.164 and address key, with golden tests for 14 regions; anything unsure is refused, not guessed. Phone rules are a table of 14 regions, not a full numbering-plan library; not yet applied during ingestion |
-| E21-3 | Deterministic matching on exact keys; incremental clustering (union-find) with a stable profile id | 13 | M2 | Adding one record touches only its cluster |  |
+| E21-3 | Deterministic matching on exact keys; incremental clustering (union-find) with a stable profile id | 13 | M2 | Adding one record touches only its cluster | partial: records, hashed keys, incremental clusters, stable id (oldest profile survives, merged ids stay as aliases), guards (oversized key, birth-date conflict, placeholders), append-only decision log; promote?resolve=true, GET /v1/customers/{id}/identity, GET /v1/identity/stats; tested end to end. Not yet: events are not re-pointed to the survivor, resolution is chosen per promote call (not a workspace setting), no throughput measurement. A changed key never splits a cluster (that is unmerge, E21-7) |
 | E21-4 | Survivorship rules per attribute (most recent, most trusted source) | 8 | M2 | Winning source recorded for every attribute |  |
 | E21-5 | Probabilistic matching: scored comparisons, auto-merge and review thresholds | 13 | M3 | Precision and recall reported on a labelled set |  |
 | E21-6 | Review queue: candidate pairs with evidence; approve or reject | 8 | M3 | Decisions feed back into matching |  |
