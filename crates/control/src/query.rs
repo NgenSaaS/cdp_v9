@@ -462,6 +462,138 @@ impl Control {
     }
 }
 
+/// The most profiles an estimate reads.
+const MAX_SAMPLE: i64 = 100_000;
+/// The sample size used when none is asked for.
+const DEFAULT_SAMPLE: i64 = 20_000;
+
+/// An audience-size estimate (E25-3).
+#[derive(Debug)]
+pub struct Estimate {
+    /// Profiles in the workspace.
+    pub total: i64,
+    /// Matches in the sample.
+    pub matched: i64,
+    /// Profiles read.
+    pub sampled: i64,
+    /// The estimated number of matching profiles.
+    pub estimate: i64,
+    /// The 95% interval around it.
+    pub low: i64,
+    pub high: i64,
+    /// True when every profile was read, so the answer is the count.
+    pub exact: bool,
+}
+
+/// The 95% Wilson interval for `matched` of `sampled`, as proportions.
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // sample sizes are far below 2^52
+pub fn wilson(matched: i64, sampled: i64) -> (f64, f64) {
+    if sampled <= 0 {
+        return (0.0, 1.0);
+    }
+    let z = 1.959_964_f64;
+    let n = sampled as f64;
+    let p = matched as f64 / n;
+    let denom = 1.0 + z * z / n;
+    let centre = (p + z * z / (2.0 * n)) / denom;
+    let half = z * (p * (1.0 - p) / n + z * z / (4.0 * n * n)).sqrt() / denom;
+    ((centre - half).max(0.0), (centre + half).min(1.0))
+}
+
+impl Control {
+    /// Estimates how many profiles match a filter by reading a random sample,
+    /// with a 95% interval. A workspace no bigger than the sample is counted
+    /// exactly. `seed` makes the sample repeatable (for tests).
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad filter, workspace or sample size; a database
+    /// diagnostic.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // bounded counts
+    pub fn estimate_customers(
+        &mut self,
+        workspace: &str,
+        filter: &Value,
+        sample_size: Option<i64>,
+        seed: Option<i32>,
+    ) -> Result<Estimate, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        let wanted = sample_size.unwrap_or(DEFAULT_SAMPLE);
+        if !(100..=MAX_SAMPLE).contains(&wanted) {
+            return Err(invalid(format!("sample_size: 100 to {MAX_SAMPLE}")));
+        }
+        let compiled = if filter.is_null() {
+            None
+        } else {
+            Some(compile(filter, false, 2)?)
+        };
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let total: i64 = self
+            .client
+            .query_one(
+                &format!("SELECT count(*) FROM {s}.customer_profiles WHERE workspace = $1"),
+                &[&workspace],
+            )
+            .map_err(|e| db_error("estimate", &e))?
+            .get(0);
+        let exact = total <= wanted;
+        let condition = compiled
+            .as_ref()
+            .map_or_else(|| "TRUE".to_owned(), |c| c.sql.replace("{s}", &s));
+        let sample = if exact {
+            String::new()
+        } else {
+            let percent = (wanted as f64 / total as f64 * 100.0).clamp(0.0001, 100.0);
+            let repeat = seed.map_or_else(String::new, |v| format!(" REPEATABLE ({v})"));
+            format!(" TABLESAMPLE BERNOULLI ({percent:.6}){repeat}")
+        };
+        let mut args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace];
+        if let Some(c) = &compiled {
+            args.extend(c.params.iter().map(Param::as_sql));
+        }
+        let row = self
+            .client
+            .query_one(
+                &format!(
+                    "SELECT count(*), count(*) FILTER (WHERE {condition}) FROM {s}.customer_profiles{sample} WHERE workspace = $1"
+                ),
+                &args,
+            )
+            .map_err(|e| db_error("estimate", &e))?;
+        let (sampled, matched): (i64, i64) = (row.get(0), row.get(1));
+        if exact {
+            return Ok(Estimate {
+                total,
+                matched,
+                sampled,
+                estimate: matched,
+                low: matched,
+                high: matched,
+                exact: true,
+            });
+        }
+        let (lo, hi) = wilson(matched, sampled);
+        let scale = total as f64;
+        let p = if sampled > 0 {
+            matched as f64 / sampled as f64
+        } else {
+            0.0
+        };
+        Ok(Estimate {
+            total,
+            matched,
+            sampled,
+            estimate: (p * scale).round() as i64,
+            low: (lo * scale).floor() as i64,
+            high: (hi * scale).ceil() as i64,
+            exact: false,
+        })
+    }
+}
+
 /// A page of search results.
 #[derive(Debug)]
 pub struct SearchPage {
@@ -686,6 +818,17 @@ mod tests {
 
     fn refused(f: &Value, reveal: bool) -> String {
         format!("{:?}", compile(f, reveal, 1).unwrap_err())
+    }
+
+    #[test]
+    fn the_wilson_interval_brackets_the_sample_and_narrows_with_more_rows() {
+        let (lo, hi) = wilson(500, 1000);
+        assert!(lo < 0.5 && hi > 0.5 && (hi - lo) < 0.07, "{lo} {hi}");
+        let (lo2, hi2) = wilson(5000, 10_000);
+        assert!(hi2 - lo2 < hi - lo);
+        let (zlo, zhi) = wilson(0, 1000);
+        assert!(zlo < 1e-9 && zhi > 0.0 && zhi < 0.01, "{zlo} {zhi}");
+        assert_eq!(wilson(0, 0), (0.0, 1.0));
     }
 
     #[test]

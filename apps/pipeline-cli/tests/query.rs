@@ -620,3 +620,105 @@ fn behaviour_conditions_match_a_hand_counted_reference() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+/// Estimates: exact for a small workspace; for a larger one, a sampled
+/// answer whose 95% interval holds the true count.
+#[test]
+fn audience_estimates_are_exact_when_small_and_bracket_the_truth_when_sampled() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_est_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    for i in 0..4000 {
+        let city = if i % 4 == 0 { "Pune" } else { "Chennai" };
+        put(
+            &mut c,
+            "acme",
+            &format!("p{i:05}"),
+            &json!({"city": city, "country": "IN"}),
+        );
+    }
+    put(&mut c, "small", "x", &json!({"city": "Pune"}));
+    let pune = json!({"field": "city", "op": "eq", "value": "Pune"});
+    let truth = c.count_customers("acme", &pune, false).unwrap();
+    assert_eq!(truth, 1000);
+
+    let small = c.estimate_customers("small", &pune, None, None).unwrap();
+    assert!(small.exact && (small.estimate, small.low, small.high) == (1, 1, 1));
+    let whole = c
+        .estimate_customers("acme", &pune, Some(5000), None)
+        .unwrap();
+    assert!(
+        whole.exact && whole.estimate == 1000,
+        "a sample as big as the workspace is a count"
+    );
+
+    // One sample can land outside its own 95% interval about 1 time in 20, so
+    // judge the method over many seeded samples: coverage near 95%, and the
+    // middle of the estimates close to the truth.
+    let mut covered = 0;
+    let mut estimates = Vec::new();
+    for seed in 1..=30 {
+        let est = c
+            .estimate_customers("acme", &pune, Some(500), Some(seed))
+            .unwrap();
+        assert!(!est.exact && est.total == 4000);
+        assert!(
+            (300..=700).contains(&est.sampled),
+            "about 500 rows read: {}",
+            est.sampled
+        );
+        covered += i32::from(est.low <= truth && truth <= est.high);
+        estimates.push(est.estimate);
+    }
+    assert!(
+        covered >= 26,
+        "the interval held the truth in {covered} of 30 samples"
+    );
+    estimates.sort_unstable();
+    assert!(
+        (estimates[15] - truth).abs() * 10 <= truth,
+        "median {} should be near {truth}",
+        estimates[15]
+    );
+    let everyone = c
+        .estimate_customers("acme", &Value::Null, Some(500), Some(7))
+        .unwrap();
+    assert!(everyone.low <= 4000 && 4000 <= everyone.high);
+    let none = c
+        .estimate_customers(
+            "acme",
+            &json!({"field": "city", "op": "eq", "value": "Oslo"}),
+            Some(500),
+            Some(7),
+        )
+        .unwrap();
+    assert_eq!((none.estimate, none.low), (0, 0));
+    assert!(
+        none.high > 0 && none.high < 40,
+        "zero matches still leaves an upper bound: {none:?}"
+    );
+
+    assert!(c.estimate_customers("acme", &pune, Some(5), None).is_err());
+    assert!(
+        c.estimate_customers("acme", &pune, Some(10_000_000), None)
+            .is_err()
+    );
+    assert!(
+        c.estimate_customers(
+            "acme",
+            &json!({"field": "email", "op": "eq", "value": "a@b.c"}),
+            None,
+            None
+        )
+        .is_err()
+    );
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    drop(c);
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
