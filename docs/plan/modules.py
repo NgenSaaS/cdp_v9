@@ -128,6 +128,8 @@ EPICS = [
 
 # Progress: story id -> (state, note). Only what is merged and tested is "done".
 STATUS = {
+    "E19-1": ("partial", "plan endpoint generates a platform/v2 pipeline (source, project, landing sink); run it with the CLI. PostgreSQL sources only; not yet registered or scheduled from the API"),
+    "E19-2": ("partial", "promote validates and writes profiles, rejects with reasons, idempotent (tested); full reload of a table, no incremental watermark yet"),
     "E16-1": ("done", "ADR-0013"),
     "E16-2": ("done", "crates/control customers.rs; schemas/customer-v1.schema.json (generated, checked in a test)"),
     "E16-3": ("partial", "store, upsert, paging done; p95 0.54 ms at 1M profiles; 10M not yet measured"),
