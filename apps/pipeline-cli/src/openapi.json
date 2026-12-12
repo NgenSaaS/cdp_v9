@@ -3126,10 +3126,35 @@
           {
             "name": "before",
             "in": "query",
-            "description": "The `next_before` of the previous page.",
+            "description": "The `next_before` of the previous page (use with `before_id`).",
             "schema": {
               "type": "string",
               "format": "date-time"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "description": "The `next_before_id` of the previous page; makes paging safe when events share a time.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Only events at or after this time.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Only this event type.",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -5033,6 +5058,92 @@
           },
           "404": {
             "description": "No such search, or it is private to someone else."
+          }
+        }
+      }
+    },
+    "/v1/customers/{id}/aggregate": {
+      "get": {
+        "operationId": "customerAggregate",
+        "summary": "One customer: every model attribute, masked, with its source and rule",
+        "tags": [
+          "customers"
+        ],
+        "description": "Each attribute names where it came from: a source and record and the survivorship rule that chose it, or `direct` when written to the profile itself; an attribute nobody supplied has no value or provenance.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The aggregate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such customer."
+          }
+        }
+      }
+    },
+    "/v1/customers/{id}/identity/graph": {
+      "get": {
+        "operationId": "customerGraph",
+        "summary": "The identity graph: profile, source records, merged profiles, edges with rule, confidence and explanation",
+        "tags": [
+          "identity"
+        ],
+        "description": "Nodes are the profile, its source records and the profiles merged into it. Each edge carries the rule that linked it, a confidence (1.0 for exact-key rules), an explanation and, for a merge, a fingerprint of the key (never the key). Merges refused for conflicting birth dates are listed in `refused_merges`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The graph.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such identity."
           }
         }
       }

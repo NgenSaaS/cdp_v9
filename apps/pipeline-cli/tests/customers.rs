@@ -499,3 +499,132 @@ async fn search_returns_masked_pages_and_refuses_bad_requests() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+async fn the_timeline_pages_without_losing_events_and_the_aggregate_shows_origins() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = format!("cdp_it_t360_{}", std::process::id());
+    let app = app(&url, &schema);
+    let (status, _, _) = call(
+        &app,
+        "PUT",
+        "/v1/customers/c1?workspace=acme",
+        &json!({"attributes": {"email": "c1@mail.org", "city": "Pune"}}).to_string(),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    // 7 events share one second; two of another type are older.
+    let mut events = Vec::new();
+    for i in 0..7 {
+        events.push(json!({"id": format!("v{i}"), "profile_id": "c1", "type": "page_view", "ts": "2026-12-01T10:00:00Z"}));
+    }
+    for i in 0..2 {
+        events.push(json!({"id": format!("o{i}"), "profile_id": "c1", "type": "order", "ts": format!("2026-11-30T10:00:0{i}Z"), "properties": {"total": 10}}));
+    }
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/v1/events?workspace=acme",
+        &json!({"events": events}).to_string(),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    let mut seen: Vec<String> = Vec::new();
+    let mut path = "/v1/customers/c1/events?workspace=acme&limit=2".to_owned();
+    loop {
+        let (_, page, _) = call(&app, "GET", &path, "", &[]).await;
+        seen.extend(
+            page["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["id"].as_str().unwrap().to_owned()),
+        );
+        match (
+            page["next_before"].as_str(),
+            page["next_before_id"].as_str(),
+        ) {
+            (Some(ts), Some(id)) => {
+                path = format!(
+                    "/v1/customers/c1/events?workspace=acme&limit=2&before={ts}&before_id={id}"
+                )
+            }
+            _ => break,
+        }
+    }
+    let mut once = seen.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(
+        (seen.len(), once.len()),
+        (9, 9),
+        "every event once: {seen:?}"
+    );
+    assert_eq!(
+        seen[..7],
+        ["v6", "v5", "v4", "v3", "v2", "v1", "v0"],
+        "ties break on the id, newest first"
+    );
+
+    let (_, orders, _) = call(
+        &app,
+        "GET",
+        "/v1/customers/c1/events?workspace=acme&type=order",
+        "",
+        &[],
+    )
+    .await;
+    assert_eq!(orders["events"].as_array().unwrap().len(), 2);
+    let (_, recent, _) = call(
+        &app,
+        "GET",
+        "/v1/customers/c1/events?workspace=acme&after=2026-12-01T00:00:00Z",
+        "",
+        &[],
+    )
+    .await;
+    assert_eq!(recent["events"].as_array().unwrap().len(), 7);
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        "/v1/customers/c1/events?workspace=acme&type=BAD%20TYPE",
+        "",
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // The aggregate: every model attribute, masked, with its origin.
+    let (status, agg, _) = call(
+        &app,
+        "GET",
+        "/v1/customers/c1/aggregate?workspace=acme",
+        "",
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{agg}");
+    let attrs = agg["attributes"].as_array().unwrap();
+    assert_eq!(attrs.len(), 17);
+    let by = |n: &str| attrs.iter().find(|a| a["name"] == n).unwrap().clone();
+    assert_eq!(by("city")["value"], "Pune");
+    assert_eq!(by("city")["provenance"]["origin"], "direct");
+    assert_eq!(by("email")["classification"], "pii");
+    assert!(!agg.to_string().contains("c1@mail.org"), "masked");
+    assert!(by("country")["provenance"].is_null() && by("country")["value"].is_null());
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        "/v1/customers/nobody/aggregate?workspace=acme",
+        "",
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

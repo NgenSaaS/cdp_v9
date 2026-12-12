@@ -297,6 +297,27 @@ fn survivorship_rules_pick_each_attribute_and_record_where_it_came_from() {
     assert_eq!(city(&mut c)["source"], "shop");
     assert_eq!(city(&mut c)["rule"], "recent");
 
+    // The graph explains the links: two records, one profile, no clear key.
+    let graph = c.identity_graph(ws, &id).unwrap().unwrap();
+    let nodes = graph["nodes"].as_array().unwrap();
+    assert_eq!(
+        nodes.iter().filter(|n| n["type"] == "record").count(),
+        2,
+        "{graph}"
+    );
+    let edges = graph["edges"].as_array().unwrap();
+    assert!(
+        edges
+            .iter()
+            .all(|e| e["confidence"] == 1.0 && e["explanation"].is_string()),
+        "{graph}"
+    );
+    assert!(
+        !graph.to_string().contains("ada@example.test"),
+        "no clear key: {graph}"
+    );
+    assert!(c.identity_graph(ws, "nobody").unwrap().is_none());
+
     // Bad rules are refused with a clear code.
     for rules in [
         vec![("nonsense".to_owned(), "recent".to_owned(), vec![])],
