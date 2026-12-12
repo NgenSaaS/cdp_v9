@@ -219,6 +219,7 @@ impl Control {
     ///
     /// # Errors
     /// `PLAT-ING-001` if there is no landing table; a database diagnostic.
+    #[allow(clippy::too_many_lines)] // one pass over the landing rows, top to bottom
     pub fn promote_landing(
         &mut self,
         workspace: &str,
@@ -251,6 +252,7 @@ impl Control {
                 &[],
             )
             .map_err(|e| db_error("read landing table", &e))?;
+        let started = self.database_now()?;
         let rules = self.source_rules(workspace, source)?;
         let today = chrono::Utc::now().date_naive();
         let mut out = Promotion {
@@ -323,7 +325,40 @@ impl Control {
         self.client
             .batch_execute(&format!("TRUNCATE {s}.{table}"))
             .map_err(|e| db_error("empty landing table", &e))?;
+        if resolve {
+            self.link_records_to_run(workspace, source, started)?;
+        }
         Ok(out)
+    }
+
+    fn database_now(&mut self) -> Result<chrono::DateTime<chrono::Utc>, Diagnostic> {
+        self.client
+            .query_one("SELECT clock_timestamp()", &[])
+            .map(|r| r.get(0))
+            .map_err(|e| db_error("read the clock", &e))
+    }
+
+    /// The records a promotion created or changed came from the landing table the generated
+    /// pipeline last filled: its newest succeeded run (E24-9).
+    fn link_records_to_run(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        let pipeline = format!("ingest-{workspace}-{source}");
+        self.client
+            .execute(
+                &format!(
+                    "UPDATE {s}.customer_records SET job_id =
+                       (SELECT id FROM {s}.jobs WHERE pipeline = $3 AND state = 'succeeded' ORDER BY id DESC LIMIT 1)
+                     WHERE workspace = $1 AND source = $2 AND updated_at >= $4"
+                ),
+                &[&workspace, &source, &pipeline, &since],
+            )
+            .map(|_| ())
+            .map_err(|e| db_error("link records to their run", &e))
     }
 
     fn reject(

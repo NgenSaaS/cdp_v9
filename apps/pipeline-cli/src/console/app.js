@@ -842,7 +842,9 @@ async function customer360(id) {
     body.replaceChildren(h('div', { class: 'sk', style: 'width:100%;height:96px' }));
     try { body.replaceChildren(await TABS[name]()); } catch (e) { body.replaceChildren(h('div', { class: 'error' }, e.message)); }
   };
-  const origin = (p) => (p.origin === 'source' ? 'from ' + p.source + ' (' + p.record_id + ')' : 'set directly');
+  const origin = (p) => (p.origin === 'source'
+    ? h('span', {}, 'from ' + p.source + ' (' + p.record_id + ')', p.job_id ? [' · ', h('a', { href: '#/run/' + p.job_id }, 'run #' + p.job_id)] : '')
+    : 'set directly');
 
   const profileTab = async () => {
     const reveal = { values: null };

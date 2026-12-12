@@ -568,13 +568,17 @@ impl Control {
             return Ok(None);
         };
         let provenance = self.provenance(workspace, &profile.id)?;
+        let runs = self.record_runs(workspace, &profile.id)?;
         let masked = profile.masked();
         let attributes: Vec<Value> = ATTRIBUTES
             .iter()
             .map(|(name, kind, class)| {
                 let has = profile.attributes.contains_key(*name);
                 let origin = match provenance.get(*name) {
-                    Some(p) => json!({"origin": "source", "source": p["source"], "record_id": p["record_id"], "rule": p["rule"]}),
+                    Some(p) => json!({
+                        "origin": "source", "source": p["source"], "record_id": p["record_id"], "rule": p["rule"],
+                        "job_id": runs.get(&(p["source"].as_str().unwrap_or("").to_owned(), p["record_id"].as_str().unwrap_or("").to_owned())),
+                    }),
                     None if has => json!({"origin": "direct"}),
                     None => Value::Null,
                 };
@@ -593,6 +597,26 @@ impl Control {
             "updated_at": profile.updated_at.to_rfc3339(),
             "attributes": attributes,
         })))
+    }
+
+    /// The run that last loaded each of a profile's source records, where one is known.
+    fn record_runs(
+        &mut self,
+        workspace: &str,
+        profile_id: &str,
+    ) -> Result<std::collections::HashMap<(String, String), i64>, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!("SELECT source, record_id, job_id FROM {s}.customer_records WHERE workspace = $1 AND profile_id = $2 AND job_id IS NOT NULL"),
+                &[&workspace, &profile_id],
+            )
+            .map_err(|e| db_error("read record runs", &e))?;
+        Ok(rows
+            .iter()
+            .map(|r| ((r.get(0), r.get(1)), r.get(2)))
+            .collect())
     }
 
     /// The profile id an alias was merged into, if it is one.
