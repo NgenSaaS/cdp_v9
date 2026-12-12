@@ -469,12 +469,13 @@ const ICONS = {
   data: 'M4 6c0-2 16-2 16 0v12c0 2-16 2-16 0zM4 12c0 2 16 2 16 0',
   overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
   sources: 'M12 3v8M8 7l4 4 4-4M5 14h14v6H5zM8 17h.01',
+  quality: 'M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6zM8.5 12l2.5 2.5 4.5-5',
 };
 const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(svgEl('path', { d })); return s; };
 // [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -787,12 +788,94 @@ async function sourceView(name) {
     out, schemaBox, await mappingPanel(name, src.connector, engineer));
 }
 
+// Data quality (E22-5): the scores for a source, the rules switched on for it
+// and the records that failed. Reasons and values come masked from the API.
+const DIMENSIONS = [['validity', 'Validity'], ['completeness', 'Completeness'], ['uniqueness', 'Uniqueness'], ['consistency', 'Consistency'], ['freshness', 'Freshness']];
+const pct = (x) => (x == null ? 'n/a' : (x * 100).toFixed(1) + '%');
+
+async function qualityView(name) {
+  const sources = await get(ws('/v1/sources'));
+  const picker = h('select', { 'aria-label': 'Source' }, h('option', { value: '' }, 'Choose a source'),
+    sources.map((x) => h('option', { value: x.name, selected: x.name === name }, x.name)));
+  picker.addEventListener('change', () => { location.hash = '#/quality' + (picker.value ? '/' + encodeURIComponent(picker.value) : ''); });
+  view.replaceChildren(h('h1', {}, 'Data Quality'),
+    h('p', { class: 'lead' }, 'How good a source\'s customer data is, which checks run on it, and the records that failed them. Scores cover records landed with identity resolution on.'),
+    h('div', { class: 'row' }, picker));
+  if (!name) { view.append(h('div', { class: 'empty' }, sources.length ? 'Choose a source.' : 'No data sources yet.')); return; }
+  const base = '/v1/sources/' + encodeURIComponent(name);
+  const engineer = can('engineer');
+  const [q, catalogue, current] = await Promise.all([get(ws(base + '/quality')), get('/v1/quality/rule-templates'), get(ws(base + '/rules'))]);
+  const cards = [['Overall', q.overall, q.records + ' records']].concat(DIMENSIONS.map(([k, label]) => [label, q.dimensions[k].score, detail(k, q.dimensions[k].detail)]));
+  view.append(h('div', { class: 'grid g3' }, cards.map(([label, score, note]) =>
+    h('div', { class: 'kpi' }, h('div', { class: 'l' }, label), h('div', { class: 'v' }, pct(score)), h('div', { class: 'd' }, note)))));
+
+  // Rules: tick what should run; Apply replaces the set in one call.
+  const on = new Set(current.rules);
+  const status = h('div', {});
+  const boxes = catalogue.rules.map((r) => {
+    const box = h('input', { type: 'checkbox', checked: on.has(r.name), disabled: !engineer, 'aria-label': r.name });
+    box.addEventListener('change', () => { if (box.checked) on.add(r.name); else on.delete(r.name); });
+    return { box, r };
+  });
+  const apply = async (rules, bundles) => {
+    try {
+      const saved = await call('PUT', ws(base + '/rules'), JSON.stringify({ rules, bundles }));
+      on.clear(); saved.rules.forEach((x) => on.add(x));
+      boxes.forEach(({ box, r }) => { box.checked = on.has(r.name); });
+      status.replaceChildren(h('p', { class: 'mute' }, 'Saved: ' + (saved.rules.length ? saved.rules.join(', ') : 'no rules')));
+    } catch (e) { status.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  view.append(h('div', { class: 'pn' }, h('h3', {}, 'Rules on this source'), h('div', { class: 'pb' },
+    table(['On', 'Rule', 'Checks'], boxes.map(({ box, r }) => ({ cells: [box, r.name, r.description] }))),
+    engineer ? h('div', { class: 'row' },
+      h('button', { class: 'primary', onclick: () => apply([...on], []) }, 'Save rules'),
+      catalogue.bundles.map((b) => h('button', { title: b.rules.join(', '), onclick: () => apply([], [b.name]) }, 'Switch on ' + b.name)))
+      : h('p', { class: 'mute' }, 'Changing rules needs the engineer role.'),
+    status)));
+
+  // Failed records, with dismiss.
+  const failedBox = h('div', {});
+  const noteBox = h('input', { type: 'text', maxlength: '500', placeholder: 'Note kept when you dismiss a record', 'aria-label': 'Dismiss note' });
+  const statusPick = h('select', { 'aria-label': 'Status' }, ['open', 'dismissed', 'resolved'].map((x) => h('option', { value: x }, x)));
+  const drawFailed = async () => {
+    try {
+      const f = await get(ws('/v1/quality/failed?source=' + encodeURIComponent(name) + '&status=' + statusPick.value + '&limit=100'));
+      const counts = ['open', 'dismissed', 'resolved'].map((k) => k + ' ' + (f.counts[k] || 0)).join(' · ');
+      failedBox.replaceChildren(h('p', { class: 'mute' }, counts),
+        f.records.length ? table(['Record', 'Rule', 'Failed value', 'When', ''], f.records.map((r) => ({ cells: [
+          r.record_id || '(no id)',
+          r.rules.map((x) => (x.attribute ? x.attribute + ': ' : '') + x.message).join('; '),
+          Object.entries(r.failed_values).map(([k, v]) => k + ' = ' + v).join(', '),
+          when(r.at) + (r.note ? ' · ' + r.note : ''),
+          r.status === 'open' && engineer ? h('button', { onclick: () => dismiss(r.id) }, 'Dismiss') : '',
+        ] }))) : h('div', { class: 'empty' }, 'Nothing here.'));
+    } catch (e) { failedBox.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  const dismiss = async (id) => {
+    const note = noteBox.value.trim();
+    if (!note) { failedBox.prepend(h('div', { class: 'error' }, 'Write a note first: it is kept on the record.')); return; }
+    try { await post(ws('/v1/quality/failed/' + id + '/dismiss'), JSON.stringify({ note })); } catch (e) { failedBox.replaceChildren(h('div', { class: 'error' }, e.message)); return; }
+    drawFailed();
+  };
+  statusPick.addEventListener('change', drawFailed);
+  view.append(h('div', { class: 'pn' }, h('h3', {}, 'Failed records'), h('div', { class: 'pb' }, h('div', { class: 'row' }, statusPick, engineer ? noteBox : null), failedBox)));
+  await drawFailed();
+}
+
+function detail(key, d) {
+  if (key === 'validity') return d.records + ' landed · ' + d.rejected_rows + ' rejected';
+  if (key === 'completeness') return d.attributes.length + ' attributes seen';
+  if (key === 'uniqueness') return d.distinct_keys + ' distinct of ' + d.keys + ' keys';
+  if (key === 'consistency') return d.profiles_in_blocked_merges + ' of ' + d.profiles + ' profiles in blocked merges';
+  return d.newest_record_age_hours == null ? 'no records' : 'newest record ' + d.newest_record_age_hours + ' h old';
+}
+
 async function route() {
   clearTimeout(timer);
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' ? '#/sources' : parts[0] === 'overview' ? '#/overview' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'overview' ? '#/overview' : '#/';
   markNav(section);
   loading();
   try {
@@ -803,6 +886,7 @@ async function route() {
     else if (parts[0] === 'datasets') { crumbs(['Data', '#/datasets'], ['Datasets']); await datasetsView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
+    else if (parts[0] === 'quality') { crumbs(['Data management', '#/sources'], ['Data Quality']); await qualityView(parts[1]); }
     else if (parts[0] === 'sources') { crumbs(['Data management', '#/sources'], ['Data Sources']); await sourcesView(); }
     else if (parts[0] === 'runs') { crumbs(['Workspace', '#/'], ['Runs']); await runsView(new URLSearchParams((parts[1] || '').replace(/^\?/, '')).get('p')); }
     else { crumbs(['Workspace', '#/'], ['Command Center']); await commandCenter(); }
