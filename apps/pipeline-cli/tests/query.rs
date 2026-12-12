@@ -520,3 +520,103 @@ fn consent_is_kept_with_history_and_honoured_by_filters() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+/// Behaviour: did, or did not do, something N times in the last N days,
+/// checked against a reference worked out by hand.
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn behaviour_conditions_match_a_hand_counted_reference() {
+    use chrono::{Duration, Utc};
+    use control::events::EventInput;
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_beh_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    for id in ["a", "b", "c", "d"] {
+        put(&mut c, "acme", id, &json!({"city": "Pune"}));
+    }
+    put(&mut c, "other", "a", &json!({"city": "Pune"}));
+    let now = Utc::now();
+    let mut n = 0;
+    let mut ev = |c: &mut Control, ws: &str, who: &str, kind: &str, days_ago: i64| {
+        n += 1;
+        c.append_events(
+            ws,
+            &[EventInput {
+                id: Some(format!("e{n}")),
+                profile_id: who.to_owned(),
+                kind: kind.to_owned(),
+                ts: Some(now - Duration::days(days_ago) - Duration::minutes(5)),
+                properties: json!({}),
+                source: None,
+            }],
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    };
+    // a: orders 1, 5, 40 days ago.  b: orders 2 and 3 days ago.
+    // c: one login and one order 20 days ago.  d: nothing.
+    for d in [1, 5, 40] {
+        ev(&mut c, "acme", "a", "order", d);
+    }
+    for d in [2, 3] {
+        ev(&mut c, "acme", "b", "order", d);
+    }
+    ev(&mut c, "acme", "c", "login", 20);
+    ev(&mut c, "acme", "c", "order", 20);
+    ev(&mut c, "other", "a", "order", 1);
+    let ids = |c: &mut Control, f: &Value| -> Vec<String> {
+        c.search_customers(
+            "acme",
+            Some(f),
+            &control::query::Sort::by_id(),
+            50,
+            None,
+            false,
+        )
+        .unwrap()
+        .profiles
+        .iter()
+        .map(|p| p.id.clone())
+        .collect()
+    };
+    let did = |days: i64, op: &str, v: i64| json!({"event": {"type": "order", "within_days": days, "count": {"op": op, "value": v}}});
+    assert_eq!(
+        ids(
+            &mut c,
+            &json!({"event": {"type": "order", "within_days": 30}})
+        ),
+        ["a", "b", "c"]
+    );
+    assert_eq!(
+        ids(&mut c, &did(30, "gte", 2)),
+        ["a", "b"],
+        "a: 1 and 5 days ago; the 40-day-old order is outside"
+    );
+    assert_eq!(
+        ids(&mut c, &did(7, "eq", 0)),
+        ["c", "d"],
+        "did not order in a week"
+    );
+    assert_eq!(ids(&mut c, &did(365, "gte", 3)), ["a"]);
+    assert_eq!(ids(&mut c, &did(30, "lt", 2)), ["c", "d"]);
+    assert_eq!(
+        ids(
+            &mut c,
+            &json!({"and": [did(30, "gte", 1), {"not": {"event": {"type": "login", "within_days": 30}}}]})
+        ),
+        ["a", "b"]
+    );
+    assert_eq!(
+        c.count_customers("acme", &did(3, "gte", 1), false).unwrap(),
+        2,
+        "a (1 day) and b (2 days); b's 3-day-old order is outside"
+    );
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    drop(c);
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
