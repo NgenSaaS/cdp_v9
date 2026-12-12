@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 74] = [
+pub const ROUTES: [Route; 75] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -241,6 +241,12 @@ pub const ROUTES: [Route; 74] = [
         Some("ingest.promote"),
     ),
     route("get", "/v1/customers/{id}/identity", Permission::Read, None),
+    route(
+        "get",
+        "/v1/customers/{id}/identity/graph",
+        Permission::Read,
+        None,
+    ),
     route(
         "get",
         "/v1/customers/{id}/aggregate",
