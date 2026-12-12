@@ -67,6 +67,49 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("customer", message).with_code("PLAT-CUST-001")
 }
 
+thread_local! {
+    /// The custom attributes of the workspace this thread last scoped to
+    /// (E20-7). Set by [`Control::scope`], which every customer read and
+    /// write calls first, so it never outlives the request it was loaded for.
+    static CUSTOM: std::cell::RefCell<Vec<(String, Kind)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn set_custom_fields(fields: Vec<(String, Kind)>) {
+    CUSTOM.with(|c| *c.borrow_mut() = fields);
+}
+
+/// The class a name carries: the model's own, or for a custom attribute its
+/// prefix (`xp_` personal, `x_` open). Anything else starting `xp_` is
+/// treated as personal, so a value is never shown in the clear by mistake.
+#[must_use]
+pub fn class_of(name: &str) -> Class {
+    if let Some((_, _, class)) = ATTRIBUTES.iter().find(|(n, _, _)| *n == name) {
+        *class
+    } else if name.starts_with("xp_") {
+        Class::Pii
+    } else {
+        Class::Open
+    }
+}
+
+/// The type and class of a model attribute, or of a custom one defined in
+/// the workspace this thread is scoped to.
+#[must_use]
+pub fn field_of(name: &str) -> Option<(Kind, Class)> {
+    ATTRIBUTES
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, k, c)| (*k, *c))
+        .or_else(|| {
+            CUSTOM.with(|c| {
+                c.borrow()
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, k)| (*k, class_of(name)))
+            })
+        })
+}
+
 /// Whether `name` is a usable workspace name.
 #[must_use]
 pub fn valid_workspace(name: &str) -> bool {
@@ -83,14 +126,37 @@ pub fn valid_workspace(name: &str) -> bool {
 /// # Errors
 /// `PLAT-CUST-001` naming each unknown attribute, wrong type or bad value.
 pub fn normalise(attributes: &Map<String, Value>) -> Result<Map<String, Value>, Vec<Diagnostic>> {
+    normalise_with(attributes, |name| {
+        ATTRIBUTES
+            .iter()
+            .find(|(n, _, _)| *n == name)
+            .map(|(_, k, _)| *k)
+    })
+}
+
+/// [`normalise`] that also accepts the custom attributes of the workspace
+/// the connection is scoped to. Call it after [`Control::scope`].
+///
+/// # Errors
+/// `PLAT-CUST-001` as [`normalise`].
+pub fn normalise_in_scope(
+    attributes: &Map<String, Value>,
+) -> Result<Map<String, Value>, Vec<Diagnostic>> {
+    normalise_with(attributes, |name| field_of(name).map(|(k, _)| k))
+}
+
+fn normalise_with(
+    attributes: &Map<String, Value>,
+    kind_of: impl Fn(&str) -> Option<Kind>,
+) -> Result<Map<String, Value>, Vec<Diagnostic>> {
     let mut clean = Map::new();
     let mut problems = Vec::new();
     for (name, value) in attributes {
-        let Some((_, kind, _)) = ATTRIBUTES.iter().find(|(n, _, _)| n == name) else {
+        let Some(kind) = kind_of(name) else {
             problems.push(invalid(format!("'{name}' is not in the customer model v1")));
             continue;
         };
-        match normalise_value(*kind, value) {
+        match normalise_value(kind, value) {
             Ok(Some(v)) => {
                 clean.insert(name.clone(), v);
             }
@@ -195,9 +261,7 @@ pub fn mask(name: &str, text: &str) -> String {
 pub fn mask_attributes(attributes: &Map<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
     for (name, value) in attributes {
-        let pii = ATTRIBUTES
-            .iter()
-            .any(|(n, _, c)| n == name && *c == Class::Pii);
+        let pii = class_of(name) == Class::Pii;
         let shown = match (pii, value.as_str()) {
             (true, Some(text)) => Value::String(mask(name, text)),
             (true, None) => Value::String("***".to_owned()),
@@ -316,8 +380,24 @@ impl Control {
                 "SELECT set_config('cdp.workspace', $1, false)",
                 &[&workspace],
             )
-            .map(|_| ())
-            .map_err(|e| db_error("set workspace", &e))
+            .map_err(|e| db_error("set workspace", &e))?;
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!("SELECT name, kind FROM {s}.custom_attributes WHERE workspace = $1 ORDER BY name"),
+                &[&workspace],
+            )
+            .map_err(|e| db_error("read custom attributes", &e))?;
+        set_custom_fields(
+            rows.iter()
+                .filter_map(|r| {
+                    crate::customfields::kind_named(&r.get::<_, String>(1))
+                        .map(|k| (r.get::<_, String>(0), k))
+                })
+                .collect(),
+        );
+        Ok(())
     }
 
     /// Whether the database enforces workspace isolation for this
@@ -350,8 +430,8 @@ impl Control {
         attributes: &Map<String, Value>,
     ) -> Result<(Profile, bool), Vec<Diagnostic>> {
         check_ids(workspace, Some(id)).map_err(|d| vec![d])?;
-        let clean = Value::Object(normalise(attributes)?);
         self.scope(workspace).map_err(|d| vec![d])?;
+        let clean = Value::Object(normalise_in_scope(attributes)?);
         let s = self.s().to_owned();
         let changed = self
             .client

@@ -114,8 +114,8 @@ impl Control {
         if description.is_some_and(|d| d.chars().count() > 512) {
             return Err(bad("description: at most 512 characters"));
         }
-        let definition = clean(definition)?;
         self.scope(workspace)?;
+        let definition = clean(definition)?;
         let s = self.s().to_owned();
         let existing = self
             .client

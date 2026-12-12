@@ -13,9 +13,7 @@
 //! Personal-data fields can be tested only for presence unless the caller may
 //! reveal personal data, so a filter cannot be used to guess masked values.
 
-use crate::customers::{
-    ATTRIBUTES, COLUMNS, Class, Kind, MAX_PAGE, Profile, profile_row, valid_workspace,
-};
+use crate::customers::{COLUMNS, Class, Kind, MAX_PAGE, Profile, profile_row, valid_workspace};
 use crate::{Control, db_error};
 use chrono::NaiveDate;
 use platform_core::Diagnostic;
@@ -69,10 +67,7 @@ impl Ctx {
 }
 
 fn field(name: &str) -> Result<(Kind, Class), Diagnostic> {
-    ATTRIBUTES
-        .iter()
-        .find(|(n, _, _)| *n == name)
-        .map(|(_, k, c)| (*k, *c))
+    crate::customers::field_of(name)
         .ok_or_else(|| invalid(format!("field '{name}' is not in the customer model")))
 }
 
@@ -451,6 +446,22 @@ impl Param {
 }
 
 impl Control {
+    /// [`explain`] for a workspace, so its custom attributes are known.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad filter or workspace.
+    pub fn explain_in(
+        &mut self,
+        workspace: &str,
+        filter: &Value,
+    ) -> Result<(String, Vec<Value>), Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        self.scope(workspace)?;
+        explain(filter)
+    }
+
     /// How many profiles in a workspace match a filter.
     ///
     /// # Errors
@@ -464,8 +475,8 @@ impl Control {
         if !valid_workspace(workspace) {
             return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
         }
-        let compiled = compile(filter, reveal, 2)?;
         self.scope(workspace)?;
+        let compiled = compile(filter, reveal, 2)?;
         let s = self.s().to_owned();
         let mut args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace];
         args.extend(compiled.params.iter().map(Param::as_sql));
@@ -485,6 +496,8 @@ impl Control {
 /// # Errors
 /// `PLAT-QRY-001` for a bad filter.
 pub fn explain(filter: &Value) -> Result<(String, Vec<Value>), Diagnostic> {
+    // Custom attributes of the workspace the thread is scoped to are known here;
+    // callers on a fresh thread use `Control::explain_in` instead.
     let compiled = if filter.is_null() {
         None
     } else {
@@ -568,12 +581,12 @@ impl Control {
         if !(100..=MAX_SAMPLE).contains(&wanted) {
             return Err(invalid(format!("sample_size: 100 to {MAX_SAMPLE}")));
         }
+        self.scope(workspace)?;
         let compiled = if filter.is_null() {
             None
         } else {
             Some(compile(filter, false, 2)?)
         };
-        self.scope(workspace)?;
         let s = self.s().to_owned();
         let total: i64 = self
             .client
@@ -752,6 +765,7 @@ impl Control {
         if !valid_workspace(workspace) {
             return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
         }
+        self.scope(workspace)?;
         let (kind, expr) = sort_column(&sort.field)?;
         let limit = limit.clamp(1, MAX_PAGE);
         let compiled = match filter {
@@ -792,7 +806,6 @@ impl Control {
         }
         let direction = if sort.descending { "DESC" } else { "ASC" };
         let order = format!("{expr} {direction} NULLS LAST, profile_id ASC");
-        self.scope(workspace)?;
         let s = self.s().to_owned();
         let sql = format!(
             "SELECT {COLUMNS} FROM {s}.customer_profiles WHERE workspace = $1 AND {condition} ORDER BY {order} LIMIT ${next_no}"
@@ -1085,7 +1098,11 @@ mod tests {
             }
         }
         fn filter(r: &mut Rng, depth: usize) -> Value {
-            let names: Vec<&str> = ATTRIBUTES.iter().map(|a| a.0).chain(["nope"]).collect();
+            let names: Vec<&str> = crate::customers::ATTRIBUTES
+                .iter()
+                .map(|a| a.0)
+                .chain(["nope"])
+                .collect();
             let ops = [
                 "eq",
                 "ne",

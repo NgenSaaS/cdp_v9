@@ -5801,6 +5801,19 @@
         }
       }
     },
+    "/v1/customers/model/attributes/{name}": {
+      "put": {
+        "summary": "Define a custom attribute of the workspace: x_ for ordinary data, xp_ for personal data (masked everywhere); type text, number, bool or date, fixed once defined (audited)",
+        "responses": {
+          "200": {
+            "description": "Updated description of an existing attribute"
+          },
+          "201": {
+            "description": "A new attribute"
+          }
+        }
+      }
+    },
     "/v1/audiences": {
       "get": {
         "operationId": "listAudiences",
