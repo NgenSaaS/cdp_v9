@@ -30,6 +30,7 @@
 pub mod activity;
 pub mod audiences;
 pub mod audit;
+pub mod bulk;
 pub mod catalog;
 pub mod consent;
 pub mod customers;

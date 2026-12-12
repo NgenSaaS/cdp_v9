@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 105] = [
+pub const ROUTES: [Route; 106] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -126,6 +126,12 @@ pub const ROUTES: [Route; 105] = [
     route("post", "/v1/customers/search", Permission::Read, None),
     route("post", "/v1/customers/estimate", Permission::Read, None),
     route("post", "/v1/customers/sql", Permission::Read, None),
+    route(
+        "post",
+        "/v1/customers/bulk",
+        Permission::SegmentPublish,
+        Some("customer.bulk"),
+    ),
     route("get", "/v1/audiences", Permission::Read, None),
     route("get", "/v1/audiences/{name}", Permission::Read, None),
     route(
@@ -633,6 +639,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/search", post(search_customers))
         .route("/v1/customers/estimate", post(estimate_customers))
         .route("/v1/customers/sql", post(customers_sql))
+        .route("/v1/customers/bulk", post(bulk_customers))
         .route("/v1/audiences", get(list_audiences))
         .route("/v1/audiences/{name}", get(get_audience).put(put_audience))
         .route("/v1/audiences/{name}/sync", post(sync_audience))
@@ -1147,6 +1154,61 @@ async fn search_customers(
         "next": page.next,
         "total": page.total,
     })))
+}
+
+/// Saves a filter as a segment, and optionally an audience (E23-6). The
+/// selection is the filter, not customer ids.
+async fn bulk_customers(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-QRY-001")?;
+    let text = |key: &str| document.get(key).and_then(Value::as_str).map(str::to_owned);
+    let bad = |message: &str| {
+        ApiError::from(Diagnostic::invalid("bulk", message).with_code("PLAT-QRY-001"))
+    };
+    if document.get("ids").is_some() {
+        return Err(bad(
+            "select by filter: a list of ids does not scale and is not accepted",
+        ));
+    }
+    let filter = document
+        .get("filter")
+        .filter(|f| f.is_object())
+        .cloned()
+        .ok_or_else(|| bad("filter: the selection, as in the explorer"))?;
+    let segment =
+        text("segment").ok_or_else(|| bad("segment: the name to save the selection as"))?;
+    let audience = match document.get("audience") {
+        None | Some(Value::Null) => None,
+        Some(a) => Some((
+            a.get("name").and_then(Value::as_str).map(str::to_owned),
+            a.get("purpose").and_then(Value::as_str).map(str::to_owned),
+        )),
+    };
+    let audience = match audience {
+        None => None,
+        Some((Some(name), Some(purpose))) => Some((name, purpose)),
+        Some(_) => return Err(bad("audience: needs a name and a purpose")),
+    };
+    let description = text("description");
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{segment}");
+    let me = principal.subject;
+    let out = with_control(&state, move |c| {
+        c.bulk_to_segment(
+            &workspace,
+            &me,
+            &filter,
+            &segment,
+            description.as_deref(),
+            audience.as_ref().map(|(n, p)| (n.as_str(), p.as_str())),
+        )
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
 }
 
 /// How many customers a filter matches, from a sample, with a 95% interval

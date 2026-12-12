@@ -767,12 +767,31 @@ async function customersView() {
     } catch (e) { saveMsg.textContent = e.message; }
   } }, 'Save search');
 
+  const segName = h('input', { type: 'text', maxlength: '64', placeholder: 'segment-name', 'aria-label': 'Segment name' });
+  const audName = h('input', { type: 'text', maxlength: '64', placeholder: 'audience-name (optional)', 'aria-label': 'Audience name' });
+  const audPurpose = h('input', { type: 'text', maxlength: '64', placeholder: 'consent purpose, e.g. marketing_email', 'aria-label': 'Consent purpose' });
+  const bulkMsg = h('span', { class: 'mute' });
+  const bulk = h('button', { onclick: async () => {
+    bulkMsg.textContent = '';
+    const f = definition().filter;
+    const name = segName.value.trim();
+    if (!f) { bulkMsg.textContent = 'Add at least one condition first: the selection is the filter.'; return; }
+    if (!/^[a-z0-9_-]{1,64}$/.test(name)) { bulkMsg.textContent = 'Segment name: lower-case letters, digits, - or _.'; return; }
+    const body = { filter: f, segment: name };
+    if (audName.value.trim()) body.audience = { name: audName.value.trim(), purpose: audPurpose.value.trim() };
+    try {
+      const r = await call('POST', ws('/v1/customers/bulk'), JSON.stringify(body));
+      bulkMsg.textContent = r.matched + ' customers matched; segment ' + name + (r.audience ? ' and audience ' + r.audience.name : '') + ' saved.';
+    } catch (e) { bulkMsg.textContent = e.message; }
+  } }, 'Save selection');
+
   view.replaceChildren(h('h1', {}, 'Customer Explorer'),
     h('p', { class: 'lead' }, 'Find customers by what you know about them. Personal data stays masked, and personal fields can only be tested for being empty.'),
     h('div', { class: 'pn' }, h('h3', {}, 'Filter'), h('div', { class: 'pb' }, condBox, h('div', { class: 'row' }, addCondition, h('span', { class: 'mute' }, 'Conditions combine with AND.')))),
     h('div', { class: 'pn' }, h('h3', {}, 'Sort and columns'), h('div', { class: 'pb' }, h('div', { class: 'row' }, sortField, sortDir, run), colBox)),
     h('div', { class: 'pn' }, h('h3', {}, 'Saved searches'), h('div', { class: 'pb' }, savedBox,
       engineer ? h('div', { class: 'row' }, nameBox, h('label', { class: 'mute' }, shareBox, ' share'), save, saveMsg) : h('p', { class: 'mute' }, 'Saving a search needs the engineer role.'))),
+    engineer ? h('div', { class: 'pn' }, h('h3', {}, 'Use this selection'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Saves the filter, not the rows: the segment keeps following it, however many customers match.'), h('div', { class: 'row' }, segName, audName, audPurpose, bulk, bulkMsg))) : null,
     status, out, more);
   await paintSaved();
   await fetchPage(true);
