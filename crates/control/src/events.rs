@@ -80,6 +80,11 @@ fn check(event: &EventInput, now: DateTime<Utc>) -> Vec<String> {
     {
         out.push("id: 1-128 characters".to_owned());
     }
+    if event.id.is_some() && event.ts.is_none() {
+        // The key of an event is its id and its time: without a time of its own
+        // a retry would be stamped later and stored again, silently.
+        out.push("ts: required when id is given, so a retry is recognised".to_owned());
+    }
     if !event.properties.is_object() && !event.properties.is_null() {
         out.push("properties: expected an object".to_owned());
     } else if event.properties.to_string().len() > MAX_PROPERTIES {

@@ -4573,6 +4573,16 @@
           }
         }
       }
+    },
+    "/v1/ingestion/monitor": {
+      "get": {
+        "summary": "Ingestion monitor: events accepted, duplicates, refusals and lag, per minute and per sender (minutes=1..1440)",
+        "responses": {
+          "200": {
+            "description": "Totals, a per-minute series and the senders"
+          }
+        }
+      }
     }
   },
   "components": {
