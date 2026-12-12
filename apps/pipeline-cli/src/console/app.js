@@ -467,6 +467,7 @@ const ICONS = {
   runs: 'M5 4l14 8-14 8z',
   pipes: 'M4 6h6v4H4zM14 14h6v4h-6zM10 8h4v8h0M7 10v0',
   data: 'M4 6c0-2 16-2 16 0v12c0 2-16 2-16 0zM4 12c0 2 16 2 16 0',
+  segments: 'M4 6h16M4 12h10M4 18h6',
   explore: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5',
   overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
   sources: 'M12 3v8M8 7l4 4 4-4M5 14h14v6H5zM8 17h.01',
@@ -476,7 +477,7 @@ const ICONS = {
 const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(svgEl('path', { d })); return s; };
 // [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
-  ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
+  ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
   ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
@@ -869,6 +870,172 @@ async function customer360(id) {
   await show('Profile');
 }
 
+// --- segments -------------------------------------------------------------
+
+async function segmentsView() {
+  const found = (await get(ws('/v1/segments'))).segments;
+  const engineer = can('engineer');
+  const name = h('input', { type: 'text', maxlength: '64', placeholder: 'segment-name', 'aria-label': 'New segment name' });
+  const msg = h('span', { class: 'mute' });
+  const create = h('button', { class: 'primary', onclick: () => {
+    const v = name.value.trim();
+    if (!/^[a-z0-9_-]{1,64}$/.test(v)) { msg.textContent = 'Name: lower-case letters, digits, - or _.'; return; }
+    location.hash = '#/segment/' + encodeURIComponent(v);
+  } }, 'New segment');
+  const states = { draft: 'draft', live: 'live', live_with_changes: 'live, edits pending' };
+  view.replaceChildren(h('h1', {}, 'Segments'),
+    h('p', { class: 'lead' }, 'A segment is a saved filter whose members are kept up to date. Editing makes a new version; the live one changes only when you publish.'),
+    engineer ? h('div', { class: 'row' }, name, create, msg) : h('p', { class: 'mute' }, 'Creating a segment needs the engineer role.'),
+    found.length
+      ? table(['Segment', 'State', 'Version', 'Members', 'Evaluated'], found.map((x) => ({ name: x.name, cells: [x.name, states[x.state] || x.state, 'v' + x.version, x.member_count == null ? '' : n(x.member_count), when(x.evaluated_at)] })), (r) => { location.hash = '#/segment/' + encodeURIComponent(r.name); })
+      : h('div', { class: 'empty' }, 'No segments yet.'));
+}
+
+// A filter as a tree the builder edits, and back. NOT is not editable here.
+function treeFromFilter(f) {
+  if (f == null) return { kind: 'group', mode: 'and', items: [] };
+  if (f.and || f.or) {
+    const items = (f.and || f.or).map(treeFromFilter);
+    return items.includes(null) ? null : { kind: 'group', mode: f.and ? 'and' : 'or', items };
+  }
+  if (f.not) return null;
+  if (f.consent) return { kind: 'consent', purpose: f.consent.purpose, status: f.consent.status };
+  if (f.event) return { kind: 'event', type: f.event.type, days: String(f.event.within_days), op: (f.event.count || { op: 'gte' }).op, count: String(f.event.count ? f.event.count.value : 1) };
+  return { kind: 'attr', field: f.field, op: f.op, value: Array.isArray(f.value) ? f.value.join(', ') : String(f.value) };
+}
+
+function filterFromTree(node, kinds) {
+  if (node.kind === 'group') {
+    const parts = node.items.map((i) => filterFromTree(i, kinds)).filter((x) => x);
+    return parts.length === 0 ? null : parts.length === 1 ? parts[0] : { [node.mode]: parts };
+  }
+  if (node.kind === 'consent') return node.purpose ? { consent: { purpose: node.purpose, status: node.status } } : null;
+  if (node.kind === 'event') return node.type && node.days ? { event: { type: node.type, within_days: Number(node.days), count: { op: node.op, value: Number(node.count || 0) } } } : null;
+  if (!node.field || !kinds[node.field] || (node.op !== 'is_null' && node.value === '')) return null;
+  return { field: node.field, op: node.op, value: explorerValue(kinds[node.field].type, node.op, node.value) };
+}
+
+async function segmentView(name) {
+  const model = (await get('/v1/customer-model')).attributes;
+  const kinds = {};
+  model.forEach((a) => { kinds[a.name] = a; });
+  const engineer = can('engineer');
+  let seg = null;
+  try { seg = await get(ws('/v1/segments/' + encodeURIComponent(name))); } catch (e) { if (e.status !== 404) throw e; }
+  let root = seg ? treeFromFilter(seg.definition.filter) : { kind: 'group', mode: 'and', items: [] };
+  const readOnly = root === null || !engineer;
+  if (root === null) root = { kind: 'group', mode: 'and', items: [] };
+  if (root.kind !== 'group') root = { kind: 'group', mode: 'and', items: [root] };
+  let dirty = !seg;
+  let timer2 = null;
+  const editor = h('div', {});
+  const estimateBox = h('p', { id: 'estimate', class: 'lead' }, 'Estimating…');
+  const sqlBox = h('pre', { class: 'code', id: 'sql' });
+  const paramsBox = h('div', { class: 'mute' });
+  const previewBox = h('div', {});
+  const msg = h('p', { class: 'mute', id: 'seg-status' });
+  const refresh = () => {
+    clearTimeout(timer2);
+    timer2 = setTimeout(async () => {
+      const filter = filterFromTree(root, kinds);
+      try {
+        const e = await post(ws('/v1/customers/estimate'), JSON.stringify({ filter }));
+        estimateBox.textContent = e.exact ? 'Matches ' + n(e.estimate) + ' customers (counted).' : 'About ' + n(e.estimate) + ' customers (95% sure it is between ' + n(e.low) + ' and ' + n(e.high) + ').';
+        const q = await post('/v1/customers/sql', JSON.stringify({ filter }));
+        sqlBox.textContent = q.sql.replace('{s}.', '');
+        paramsBox.textContent = q.params.length ? 'Values: ' + q.params.map((p, i) => '$' + (i + 2) + ' = ' + JSON.stringify(p.value)).join('   ') : '';
+      } catch (err) { estimateBox.textContent = err.message; sqlBox.textContent = ''; paramsBox.textContent = ''; }
+    }, 250);
+  };
+  const edit = () => { dirty = true; paint(); refresh(); };
+  const mv = (list, i, d) => { const j = i + d; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; edit(); };
+  const sel = (label, options, value, on) => {
+    const el = h('select', { 'aria-label': label, disabled: readOnly }, options.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
+    el.addEventListener('change', () => on(el.value));
+    return el;
+  };
+  const inp = (label, value, on, type, ph) => {
+    const el = h('input', { type: type || 'text', value, 'aria-label': label, placeholder: ph || '', disabled: readOnly });
+    el.addEventListener('input', () => { on(el.value); dirty = true; refresh(); });
+    return el;
+  };
+  const opsFor = (field) => { const k = kinds[field]; return EXPLORER_OPS[k.type].filter(([o]) => k.classification !== 'pii' || o === 'is_null'); };
+  const COUNT_OPS = [['gte', 'at least'], ['gt', 'more than'], ['eq', 'exactly'], ['lte', 'at most'], ['lt', 'fewer than'], ['ne', 'not']];
+
+  const leafRow = (node, list, i) => {
+    let body;
+    if (node.kind === 'attr') {
+      const ops = opsFor(node.field);
+      if (!ops.some(([o]) => o === node.op)) node.op = ops[0][0];
+      const isNull = node.op === 'is_null';
+      body = [
+        sel('Field', model.map((a) => [a.name, a.name + (a.classification === 'pii' ? ' (personal)' : '')]), node.field, (v) => { node.field = v; node.op = opsFor(v)[0][0]; node.value = ''; edit(); }),
+        sel('Operator', ops, node.op, (v) => { node.op = v; if (v === 'is_null') node.value = 'true'; edit(); }),
+        isNull ? sel('Value', [['true', 'yes'], ['false', 'no']], node.value || 'true', (v) => { node.value = v; edit(); }) : inp('Value', node.value, (v) => { node.value = v; }, kinds[node.field].type === 'number' ? 'number' : 'text', 'value'),
+      ];
+    } else if (node.kind === 'consent') {
+      body = [h('span', { class: 'mute' }, 'Consent'), inp('Purpose', node.purpose, (v) => { node.purpose = v; }, 'text', 'marketing_email'), sel('Status', [['granted', 'granted'], ['withdrawn', 'withdrawn']], node.status, (v) => { node.status = v; edit(); })];
+    } else {
+      body = [h('span', { class: 'mute' }, 'Did'), inp('Event type', node.type, (v) => { node.type = v; }, 'text', 'order'),
+        sel('Count test', COUNT_OPS, node.op, (v) => { node.op = v; edit(); }), inp('Times', node.count, (v) => { node.count = v; }, 'number'),
+        h('span', { class: 'mute' }, 'in the last'), inp('Days', node.days, (v) => { node.days = v; }, 'number'), h('span', { class: 'mute' }, 'days')];
+    }
+    return h('div', { class: 'row' }, body, readOnly ? null : [
+      h('button', { 'aria-label': 'Move up', onclick: () => mv(list, i, -1) }, '↑'), h('button', { 'aria-label': 'Move down', onclick: () => mv(list, i, 1) }, '↓'),
+      h('button', { onclick: () => { list.splice(i, 1); edit(); } }, 'Remove')]);
+  };
+
+  const groupEl = (node, depth, list, idx) => {
+    const kids = node.items.map((it, i) => (it.kind === 'group' ? groupEl(it, depth + 1, node.items, i) : leafRow(it, node.items, i)));
+    const add = (item) => () => { node.items.push(item); edit(); };
+    return h('div', { class: 'pn', style: 'margin-left:' + (depth * 16) + 'px' },
+      h('div', { class: 'row' }, h('span', { class: 'mute' }, 'Match'), sel('Combine', [['and', 'all of'], ['or', 'any of']], node.mode, (v) => { node.mode = v; edit(); }), h('span', { class: 'mute' }, 'these:'),
+        list && !readOnly ? [h('button', { onclick: () => mv(list, idx, -1) }, '↑'), h('button', { onclick: () => mv(list, idx, 1) }, '↓'), h('button', { onclick: () => { list.splice(idx, 1); edit(); } }, 'Remove group')] : null),
+      h('div', { class: 'pb' }, kids.length ? kids : h('p', { class: 'mute' }, 'No conditions: everyone matches.'),
+        readOnly ? null : h('div', { class: 'row' },
+          h('button', { onclick: add({ kind: 'attr', field: 'country', op: 'eq', value: '' }) }, 'Add attribute'),
+          h('button', { onclick: add({ kind: 'consent', purpose: '', status: 'granted' }) }, 'Add consent'),
+          h('button', { onclick: add({ kind: 'event', type: '', op: 'gte', count: '1', days: '30' }) }, 'Add behaviour'),
+          depth < 3 ? h('button', { onclick: add({ kind: 'group', mode: 'or', items: [] }) }, 'Add group') : null)));
+  };
+  const paint = () => editor.replaceChildren(groupEl(root, 0, null, 0));
+
+  const definitionBody = () => JSON.stringify({ definition: { filter: filterFromTree(root, kinds) }, description: seg ? seg.description : null });
+  const act = async (label, fn) => {
+    msg.textContent = '';
+    let note;
+    try { note = await fn(); } catch (e) { msg.textContent = label + ': ' + e.message; return; }
+    await segmentView(name);
+    const p = document.getElementById('seg-status');
+    if (p && typeof note === 'string') p.textContent = note;
+  };
+  const states = { draft: 'draft', live: 'live', live_with_changes: 'live, edits pending' };
+  const buttons = engineer ? h('div', { class: 'row' },
+    readOnly ? null : h('button', { class: 'primary', onclick: () => act('Save', () => call('PUT', ws('/v1/segments/' + encodeURIComponent(name)), definitionBody())) }, 'Save as new version'),
+    seg ? h('button', { onclick: () => act('Publish', () => post(ws('/v1/segments/' + encodeURIComponent(name) + '/publish'), JSON.stringify({}))) }, 'Publish latest') : null,
+    seg && seg.published_version ? h('button', { onclick: () => act('Evaluate', async () => { const r = await post(ws('/v1/segments/' + encodeURIComponent(name) + '/evaluate'), ''); return r.entered + ' entered, ' + r.exited + ' left, ' + r.members + ' members now.'; }) }, 'Evaluate now') : null) : null;
+
+  const preview = h('button', { onclick: async () => {
+    try {
+      const page = await post(ws('/v1/customers/search'), JSON.stringify({ filter: filterFromTree(root, kinds), limit: 10 }));
+      previewBox.replaceChildren(page.profiles.length ? table(['ID', 'City', 'Country', 'Tier'], page.profiles.map((x) => ({ cells: [x.id, x.attributes.city || '', x.attributes.country || '', x.attributes.loyalty_tier || ''] }))) : h('div', { class: 'empty' }, 'Nobody matches yet.'));
+    } catch (e) { previewBox.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  } }, 'Preview 10 customers');
+
+  const versions = seg ? table(['Version', 'By', 'Note', 'When', ''], seg.versions.map((v) => ({ cells: [
+    'v' + v.version + (v.version === seg.published_version ? ' (live)' : ''), v.created_by, v.note || '', when(v.created_at),
+    engineer && v.version !== seg.published_version ? h('button', { onclick: () => act('Roll back', () => post(ws('/v1/segments/' + encodeURIComponent(name) + '/rollback'), JSON.stringify({ version: v.version }))) }, 'Roll back to this') : '' ] }))) : null;
+
+  view.replaceChildren(h('h1', {}, name),
+    h('p', { class: 'lead' }, seg ? states[seg.state] + ' · version ' + seg.version + (seg.member_count == null ? '' : ' · ' + n(seg.member_count) + ' members') : 'New segment, not saved yet.'),
+    readOnly && engineer ? h('p', { class: 'mute' }, 'This definition uses NOT, which the builder cannot edit. It is shown read-only.') : null,
+    !engineer ? h('p', { class: 'mute' }, 'Editing a segment needs the engineer role.') : null,
+    editor, estimateBox, buttons, msg, h('div', { class: 'pn' }, h('h3', {}, 'Preview'), h('div', { class: 'pb' }, preview, previewBox)),
+    h('div', { class: 'pn' }, h('h3', {}, 'The query this runs (read-only)'), h('div', { class: 'pb' }, sqlBox, paramsBox)),
+    versions ? h('div', { class: 'pn' }, h('h3', {}, 'Versions'), versions) : null);
+  paint(); refresh();
+}
+
 async function overviewView() {
   const o = await get(ws('/v1/overview'));
   const p = o.platform, s = o.sources;
@@ -1239,7 +1406,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : '#/';
   markNav(section);
   loading();
   try {
@@ -1249,6 +1416,8 @@ async function route() {
     else if (parts[0] === 'datasets' && parts[1]) { crumbs(['Data', '#/datasets'], ['Datasets', '#/datasets'], ['Dataset ' + parts[1]]); await datasetView(parts[1]); }
     else if (parts[0] === 'datasets') { crumbs(['Data', '#/datasets'], ['Datasets']); await datasetsView(); }
     else if (parts[0] === 'customer' && parts[1]) { crumbs(['Workspace', '#/'], ['Customer Explorer', '#/customers'], [parts[1]]); await customer360(parts[1]); }
+    else if (parts[0] === 'segment' && parts[1]) { crumbs(['Workspace', '#/'], ['Segments', '#/segments'], [parts[1]]); await segmentView(parts[1]); }
+    else if (parts[0] === 'segments') { crumbs(['Workspace', '#/'], ['Segments']); await segmentsView(); }
     else if (parts[0] === 'customers') { crumbs(['Workspace', '#/'], ['Customer Explorer']); await customersView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
     else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }

@@ -722,3 +722,55 @@ fn audience_estimates_are_exact_when_small_and_bracket_the_truth_when_sampled() 
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+/// The read-only SQL view is the query that runs: executing the text it
+/// shows, with the values it lists, gives the count the API gives.
+#[test]
+fn the_sql_shown_is_the_sql_that_runs() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_sql_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    for (id, city) in [("a", "Pune"), ("b", "Pune"), ("c", "Delhi")] {
+        put(&mut c, "acme", id, &json!({"city": city}));
+    }
+    c.set_consent("acme", "a", "sms", "granted", "ana", None)
+        .unwrap();
+    let filter = json!({"and": [
+        {"field": "city", "op": "eq", "value": "Pune"},
+        {"consent": {"purpose": "sms", "status": "granted"}}
+    ]});
+    let (sql, params) = control::query::explain(&filter).unwrap();
+    assert!(
+        !sql.contains("Pune") && !sql.contains("sms"),
+        "values are bound, not written: {sql}"
+    );
+    assert_eq!(params.len(), 3);
+    assert_eq!(params[0], json!({"type": "text", "value": "Pune"}));
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute("SELECT set_config('cdp.workspace', 'acme', false)")
+        .unwrap();
+    let text = sql.replace("{s}", &schema);
+    let values: Vec<String> = params
+        .iter()
+        .map(|p| p["value"].as_str().unwrap().to_owned())
+        .collect();
+    let workspace = "acme".to_owned();
+    let mut args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace];
+    args.extend(
+        values
+            .iter()
+            .map(|v| v as &(dyn postgres::types::ToSql + Sync)),
+    );
+    let shown: i64 = raw.query_one(&text, &args).unwrap().get(0);
+    assert_eq!(shown, c.count_customers("acme", &filter, false).unwrap());
+    assert_eq!(shown, 1);
+    assert!(control::query::explain(&json!({"field": "nope", "op": "eq", "value": 1})).is_err());
+    drop(c);
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
