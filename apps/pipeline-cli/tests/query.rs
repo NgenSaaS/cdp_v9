@@ -323,3 +323,80 @@ fn search_pages_in_a_stable_order_with_nulls_and_ties() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+/// Saved searches: private until shared, owner-only changes, checked on save.
+#[test]
+fn saved_searches_are_private_until_shared_and_kept_by_their_owner() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_saved_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    put(
+        &mut c,
+        "acme",
+        "p1",
+        &json!({"city": "Pune", "lifetime_value": 300}),
+    );
+    put(
+        &mut c,
+        "acme",
+        "p2",
+        &json!({"city": "Leeds", "lifetime_value": 900}),
+    );
+    let def = json!({"filter": {"field": "city", "op": "eq", "value": "Pune"}, "sort": {"field": "lifetime_value", "direction": "desc"}});
+
+    let (made, created) = c
+        .put_search("acme", "pune", "ana", false, false, Some("Pune"), &def)
+        .unwrap();
+    assert!(created);
+    assert_eq!(made.owner, "ana");
+    // Private: only the owner sees it, lists it and runs it.
+    assert!(c.search("acme", "pune", "bo").unwrap().is_none());
+    assert!(c.searches("acme", "bo").unwrap().is_empty());
+    assert_eq!(c.searches("acme", "ana").unwrap().len(), 1);
+    // Shared: visible to others, who cannot change or delete it; an admin can.
+    c.put_search("acme", "pune", "ana", false, true, None, &def)
+        .unwrap();
+    let seen = c.search("acme", "pune", "bo").unwrap().unwrap();
+    assert!(seen.shared);
+    let (filter, sort) = seen.plan().unwrap();
+    let page = c
+        .search_customers("acme", filter.as_ref(), &sort, 10, None, true)
+        .unwrap();
+    assert_eq!((page.profiles.len(), page.total), (1, Some(1)));
+    let refused = c
+        .put_search("acme", "pune", "bo", false, true, None, &def)
+        .unwrap_err();
+    assert_eq!(refused.code, "PLAT-API-403");
+    assert!(c.delete_search("acme", "pune", "bo", false).is_err());
+    let (kept, again) = c
+        .put_search("acme", "pune", "root", true, true, Some("fixed"), &def)
+        .unwrap();
+    assert!(!again);
+    assert_eq!(kept.owner, "ana", "an admin's edit keeps the owner");
+    // A bad definition is not kept; other workspaces see nothing.
+    assert!(
+        c.put_search(
+            "acme",
+            "bad",
+            "ana",
+            false,
+            false,
+            None,
+            &json!({"filter": {"field": "email", "op": "eq", "value": "a@b.org"}})
+        )
+        .is_err()
+    );
+    assert!(c.searches("other", "ana").unwrap().is_empty());
+    assert!(c.delete_search("acme", "pune", "ana", false).unwrap());
+    assert!(!c.delete_search("acme", "pune", "ana", false).unwrap());
+
+    drop(c);
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

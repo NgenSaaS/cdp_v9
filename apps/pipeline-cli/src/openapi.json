@@ -4831,6 +4831,211 @@
           }
         }
       }
+    },
+    "/v1/searches": {
+      "get": {
+        "operationId": "listSearches",
+        "summary": "Saved searches you can see: yours and the shared ones",
+        "tags": [
+          "customers"
+        ],
+        "description": "",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such search, or it is private to someone else."
+          }
+        }
+      }
+    },
+    "/v1/searches/{name}": {
+      "get": {
+        "operationId": "getSearch",
+        "summary": "One saved search",
+        "tags": [
+          "customers"
+        ],
+        "description": "",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such search, or it is private to someone else."
+          }
+        }
+      },
+      "put": {
+        "operationId": "putSearch",
+        "summary": "Save a search (audited)",
+        "tags": [
+          "customers"
+        ],
+        "description": "Body: `definition` ({filter, sort}), `shared` (default false), `description`. The definition is checked on save. Replacing a search needs to be its owner or an admin (403 otherwise).",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such search, or it is private to someone else."
+          }
+        },
+        "x-required-role": "engineer"
+      },
+      "delete": {
+        "operationId": "deleteSearch",
+        "summary": "Delete a search (audited)",
+        "tags": [
+          "customers"
+        ],
+        "description": "Owner or admin only.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such search, or it is private to someone else."
+          }
+        },
+        "x-required-role": "engineer"
+      }
+    },
+    "/v1/searches/{name}/run": {
+      "post": {
+        "operationId": "runSearch",
+        "summary": "Run a saved search a page at a time",
+        "tags": [
+          "customers"
+        ],
+        "description": "Body: `limit`, `cursor`, `count`. Results are masked.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such search, or it is private to someone else."
+          }
+        }
+      }
     }
   },
   "components": {

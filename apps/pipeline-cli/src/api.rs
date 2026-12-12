@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 68] = [
+pub const ROUTES: [Route; 73] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -124,6 +124,21 @@ pub const ROUTES: [Route; 68] = [
     route("get", "/v1/sources", Permission::Read, None),
     route("get", "/v1/activity", Permission::Read, None),
     route("post", "/v1/customers/search", Permission::Read, None),
+    route("get", "/v1/searches", Permission::Read, None),
+    route("get", "/v1/searches/{name}", Permission::Read, None),
+    route(
+        "put",
+        "/v1/searches/{name}",
+        Permission::CustomerWrite,
+        Some("search.write"),
+    ),
+    route(
+        "delete",
+        "/v1/searches/{name}",
+        Permission::CustomerWrite,
+        Some("search.delete"),
+    ),
+    route("post", "/v1/searches/{name}/run", Permission::Read, None),
     route("get", "/v1/sources/health", Permission::Read, None),
     route("get", "/v1/sources/{name}", Permission::Read, None),
     route("get", "/v1/sources/{name}/impact", Permission::Read, None),
@@ -489,6 +504,12 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/activity", get(activity_feed))
         .route("/v1/customers/search", post(search_customers))
+        .route("/v1/searches", get(list_searches))
+        .route(
+            "/v1/searches/{name}",
+            get(get_search).put(put_search).delete(delete_search),
+        )
+        .route("/v1/searches/{name}/run", post(run_search))
         .route("/v1/sources/health", get(sources_health))
         .route("/v1/sources/{name}/impact", get(source_impact))
         .route("/v1/sources/{name}/pause", post(pause_source))
@@ -939,28 +960,7 @@ async fn search_customers(
     } else {
         body_json(&body, "PLAT-QRY-001")?
     };
-    let sort = match document.get("sort") {
-        None | Some(Value::Null) => control::query::Sort {
-            field: "profile_id".to_owned(),
-            descending: false,
-        },
-        Some(s) => control::query::Sort {
-            field: s
-                .get("field")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            descending: match s.get("direction").and_then(Value::as_str) {
-                None | Some("asc") => false,
-                Some("desc") => true,
-                Some(_) => {
-                    return Err(Diagnostic::invalid("sort", "direction: asc or desc")
-                        .with_code("PLAT-QRY-001")
-                        .into());
-                }
-            },
-        },
-    };
+    let sort = control::query::Sort::parse(document.get("sort"))?;
     let filter = document.get("filter").filter(|f| !f.is_null()).cloned();
     let limit = document.get("limit").and_then(Value::as_i64).unwrap_or(50);
     let cursor = document
@@ -980,6 +980,151 @@ async fn search_customers(
         )
     })
     .await?;
+    Ok(ok(json!({
+        "profiles": page.profiles.iter().map(control::customers::Profile::view).collect::<Vec<_>>(),
+        "next": page.next,
+        "total": page.total,
+    })))
+}
+
+fn no_search(name: &str) -> ApiError {
+    Diagnostic::invalid("search", format!("no saved search '{name}'"))
+        .with_code("PLAT-CTL-003")
+        .into()
+}
+
+async fn list_searches(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let found = with_control(&state, move |c| c.searches(&workspace, &me)).await?;
+    Ok(ok(
+        json!({ "searches": found.iter().map(control::searches::SavedSearch::view).collect::<Vec<_>>() }),
+    ))
+}
+
+async fn get_search(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.search(&workspace, &name, &me)
+    })
+    .await?;
+    found.map(|f| ok(f.view())).ok_or_else(|| no_search(&name))
+}
+
+async fn put_search(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-QRY-001")?;
+    let definition = document.get("definition").cloned().unwrap_or(json!({}));
+    let shared = document.get("shared").and_then(Value::as_bool) == Some(true);
+    let description = document
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let admin = principal.role.allows(Permission::Audit);
+    let me = principal.subject;
+    let (saved, created) = with_control(&state, move |c| {
+        c.put_search(
+            &workspace,
+            &name,
+            &me,
+            admin,
+            shared,
+            description.as_deref(),
+            &definition,
+        )
+    })
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok(with_detail(
+        (status, axum::Json(saved.view())).into_response(),
+        detail,
+    ))
+}
+
+async fn delete_search(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let admin = principal.role.allows(Permission::Audit);
+    let me = principal.subject;
+    let removed = with_control(&state, {
+        let name = name.clone();
+        move |c| c.delete_search(&workspace, &name, &me, admin)
+    })
+    .await?;
+    if !removed {
+        return Err(no_search(&name));
+    }
+    Ok(with_detail(ok(json!({ "deleted": name })), detail))
+}
+
+/// Runs a saved search a page at a time; the body may carry `limit`, `cursor` and `count`.
+async fn run_search(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-QRY-001")?
+    };
+    let limit = document.get("limit").and_then(Value::as_i64).unwrap_or(50);
+    let cursor = document
+        .get("cursor")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let want_total = document.get("count").and_then(Value::as_bool) == Some(true);
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let page = with_control(&state, {
+        let name = name.clone();
+        move |c| {
+            let Some(found) = c.search(&workspace, &name, &me)? else {
+                return Ok(None);
+            };
+            let (filter, sort) = found.plan()?;
+            c.search_customers(
+                &workspace,
+                filter.as_ref(),
+                &sort,
+                limit,
+                cursor.as_deref(),
+                want_total,
+            )
+            .map(Some)
+        }
+    })
+    .await?;
+    let page = page.ok_or_else(|| no_search(&name))?;
     Ok(ok(json!({
         "profiles": page.profiles.iter().map(control::customers::Profile::view).collect::<Vec<_>>(),
         "next": page.next,
