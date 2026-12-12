@@ -819,20 +819,50 @@ async function customer360(id) {
 
   const timelineTab = async () => {
     const box = h('div', {});
-    const rows = [];
+    const inspector = h('pre', { class: 'pn', 'aria-live': 'polite' });
+    inspector.style.display = 'none';
+    let events = [];
     let cursor = null;
+    const kind = h('input', { type: 'text', placeholder: 'event type, e.g. order_placed', 'aria-label': 'Event type' });
+    const source = h('input', { type: 'text', placeholder: 'source (loaded events)', 'aria-label': 'Source' });
+    const from = h('input', { type: 'date', 'aria-label': 'From date' });
+    const to = h('input', { type: 'date', 'aria-label': 'To date' });
     const more = h('button', {}, 'Load more');
-    const load = async () => {
-      const qs = cursor ? '&before=' + encodeURIComponent(cursor.ts) + '&before_id=' + encodeURIComponent(cursor.id) : '';
-      const page = await get(ws(base + '/events?limit=25' + qs));
-      page.events.forEach((e) => rows.push({ cells: [when(e.ts), e.type, e.source || '', JSON.stringify(e.properties)] }));
-      cursor = page.next_before ? { ts: page.next_before, id: page.next_before_id } : null;
-      box.replaceChildren(rows.length ? table(['When', 'Event', 'Source', 'Properties'], rows) : h('div', { class: 'empty' }, 'No events yet.'));
+    const note = h('span', { class: 'mute' });
+    const day = (d, plus) => new Date(Date.parse(d + 'T00:00:00Z') + plus * 86400000).toISOString();
+    const draw = () => {
+      const want = source.value.trim();
+      const shown = events.filter((e) => !want || (e.source || '') === want);
+      const rows = shown.map((e) => ({ cells: [when(e.ts), e.type, e.source || '', JSON.stringify(e.properties)], event: e }));
+      box.replaceChildren(rows.length
+        ? table(['When', 'Event', 'Source', 'Properties'], rows, (r) => {
+          inspector.textContent = JSON.stringify(r.event, null, 2);
+          inspector.style.display = '';
+        })
+        : h('div', { class: 'empty' }, events.length ? 'No loaded event comes from that source.' : 'No events match.'));
       more.style.display = cursor ? '' : 'none';
     };
-    more.addEventListener('click', load);
-    await load();
-    return h('div', {}, box, more);
+    const load = async (fresh) => {
+      note.textContent = '';
+      if (fresh) { events = []; cursor = null; inspector.style.display = 'none'; }
+      const q = ['limit=25'];
+      const type = kind.value.trim();
+      if (type) q.push('type=' + encodeURIComponent(type));
+      if (from.value) q.push('after=' + encodeURIComponent(day(from.value, 0)));
+      if (cursor) { q.push('before=' + encodeURIComponent(cursor.ts), 'before_id=' + encodeURIComponent(cursor.id)); }
+      else if (to.value) q.push('before=' + encodeURIComponent(day(to.value, 1)));
+      try {
+        const page = await get(ws(base + '/events?' + q.join('&')));
+        events = events.concat(page.events);
+        cursor = page.next_before ? { ts: page.next_before, id: page.next_before_id } : null;
+        draw();
+      } catch (e) { note.textContent = e.message; }
+    };
+    more.addEventListener('click', () => load(false));
+    source.addEventListener('input', draw);
+    const apply = h('button', { onclick: () => load(true) }, 'Apply');
+    await load(true);
+    return h('div', {}, h('div', { class: 'row' }, kind, from, to, apply, source, note), box, more, inspector);
   };
 
   const identityTab = async () => {
