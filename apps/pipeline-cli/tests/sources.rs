@@ -621,6 +621,62 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
         .get(0);
     assert_eq!(left, 0, "no personal data is left in the landing table");
 
+    // The failed records are in the quarantine store: rule, masked value, source.
+    let (status, failed) = call(
+        a,
+        "GET",
+        "/v1/quality/failed?workspace=acme&source=crm",
+        None,
+    );
+    assert_eq!(status, 200, "{failed}");
+    assert_eq!(failed["counts"]["open"], 2, "{failed}");
+    let records = failed["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|r| r["source"] == "crm"), "{failed}");
+    let one = records
+        .iter()
+        .find(|r| r["rules"].to_string().contains("lifetime_value"))
+        .expect("the row that failed on lifetime_value");
+    assert!(
+        one["failed_values"].get("lifetime_value").is_some(),
+        "{one}"
+    );
+    // Running promotion again does not pile up a second copy.
+    let (_, _) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/promote?workspace=acme",
+        None,
+    );
+    let (_, still) = call(a, "GET", "/v1/quality/failed?workspace=acme", None);
+    assert_eq!(still["records"].as_array().unwrap().len(), 2);
+    // Another workspace sees none of them.
+    let (_, other) = call(a, "GET", "/v1/quality/failed?workspace=other", None);
+    assert_eq!(other["records"].as_array().unwrap().len(), 0, "{other}");
+    // Dismissing is audited, final, and a bad id is a 404.
+    let id = one["id"].as_i64().unwrap();
+    let (status, _) = call(
+        a,
+        "POST",
+        &format!("/v1/quality/failed/{id}/dismiss?workspace=acme"),
+        Some(&json!({"note": "known bad export"})),
+    );
+    assert_eq!(status, 200);
+    let (status, _) = call(
+        a,
+        "POST",
+        &format!("/v1/quality/failed/{id}/dismiss?workspace=acme"),
+        None,
+    );
+    assert_eq!(status, 404, "already dismissed");
+    let (_, after) = call(
+        a,
+        "GET",
+        "/v1/quality/failed?workspace=acme&status=dismissed",
+        None,
+    );
+    assert_eq!(after["records"][0]["note"], "known bad export");
+
     // Running it all again changes nothing: the same counts, no new versions.
     let rerun = Command::new(CLI)
         .arg("run")

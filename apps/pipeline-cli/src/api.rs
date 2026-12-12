@@ -57,7 +57,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 53] = [
+pub const ROUTES: [Route; 55] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -210,6 +210,13 @@ pub const ROUTES: [Route; 53] = [
     route("get", "/v1/customers/{id}/identity", Permission::Read, None),
     route("get", "/v1/identity/stats", Permission::Read, None),
     route("get", "/v1/sources/{name}/quality", Permission::Read, None),
+    route("get", "/v1/quality/failed", Permission::Read, None),
+    route(
+        "post",
+        "/v1/quality/failed/{id}/dismiss",
+        Permission::CustomerWrite,
+        Some("quality.dismiss"),
+    ),
     route("get", "/v1/identity/survivorship", Permission::Read, None),
     route(
         "put",
@@ -455,6 +462,8 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/{id}/identity", get(customer_identity))
         .route("/v1/identity/stats", get(identity_stats))
         .route("/v1/sources/{name}/quality", get(source_quality))
+        .route("/v1/quality/failed", get(failed_records))
+        .route("/v1/quality/failed/{id}/dismiss", post(dismiss_failed))
         .route(
             "/v1/identity/survivorship",
             get(get_survivorship).put(put_survivorship),
@@ -1716,6 +1725,51 @@ async fn source_quality(
     let workspace = workspace(params.workspace);
     let scores = with_control(&state, move |c| c.quality(&workspace, &name)).await?;
     Ok(ok(scores))
+}
+
+#[derive(serde::Deserialize)]
+struct FailedParams {
+    workspace: Option<String>,
+    source: Option<String>,
+    status: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+async fn failed_records(
+    State(state): State<Shared>,
+    Query(params): Query<FailedParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let status = params.status.unwrap_or_else(|| "open".to_owned());
+    let (limit, offset) = (params.limit.unwrap_or(100), params.offset.unwrap_or(0));
+    let out = with_control(&state, move |c| {
+        c.failed_records(&workspace, params.source.as_deref(), &status, limit, offset)
+    })
+    .await?;
+    Ok(ok(out))
+}
+
+async fn dismiss_failed(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-DSRC-001")?
+    };
+    let note = document
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: failed record {id}");
+    with_control(&state, move |c| c.dismiss_failed(&workspace, id, &note)).await?;
+    Ok(with_detail(ok(json!({ "dismissed": id })), detail))
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {

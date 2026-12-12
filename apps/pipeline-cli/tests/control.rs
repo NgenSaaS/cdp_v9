@@ -383,7 +383,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         .collect();
     assert_eq!(
         versions,
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     );
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);
