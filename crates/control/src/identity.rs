@@ -21,7 +21,7 @@
 //!
 //! A record whose keys change later does not split its cluster: splitting is
 //! an explicit unmerge, never a side effect.
-use crate::customers::{ATTRIBUTES, normalise, valid_workspace};
+use crate::customers::{ATTRIBUTES, normalise_in_scope, valid_workspace};
 use crate::normalise;
 use crate::sources::valid_name;
 use crate::{Control, db_error};
@@ -209,14 +209,9 @@ impl Control {
                 "record id: 1-128 characters, no control characters",
             )]);
         }
-        let clean = normalise(attributes)?;
+        self.scope(workspace).map_err(|d| vec![d])?;
+        let clean = normalise_in_scope(attributes)?;
         let record_keys = keys(source, &clean);
-        self.client
-            .execute(
-                "SELECT set_config('cdp.workspace', $1, false)",
-                &[&workspace],
-            )
-            .map_err(|e| vec![db_error("set workspace", &e)])?;
         let s = self.s().to_owned();
         let fail = |what: &str, e: &postgres::Error| vec![db_error(what, e)];
         let mut tx = self.client.transaction().map_err(|e| fail("begin", &e))?;

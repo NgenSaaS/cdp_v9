@@ -668,7 +668,7 @@ function explorerValue(kind, op, raw) {
 }
 
 async function customersView() {
-  const model = (await get('/v1/customer-model')).attributes;
+  const model = (await get(ws('/v1/customer-model'))).attributes;
   const kinds = {};
   model.forEach((a) => { kinds[a.name] = a; });
   const engineer = can('engineer');
@@ -966,7 +966,7 @@ function filterFromTree(node, kinds) {
 }
 
 async function segmentView(name) {
-  const model = (await get('/v1/customer-model')).attributes;
+  const model = (await get(ws('/v1/customer-model'))).attributes;
   const kinds = {};
   model.forEach((a) => { kinds[a.name] = a; });
   const engineer = can('engineer');
@@ -1283,7 +1283,7 @@ async function lifecyclePanel(name, engineer) {
 // attribute. Suggestions are only suggestions; nothing is saved until Save.
 async function mappingPanel(name, connector, engineer) {
   const base = '/v1/sources/' + encodeURIComponent(name) + '/mapping';
-  const model = (await get('/v1/customer-model')).attributes;
+  const model = (await get(ws('/v1/customer-model'))).attributes;
   let saved = null;
   try { saved = await get(ws(base)); } catch (e) { if (e.status !== 404) throw e; }
   const state = { id: saved ? saved.id_column : '', links: Object.assign({}, saved ? saved.mapping : {}), hints: {} };

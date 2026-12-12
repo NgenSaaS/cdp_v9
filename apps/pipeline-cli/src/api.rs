@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 106] = [
+pub const ROUTES: [Route; 107] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -126,6 +126,12 @@ pub const ROUTES: [Route; 106] = [
     route("post", "/v1/customers/search", Permission::Read, None),
     route("post", "/v1/customers/estimate", Permission::Read, None),
     route("post", "/v1/customers/sql", Permission::Read, None),
+    route(
+        "put",
+        "/v1/customers/model/attributes/{name}",
+        Permission::CustomerWrite,
+        Some("model.attribute"),
+    ),
     route(
         "post",
         "/v1/customers/bulk",
@@ -640,6 +646,10 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/estimate", post(estimate_customers))
         .route("/v1/customers/sql", post(customers_sql))
         .route("/v1/customers/bulk", post(bulk_customers))
+        .route(
+            "/v1/customers/model/attributes/{name}",
+            put(define_attribute),
+        )
         .route("/v1/audiences", get(list_audiences))
         .route("/v1/audiences/{name}", get(get_audience).put(put_audience))
         .route("/v1/audiences/{name}/sync", post(sync_audience))
@@ -1090,7 +1100,10 @@ fn workspace(param: Option<String>) -> String {
     param.unwrap_or_else(|| "default".to_owned())
 }
 
-async fn customer_model() -> Response {
+async fn customer_model(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
     let attributes: Vec<Value> = control::customers::ATTRIBUTES
         .iter()
         .map(|(name, kind, class)| {
@@ -1101,7 +1114,48 @@ async fn customer_model() -> Response {
             })
         })
         .collect();
-    ok(json!({ "model": "customer", "version": 1, "attributes": attributes }))
+    let workspace = workspace(params.workspace);
+    let custom = with_control(&state, move |c| c.custom_attributes(&workspace)).await?;
+    let all: Vec<Value> = attributes.into_iter().chain(custom).collect();
+    Ok(ok(
+        json!({ "model": "customer", "version": 1, "attributes": all }),
+    ))
+}
+
+/// Defines a custom attribute of the workspace (E20-7).
+async fn define_attribute(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-CUST-001")?;
+    let kind = document
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let description = document
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}: {kind}");
+    let me = principal.subject;
+    let (out, created) = with_control(&state, move |c| {
+        c.define_custom_attribute(&workspace, &me, &name, &kind, description.as_deref())
+    })
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok(with_detail(
+        (status, axum::Json(out)).into_response(),
+        detail,
+    ))
 }
 
 async fn customers(State(state): State<Shared>, Query(params): Query<CustomerParams>) -> ApiResult {
@@ -1241,14 +1295,19 @@ async fn estimate_customers(
 }
 
 /// The query a filter runs as, read-only (E25-6).
-async fn customers_sql(body: String) -> ApiResult {
+async fn customers_sql(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
     let document = if body.trim().is_empty() {
         json!({})
     } else {
         body_json(&body, "PLAT-QRY-001")?
     };
     let filter = document.get("filter").cloned().unwrap_or(Value::Null);
-    let (sql, params) = control::query::explain(&filter)?;
+    let workspace = workspace(params.workspace);
+    let (sql, params) = with_control(&state, move |c| c.explain_in(&workspace, &filter)).await?;
     Ok(ok(json!({ "sql": sql, "params": params })))
 }
 

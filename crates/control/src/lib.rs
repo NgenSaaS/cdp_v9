@@ -34,6 +34,7 @@ pub mod bulk;
 pub mod catalog;
 pub mod consent;
 pub mod customers;
+pub mod customfields;
 pub mod events;
 pub mod exports;
 pub mod identity;
@@ -741,6 +742,24 @@ CREATE INDEX exports_workspace ON {s}.exports (workspace, id DESC);
 ALTER TABLE {s}.exports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.exports FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.exports
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Custom customer attributes (E20-7). The class is in the name (x_ open,
+    // xp_ personal); the type cannot change once defined.
+    r"
+CREATE TABLE {s}.custom_attributes (
+    workspace text NOT NULL,
+    name text NOT NULL CHECK (name ~ '^xp?_[a-z0-9_]{1,45}$'),
+    kind text NOT NULL CHECK (kind IN ('text', 'number', 'bool', 'date')),
+    description text,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, name)
+);
+ALTER TABLE {s}.custom_attributes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.custom_attributes FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.custom_attributes
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",

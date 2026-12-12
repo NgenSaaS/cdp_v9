@@ -11,7 +11,7 @@
 //! * A text cell that starts with `=`, `+`, `-` or `@` gets a leading
 //!   apostrophe so a spreadsheet does not run it as a formula.
 
-use crate::customers::{ATTRIBUTES, valid_workspace};
+use crate::customers::{ATTRIBUTES, field_of, valid_workspace};
 use crate::query::Sort;
 use crate::{Control, db_error};
 use chrono::{DateTime, Utc};
@@ -88,10 +88,8 @@ impl Control {
         if reason.trim().chars().count() < 8 {
             return Err(bad("reason: at least 8 characters"));
         }
-        if let Some(c) = columns
-            .iter()
-            .find(|c| !ATTRIBUTES.iter().any(|(n, _, _)| n == c))
-        {
+        self.scope(workspace)?;
+        if let Some(c) = columns.iter().find(|c| field_of(c).is_none()) {
             return Err(bad(format!("columns: '{c}' is not in the customer model")));
         }
         // The filter must compile before a job is queued; none means everyone.
@@ -99,7 +97,15 @@ impl Control {
             self.count_customers(workspace, filter, false)?;
         }
         let columns: Vec<String> = if columns.is_empty() {
-            ATTRIBUTES.iter().map(|(n, _, _)| (*n).to_owned()).collect()
+            ATTRIBUTES
+                .iter()
+                .map(|(n, _, _)| (*n).to_owned())
+                .chain(
+                    self.custom_attributes(workspace)?
+                        .iter()
+                        .filter_map(|a| a["name"].as_str().map(str::to_owned)),
+                )
+                .collect()
         } else {
             columns.to_vec()
         };

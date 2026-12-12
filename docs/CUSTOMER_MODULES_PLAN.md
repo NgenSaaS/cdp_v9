@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 141 of 602 points (25 stories done, 45 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 141 of 602 points (25 stories done, 46 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -226,7 +226,7 @@ Turn each source's fields into the canonical customer model, visibly and reversi
 | E20-4 | Console mapping editor: link fields, transform preview on sample rows, validation errors | 13 | M2 | Preview matches what the run produces | partial: console mapping editor on the source page: link columns, fill in suggestions (labelled, with confidence and reasons), preview first rows with personal values masked using the same checks as promotion, save a version. Checked in a browser at desktop and phone widths. Not yet: drag-to-link, derive and cast transforms, transform preview beyond typing, PostgreSQL sources only |
 | E20-5 | Import and export mappings as a workbook (reuse generate-from-mapping) | 3 | M2 | Round trip keeps every mapping | done: GET/PUT /v1/sources/{name}/mapping/workbook: export a version as .xlsx, import one as a new version (only if changed); round trip keeps every link (tested); refusals list every reason; documented in docs/migration/MAPPING.md. Uses rust_xlsxwriter (passes cargo deny) |
 | E20-6 | Version history, diff, rollback and impact analysis | 5 | M3 | Rollback shows affected pipelines first | partial: GET .../mapping/diff?from=&to= lists attributes added, removed or pointed at another column and an id column change; GET .../mapping/impact?version= shows, before anything changes, that difference from the latest version, the version number a rollback would create and the pipeline that reads the mapping with its last success; POST .../mapping/rollback saves the old content as the next version (history kept, audited mapping.rollback; no change when the latest already matches). Tested through the API. The affected list is the one ingestion pipeline of the source: no other pipelines read a mapping yet. No console view. |
-| E20-7 | Custom attributes: define, type and classify | 5 | M4 | Custom field appears in Explorer and Segments |  |
+| E20-7 | Custom attributes: define, type and classify | 5 | M4 | Custom field appears in Explorer and Segments | partial: A workspace can define custom attributes (PUT /v1/customers/model/attributes/{name}): x_ for open data, xp_ for personal data, so the class is in the name and masking cannot be missed. Typed text/number/bool/date, type fixed once defined, at most 50 per workspace. They can be written through the profile API and used in the explorer, saved searches, segments and exports. Not yet: mapping them from a source, removing or renaming them, a console screen to define them. |
 
 ### E21 — Identity resolution
 
