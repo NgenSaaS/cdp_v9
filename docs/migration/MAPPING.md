@@ -45,3 +45,16 @@ Columns become one `project` step, after the `filter`. A column with a `source` 
 Every generated document goes through the same validation as `pipeline-cli validate`, so a bad connector, an inline password (use `secret://`), or an expression that does not parse is reported against its pipeline. A column mapped twice, a pipeline listed twice and columns for a pipeline that is not on the first sheet are reported as `PLAT-MAP-001`.
 
 The sample `apps/pipeline-cli/tests/fixtures/mapping.xlsx` shows the layout.
+
+## Customer mapping workbooks
+
+The customer mapping of a source (which column feeds which customer attribute) can be taken out as a workbook, edited and sent back:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -o crm-mapping.xlsx \
+  "$API/v1/sources/crm/mapping/workbook?workspace=default"            # ?version=N for an older one
+curl -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @crm-mapping.xlsx \
+  "$API/v1/sources/crm/mapping/workbook?workspace=default"            # engineer role
+```
+
+Sheet `Mapping` has a row for every attribute of the customer model (`attribute`, `source_column`, then `class`, `type` and `notes` for the reader); a blank `source_column` means not mapped. Sheet `Source` has an `id_column` row (the other rows are informational). Import checks the workbook like any saved mapping and creates a new version only if it differs from the latest; a repeated attribute, an unknown attribute or a bad column name is refused with every reason, and nothing is saved. Cells are written as text, never as formulas.

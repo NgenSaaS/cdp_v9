@@ -298,3 +298,107 @@ pub fn write(generated: &[Generated], out: &Path) -> Result<(), Diagnostic> {
     let file = out.join("mapping-report.md");
     std::fs::write(&file, report).map_err(|e| io(&file, e))
 }
+
+// --- the customer mapping workbook (E20-5) ----------------------------------
+//
+// A source's customer mapping as a workbook an analyst can edit and send
+// back. Sheet `Mapping`: `attribute`, `source_column`, `class`, `type`,
+// `notes`, one row for every attribute of the customer model (so the sheet
+// shows what is left to map). Sheet `Source`: `setting`, `value` rows
+// `source`, `id_column`, `model`, `version`. Cells are written as text, never
+// as formulas. On import only `id_column` and the attribute/source_column
+// pairs count; everything else is for the reader.
+
+/// The workbook for one stored mapping, as `.xlsx` bytes.
+///
+/// # Errors
+/// `PLAT-MAP-001` if the workbook cannot be built.
+pub fn export_customer_mapping(m: &control::mappings::Mapping) -> Result<Vec<u8>, Diagnostic> {
+    use control::customers::{ATTRIBUTES, Class};
+    let fail = |e: rust_xlsxwriter::XlsxError| problem("workbook", e.to_string());
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.set_name("Mapping").map_err(fail)?;
+    for (col, title) in ["attribute", "source_column", "class", "type", "notes"]
+        .iter()
+        .enumerate()
+    {
+        sheet
+            .write_string(0, u16::try_from(col).unwrap_or(0), *title)
+            .map_err(fail)?;
+    }
+    for (i, (name, kind, class)) in ATTRIBUTES.iter().enumerate() {
+        let row = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        let source = m.mapping.get(*name).and_then(Value::as_str).unwrap_or("");
+        let class = if *class == Class::Pii {
+            "personal"
+        } else {
+            "open"
+        };
+        for (col, text) in [*name, source, class, &format!("{kind:?}").to_lowercase()]
+            .iter()
+            .enumerate()
+        {
+            sheet
+                .write_string(row, u16::try_from(col).unwrap_or(0), *text)
+                .map_err(fail)?;
+        }
+    }
+    let info = book.add_worksheet();
+    info.set_name("Source").map_err(fail)?;
+    info.write_string(0, 0, "setting").map_err(fail)?;
+    info.write_string(0, 1, "value").map_err(fail)?;
+    for (i, (k, v)) in [
+        ("source", m.source.clone()),
+        ("id_column", m.id_column.clone()),
+        ("model", "customer v1".to_owned()),
+        ("version", m.version.to_string()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        info.write_string(row, 0, *k).map_err(fail)?;
+        info.write_string(row, 1, v).map_err(fail)?;
+    }
+    book.save_to_buffer().map_err(fail)
+}
+
+/// Reads a customer mapping workbook: the id column and the attribute to
+/// source column pairs. Rows with no source column are unmapped attributes.
+/// The pairs are checked when they are saved, not here.
+///
+/// # Errors
+/// `PLAT-MAP-001` for a workbook without the two sheets, with no `id_column`
+/// or a repeated attribute.
+pub fn import_customer_mapping(
+    path: &Path,
+) -> Result<(String, Map<String, Value>), Vec<Diagnostic>> {
+    let rows = sheet(path, "Mapping").map_err(|d| vec![d])?;
+    let info = sheet(path, "Source").map_err(|d| vec![d])?;
+    let id_column = info
+        .iter()
+        .find(|r| r.get("setting").is_some_and(|s| key(s) == "id_column"))
+        .and_then(|r| r.get("value"))
+        .cloned()
+        .ok_or_else(|| vec![problem("Source", "the Source sheet needs an id_column row")])?;
+    let mut mapping = Map::new();
+    let mut problems = Vec::new();
+    for row in &rows {
+        let (Some(attribute), Some(column)) = (row.get("attribute"), row.get("source_column"))
+        else {
+            continue;
+        };
+        if mapping
+            .insert(attribute.clone(), Value::String(column.clone()))
+            .is_some()
+        {
+            problems.push(problem("Mapping", format!("'{attribute}' is listed twice")));
+        }
+    }
+    if problems.is_empty() {
+        Ok((id_column, mapping))
+    } else {
+        Err(problems)
+    }
+}

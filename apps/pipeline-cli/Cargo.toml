@@ -57,6 +57,8 @@ tokio = { workspace = true, features = ["net", "signal", "sync"] }
 ureq = { version = "2", default-features = false, features = ["native-tls"] }
 url = "2"
 serde_json.workspace = true
+# Writes the mapping workbook (E20-5); reading uses calamine in the connectors.
+rust_xlsxwriter = { version = "0.105", default-features = false }
 
 [dev-dependencies]
 # Parquet lets tests read sink output the way a query engine would.

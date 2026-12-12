@@ -56,7 +56,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 46] = [
+pub const ROUTES: [Route; 48] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -163,6 +163,18 @@ pub const ROUTES: [Route; 46] = [
         "/v1/sources/{name}/mapping",
         Permission::SourceManage,
         Some("mapping.put"),
+    ),
+    route(
+        "get",
+        "/v1/sources/{name}/mapping/workbook",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "put",
+        "/v1/sources/{name}/mapping/workbook",
+        Permission::SourceManage,
+        Some("mapping.import"),
     ),
     route(
         "post",
@@ -420,6 +432,10 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/sources/{name}/mapping/versions", get(mapping_versions))
         .route("/v1/sources/{name}/mapping/suggest", post(suggest_mapping))
         .route("/v1/sources/{name}/mapping/preview", post(preview_mapping))
+        .route(
+            "/v1/sources/{name}/mapping/workbook",
+            get(export_mapping).put(import_mapping),
+        )
         .route("/v1/sources/{name}/ingestion/plan", post(plan_ingestion))
         .route(
             "/v1/sources/{name}/ingestion/promote",
@@ -1342,6 +1358,91 @@ async fn preview_mapping(
     })
     .await?;
     Ok(with_detail(ok(out), detail))
+}
+
+const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+async fn export_mapping(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let version = params.version;
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.mapping(&workspace, &name, version)
+    })
+    .await?;
+    let Some(mapping) = found else {
+        return Err(
+            Diagnostic::invalid("mapping", format!("no mapping for '{name}'"))
+                .with_code("PLAT-CTL-003")
+                .into(),
+        );
+    };
+    let bytes = crate::mapping::export_customer_mapping(&mapping).map_err(ApiError::from)?;
+    let disposition = format!(
+        "attachment; filename=\"{name}-mapping-v{}.xlsx\"",
+        mapping.version
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, XLSX.to_owned()),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn import_mapping(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    use std::io::Write as _;
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let state2 = state.clone();
+    let (saved, created) = blocking(move || {
+        // The workbook reader takes a path: a private temporary file, removed
+        // whatever happens.
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "cdp-mapping-{}-{}.xlsx",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let write = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut f| f.write_all(&body));
+        let parsed = write
+            .map_err(|e| {
+                vec![Diagnostic::invalid("workbook", e.to_string()).with_code("PLAT-MAP-001")]
+            })
+            .and_then(|()| crate::mapping::import_customer_mapping(&path));
+        let _ = std::fs::remove_file(&path);
+        let (id_column, mapping) = parsed.map_err(ApiError::from)?;
+        state2
+            .pool
+            .with(|c| Ok(c.put_mapping(&workspace, &name, &id_column, &mapping)))
+            .map_err(ApiError::from)?
+            .map_err(ApiError::from)
+    })
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok(with_detail(
+        (status, axum::Json(saved.view())).into_response(),
+        format!("{detail} v{} (workbook)", saved.version),
+    ))
 }
 
 async fn suggest_mapping(

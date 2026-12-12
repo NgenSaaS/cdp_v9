@@ -63,6 +63,47 @@ fn call(address: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, 
     )
 }
 
+/// A request with a binary body and answer.
+fn call_bytes(address: &str, method: &str, path: &str, body: Option<&[u8]>) -> (u16, Vec<u8>) {
+    let request = ureq::request(method, &format!("http://{address}{path}"))
+        .set("Authorization", "Bearer t0ken");
+    let result = match body {
+        Some(b) => request.send_bytes(b),
+        None => request.call(),
+    };
+    let response = match result {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{method} {path}: {e}"),
+    };
+    let status = response.status();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut response.into_reader(), &mut bytes).unwrap();
+    (status, bytes)
+}
+
+fn workbook(id_column: &str, links: &[(&str, &str)]) -> Vec<u8> {
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.set_name("Mapping").unwrap();
+    sheet.write_string(0, 0, "attribute").unwrap();
+    sheet.write_string(0, 1, "source_column").unwrap();
+    for (i, (a, c)) in links.iter().enumerate() {
+        sheet
+            .write_string(u32::try_from(i + 1).unwrap(), 0, *a)
+            .unwrap();
+        sheet
+            .write_string(u32::try_from(i + 1).unwrap(), 1, *c)
+            .unwrap();
+    }
+    let info = book.add_worksheet();
+    info.set_name("Source").unwrap();
+    info.write_string(0, 0, "setting").unwrap();
+    info.write_string(0, 1, "value").unwrap();
+    info.write_string(1, 0, "id_column").unwrap();
+    info.write_string(1, 1, id_column).unwrap();
+    book.save_to_buffer().unwrap()
+}
+
 fn sql(url: &str, statements: &str) {
     let mut client = connectors::pg::connect(url, &Value::Null).unwrap().0;
     client.batch_execute(statements).unwrap();
@@ -411,6 +452,88 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
         None,
     );
     assert_eq!(status, 404);
+    // The mapping as a workbook, and back: every link survives.
+    let (status, book) = call_bytes(
+        a,
+        "GET",
+        "/v1/sources/crm/mapping/workbook?workspace=acme&version=1",
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(&book[..2], b"PK", "an .xlsx is a zip");
+    let (status, back) = call_bytes(
+        a,
+        "PUT",
+        "/v1/sources/crm/mapping/workbook?workspace=acme",
+        Some(&book),
+    );
+    assert_eq!(
+        status, 201,
+        "v1's content differs from the latest, so it is a new version"
+    );
+    let back: Value = serde_json::from_slice(&back).unwrap();
+    assert_eq!(
+        back["mapping"], mapping,
+        "the round trip keeps every mapping"
+    );
+    assert_eq!(back["id_column"], "id");
+    let (status, _) = call_bytes(
+        a,
+        "PUT",
+        "/v1/sources/crm/mapping/workbook?workspace=acme",
+        Some(&book),
+    );
+    assert_eq!(status, 200, "the same workbook again changes nothing");
+    // An analyst's edit: one attribute moved, one added.
+    let edited = workbook(
+        "id",
+        &[("email", "em"), ("city", "town"), ("first_name", "nm")],
+    );
+    let (status, out) = call_bytes(
+        a,
+        "PUT",
+        "/v1/sources/crm/mapping/workbook?workspace=acme",
+        Some(&edited),
+    );
+    assert_eq!(status, 201);
+    let out: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        out["mapping"],
+        json!({ "email": "em", "city": "town", "first_name": "nm" })
+    );
+    // Refusals say why, and nothing is saved.
+    let bad = workbook(
+        "id",
+        &[("email", "em"), ("email", "nm"), ("shoe_size", "x")],
+    );
+    let (status, out) = call_bytes(
+        a,
+        "PUT",
+        "/v1/sources/crm/mapping/workbook?workspace=acme",
+        Some(&bad),
+    );
+    assert_eq!(status, 422, "{}", String::from_utf8_lossy(&out));
+    assert!(String::from_utf8_lossy(&out).contains("listed twice"));
+    let (status, out) = call_bytes(
+        a,
+        "PUT",
+        "/v1/sources/crm/mapping/workbook?workspace=acme",
+        Some(b"not a workbook"),
+    );
+    assert_eq!(status, 422, "{}", String::from_utf8_lossy(&out));
+    let (_, list) = call(
+        a,
+        "GET",
+        "/v1/sources/crm/mapping/versions?workspace=acme",
+        None,
+    );
+    assert_eq!(
+        list.as_array().unwrap().len(),
+        4,
+        "v1, v2, v3 (the v1 workbook) and v4 (the edit)"
+    );
+    // The next assertions use v1 explicitly.
+
     // Plan from the stored v1 (not the latest) and run that.
     let (status, plan) = call(
         a,
