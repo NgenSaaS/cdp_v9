@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 90 of 602 points (17 stories done, 30 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 90 of 602 points (17 stories done, 32 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -284,10 +284,10 @@ One page that explains a customer: attributes, identity, history, consent.
 | E24-2 | Timeline API: events by time and type, paginated | 8 | M3 | 1M events for one customer pages in bounded time | partial: the timeline GET /v1/customers/{id}/events now filters by type and from-time and pages by (time, id) so events sharing a second are never skipped or repeated (tested: 9 events with 7 tied, pages of 2, each exactly once); each event shows its source. Not measured at 1M events for one customer (the (workspace, profile, ts) index is there but the keyset condition on (ts, id) was not timed); no event inspector in the console (E24-7) |
 | E24-3 | Identity graph API: nodes, edges, confidence, explanation | 5 | M3 | Edge shows the rule that created it | partial: GET /v1/customers/{id}/identity/graph: nodes (profile, source records, merged profiles) and edges with rule, confidence (1.0: only exact-key rules exist) and a plain explanation; merges show a key fingerprint, never the key; merges refused for conflicting birth dates are listed apart. Tested on the two-record merge case. Not yet: confidence is constant until probabilistic matching (E21-5) exists, and the graph is one hop from the surviving profile |
 | E24-4 | Consent and preferences: model, API, change history, audited changes | 8 | M3 | A withdrawal is honoured by segments and audiences | partial: Consent per purpose with an append-only history (who, why, when); a repeat writes nothing; GET and PUT routes, audited. Search filters take a consent condition, so a withdrawal leaves a segment at once. Not yet: console tab, preference centre, import of consent from sources. |
-| E24-5 | Console: header and tabs (overview, personal, contact, transactions, behaviour, segments) | 13 | M3 | Matches the mock-up; PII masked by default |  |
+| E24-5 | Console: header and tabs (overview, personal, contact, transactions, behaviour, segments) | 13 | M3 | Matches the mock-up; PII masked by default | partial: Customer page at #/customer/<id> opened from the Explorer: tabs Profile (with where each value came from), Timeline (paged), Identity (edges with rule, confidence, reason; refused merges), Consent (grant or withdraw, history). Checked by hand in headless Chrome, not in CI. |
 | E24-6 | Console: interactive identity graph with merge explanation and an unmerge request | 13 | M3 | Unmerge goes through E21-7 |  |
 | E24-7 | Console: timeline with filters, date range, event inspector | 8 | M3 | Source of each event visible |  |
-| E24-8 | PII reveal flow in the console (reason required) | 3 | M3 | Calls E17-4 |  |
+| E24-8 | PII reveal flow in the console (reason required) | 3 | M3 | Calls E17-4 | partial: Admin-only reveal on the Profile tab asks for a reason of at least 8 characters, is logged by the API, and the values stay on screen until reload. Not yet: automatic re-masking after a timer. |
 | E24-9 | Per-attribute lineage to the pipeline run and source | 5 | M4 | Link opens the run |  |
 
 ### E25 — Segments
