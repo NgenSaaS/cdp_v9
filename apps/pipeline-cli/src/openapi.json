@@ -5242,6 +5242,396 @@
           }
         }
       }
+    },
+    "/v1/segments": {
+      "get": {
+        "operationId": "listSegments",
+        "summary": "List segments",
+        "tags": [
+          "segments"
+        ],
+        "description": "Each segment shows its state (draft, live, live_with_changes), version, member count and last evaluation.",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          },
+          "422": {
+            "description": "Bad definition or version."
+          }
+        }
+      }
+    },
+    "/v1/segments/{name}": {
+      "get": {
+        "operationId": "getSegment",
+        "summary": "One segment with its versions",
+        "tags": [
+          "segments"
+        ],
+        "description": "Versions are listed newest first.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          },
+          "422": {
+            "description": "Bad definition or version."
+          }
+        }
+      },
+      "put": {
+        "operationId": "putSegment",
+        "summary": "Save a definition as a new version",
+        "tags": [
+          "segments"
+        ],
+        "description": "Body: `definition` (`{\"filter\": ...}`, the same filter as customer search; personal fields can only be tested for being empty) and optional `description`. A live segment keeps evaluating its published version until the new one is published.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          },
+          "422": {
+            "description": "Bad definition or version."
+          }
+        },
+        "x-required-role": "engineer"
+      }
+    },
+    "/v1/segments/{name}/publish": {
+      "post": {
+        "operationId": "publishSegment",
+        "summary": "Make a version live (audited)",
+        "tags": [
+          "segments"
+        ],
+        "description": "Body: optional `version`, the latest by default.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          },
+          "422": {
+            "description": "Bad definition or version."
+          }
+        },
+        "x-required-role": "engineer"
+      }
+    },
+    "/v1/segments/{name}/rollback": {
+      "post": {
+        "operationId": "rollbackSegment",
+        "summary": "Publish a copy of an older version (audited)",
+        "tags": [
+          "segments"
+        ],
+        "description": "Body: `version`. Writes a new version noting where it came from, and publishes it.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          },
+          "422": {
+            "description": "Bad definition or version."
+          }
+        },
+        "x-required-role": "engineer"
+      }
+    },
+    "/v1/segments/{name}/evaluate": {
+      "post": {
+        "operationId": "evaluateSegment",
+        "summary": "Bring the members in line with the live version",
+        "tags": [
+          "segments"
+        ],
+        "description": "Returns how many entered and exited. Each change is logged with the version that caused it. A draft is refused.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          },
+          "422": {
+            "description": "Bad definition or version."
+          }
+        },
+        "x-required-role": "engineer"
+      }
+    },
+    "/v1/segments/{name}/members": {
+      "get": {
+        "operationId": "segmentMembers",
+        "summary": "Members by profile id",
+        "tags": [
+          "segments"
+        ],
+        "description": "Keyset paging: pass `next` as `after`.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          },
+          "422": {
+            "description": "Bad definition or version."
+          }
+        }
+      }
+    },
+    "/v1/segments/{name}/history": {
+      "get": {
+        "operationId": "segmentHistory",
+        "summary": "Entries and exits, newest first",
+        "tags": [
+          "segments"
+        ],
+        "description": "Pass `next` as `after` for the following page.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          },
+          "422": {
+            "description": "Bad definition or version."
+          }
+        }
+      }
     }
   },
   "components": {
