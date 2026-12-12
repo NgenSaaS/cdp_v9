@@ -56,7 +56,6 @@ fn call(
     )
 }
 
-
 #[test]
 #[allow(clippy::too_many_lines)] // one story, top to bottom
 fn a_paused_source_stops_its_work_and_resumes_it() {
@@ -100,8 +99,8 @@ fn a_paused_source_stops_its_work_and_resumes_it() {
         ("uses-crm", "secret://env/LIFE_CRM_URL"),
         ("other", "secret://env/LIFE_OTHER_URL"),
     ] {
-        let request = ureq::post(&format!("http://{a}/v1/pipelines"))
-            .set("Authorization", "Bearer t0ken");
+        let request =
+            ureq::post(&format!("http://{a}/v1/pipelines")).set("Authorization", "Bearer t0ken");
         let response = request.send_string(&yaml(name, secret)).unwrap();
         assert_eq!(response.status(), 201);
     }
@@ -126,9 +125,15 @@ fn a_paused_source_stops_its_work_and_resumes_it() {
     assert_eq!(health["sources"][0]["state"], "paused", "{health}");
     let (status, _, refused) = admin("POST", "/v1/sources/crm/ingestion/promote", None);
     assert_eq!(status, 422, "{refused}");
-    assert_eq!(refused["diagnostics"][0]["code"], "PLAT-DSRC-002", "{refused}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "PLAT-DSRC-002",
+        "{refused}"
+    );
     let (_, _, impact) = admin("GET", "/v1/sources/crm/impact", None);
-    assert_eq!(impact["pipelines"][0]["schedule"]["enabled"], false, "{impact}");
+    assert_eq!(
+        impact["pipelines"][0]["schedule"]["enabled"], false,
+        "{impact}"
+    );
     let (_, _, again) = admin("POST", "/v1/sources/crm/pause", None);
     assert_eq!(again["changed"], false, "pausing twice changes nothing");
 
@@ -137,14 +142,20 @@ fn a_paused_source_stops_its_work_and_resumes_it() {
     assert_eq!(status, 200, "{resumed}");
     assert_eq!(resumed["schedules"], json!(["uses-crm"]));
     let (_, _, impact) = admin("GET", "/v1/sources/crm/impact", None);
-    assert_eq!(impact["pipelines"][0]["schedule"]["enabled"], true, "{impact}");
+    assert_eq!(
+        impact["pipelines"][0]["schedule"]["enabled"], true,
+        "{impact}"
+    );
     let (_, _, health) = admin("GET", "/v1/sources/health", None);
     assert_eq!(health["sources"][0]["state"], "never_synced", "{health}");
 
     // Both changes are audited.
     let (_, _, log) = admin("GET", "/v1/audit?limit=200", None);
     let text = log.to_string();
-    assert!(text.contains("source.pause") && text.contains("source.resume"), "{text}");
+    assert!(
+        text.contains("source.pause") && text.contains("source.resume"),
+        "{text}"
+    );
 
     let _ = child.kill();
     let _ = child.wait();

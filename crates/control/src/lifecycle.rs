@@ -65,7 +65,9 @@ impl Control {
     /// `PLAT-DSRC-002` when the source is paused; `PLAT-DSRC-001` for bad names.
     pub fn ensure_source_active(&mut self, workspace: &str, name: &str) -> Result<(), Diagnostic> {
         if !valid_workspace(workspace) || !valid_name(name) {
-            return Err(bad("workspace and source: lower-case letters, digits, '-' or '_'"));
+            return Err(bad(
+                "workspace and source: lower-case letters, digits, '-' or '_'",
+            ));
         }
         self.scope(workspace)?;
         let s = self.s().to_owned();
@@ -91,10 +93,12 @@ impl Control {
     ///
     /// # Errors
     /// `PLAT-DSRC-001` for bad names or no such source; a database diagnostic.
-    pub fn source_dependents(&mut self, workspace: &str, name: &str) -> Result<Vec<Value>, Diagnostic> {
-        let source = self
-            .source(workspace, name)?
-            .ok_or_else(|| missing(name))?;
+    pub fn source_dependents(
+        &mut self,
+        workspace: &str,
+        name: &str,
+    ) -> Result<Vec<Value>, Diagnostic> {
+        let source = self.source(workspace, name)?.ok_or_else(|| missing(name))?;
         let mut refs = Vec::new();
         secret_refs(&source.config, &mut refs);
         let generated = format!("ingest-{workspace}-{name}");
@@ -151,9 +155,7 @@ impl Control {
         paused: bool,
         by: &str,
     ) -> Result<Value, Diagnostic> {
-        let source = self
-            .source(workspace, name)?
-            .ok_or_else(|| missing(name))?;
+        let source = self.source(workspace, name)?.ok_or_else(|| missing(name))?;
         if source.paused == paused {
             return Ok(json!({"paused": paused, "changed": false, "schedules": []}));
         }
@@ -178,7 +180,12 @@ impl Control {
                 )
                 .map_err(|e| db_error("read paused schedules", &e))?;
             let remembered: Value = row.get(0);
-            for p in remembered.as_array().into_iter().flatten().filter_map(Value::as_str) {
+            for p in remembered
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
                 // A pipeline removed while paused has nothing to resume.
                 if self.set_enabled(p, true, now).is_ok() {
                     touched.push(p.to_owned());
@@ -213,10 +220,18 @@ impl Control {
             let db = |e: postgres::Error| db_error("read source health", &e);
             let pipeline = format!("ingest-{workspace}-{}", src.name);
             let job = |state: &str| -> String {
-                format!("SELECT finished_at, error, run_id FROM {s}.jobs WHERE pipeline = $1 AND state = '{state}' ORDER BY finished_at DESC NULLS LAST LIMIT 1")
+                format!(
+                    "SELECT finished_at, error, run_id FROM {s}.jobs WHERE pipeline = $1 AND state = '{state}' ORDER BY finished_at DESC NULLS LAST LIMIT 1"
+                )
             };
-            let ok_job = self.client.query_opt(&job("succeeded"), &[&pipeline]).map_err(db)?;
-            let bad_job = self.client.query_opt(&job("failed"), &[&pipeline]).map_err(db)?;
+            let ok_job = self
+                .client
+                .query_opt(&job("succeeded"), &[&pipeline])
+                .map_err(db)?;
+            let bad_job = self
+                .client
+                .query_opt(&job("failed"), &[&pipeline])
+                .map_err(db)?;
             let landed = self
                 .client
                 .query_one(
@@ -245,7 +260,9 @@ impl Control {
                     json!({"source": "run", "at": run_bad.map(|t| t.to_rfc3339()), "message": e})
                 })
             } else if test_failed {
-                Some(json!({"source": "connection test", "at": src.last_test.as_ref().and_then(|t| t["at"].as_str()), "message": "the last connection test failed"}))
+                Some(
+                    json!({"source": "connection test", "at": src.last_test.as_ref().and_then(|t| t["at"].as_str()), "message": "the last connection test failed"}),
+                )
             } else {
                 None
             };
