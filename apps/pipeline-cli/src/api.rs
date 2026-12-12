@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 85] = [
+pub const ROUTES: [Route; 86] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -124,6 +124,7 @@ pub const ROUTES: [Route; 85] = [
     route("get", "/v1/sources", Permission::Read, None),
     route("get", "/v1/activity", Permission::Read, None),
     route("post", "/v1/customers/search", Permission::Read, None),
+    route("post", "/v1/customers/estimate", Permission::Read, None),
     route("get", "/v1/searches", Permission::Read, None),
     route("get", "/v1/searches/{name}", Permission::Read, None),
     route(
@@ -551,6 +552,7 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/activity", get(activity_feed))
         .route("/v1/customers/search", post(search_customers))
+        .route("/v1/customers/estimate", post(estimate_customers))
         .route("/v1/searches", get(list_searches))
         .route(
             "/v1/searches/{name}",
@@ -1042,6 +1044,35 @@ async fn search_customers(
         "profiles": page.profiles.iter().map(control::customers::Profile::view).collect::<Vec<_>>(),
         "next": page.next,
         "total": page.total,
+    })))
+}
+
+/// How many customers a filter matches, from a sample, with a 95% interval
+/// (E25-3). Small workspaces are counted exactly.
+async fn estimate_customers(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-QRY-001")?
+    };
+    let filter = document.get("filter").cloned().unwrap_or(Value::Null);
+    let sample = document.get("sample_size").and_then(Value::as_i64);
+    let seed = document
+        .get("seed")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok());
+    let workspace = workspace(params.workspace);
+    let e = with_control(&state, move |c| {
+        c.estimate_customers(&workspace, &filter, sample, seed)
+    })
+    .await?;
+    Ok(ok(json!({
+        "estimate": e.estimate, "low": e.low, "high": e.high, "confidence": 0.95,
+        "exact": e.exact, "workspace_total": e.total, "sampled": e.sampled, "matched_in_sample": e.matched,
     })))
 }
 

@@ -5632,6 +5632,41 @@
           }
         }
       }
+    },
+    "/v1/customers/estimate": {
+      "post": {
+        "operationId": "estimateCustomers",
+        "summary": "Estimate how many customers match a filter",
+        "tags": [
+          "customers"
+        ],
+        "description": "Reads a random sample (default 20,000 profiles) and returns the estimate with a 95% interval. A workspace no larger than the sample is counted exactly (`exact: true`). Body: `filter`, optional `sample_size` (100 to 100000) and `seed` (repeatable sample). Rare audiences have wide relative intervals; the interval says how wide.",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Estimate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Bad filter or sample size."
+          }
+        }
+      }
     }
   },
   "components": {
