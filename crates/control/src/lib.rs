@@ -46,6 +46,7 @@ pub mod mappings;
 pub mod metrics;
 pub mod normalise;
 pub mod overview;
+pub mod profile;
 pub mod quality;
 pub mod quarantine;
 pub mod query;
