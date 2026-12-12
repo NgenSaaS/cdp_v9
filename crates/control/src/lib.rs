@@ -34,6 +34,7 @@ pub mod events;
 pub mod ingest;
 pub mod mappings;
 pub mod metrics;
+pub mod normalise;
 pub mod overview;
 pub mod queue;
 pub mod registry;

@@ -128,6 +128,8 @@ EPICS = [
 
 # Progress: story id -> (state, note). Only what is merged and tested is "done".
 STATUS = {
+    "E21-1": ("done", "05_ADR/ADR-0014-Identity-Resolution.md, accepted by engineering; the founder decision on probabilistic matching (E21-5) stays open"),
+    "E21-2": ("partial", "crates/control normalise.rs: email, phone to E.164 and address key, with golden tests for 14 regions; anything unsure is refused, not guessed. Phone rules are a table of 14 regions, not a full numbering-plan library; not yet applied during ingestion"),
     "E20-5": ("done", "GET/PUT /v1/sources/{name}/mapping/workbook: export a version as .xlsx, import one as a new version (only if changed); round trip keeps every link (tested); refusals list every reason; documented in docs/migration/MAPPING.md. Uses rust_xlsxwriter (passes cargo deny)"),
     "E20-4": ("partial", "console mapping editor on the source page: link columns, fill in suggestions (labelled, with confidence and reasons), preview first rows with personal values masked using the same checks as promotion, save a version. Checked in a browser at desktop and phone widths. Not yet: drag-to-link, derive and cast transforms, transform preview beyond typing, PostgreSQL sources only"),
     "E20-3": ("partial", "deterministic suggestions (names, types, sample values) with confidence and reasons, labelled as suggestions, no sample value returned; POST /v1/sources/{name}/mapping/suggest. Accuracy: 19 of 19 on 3 sets of my own (not independent data), so real-world accuracy is unmeasured; PostgreSQL only"),
