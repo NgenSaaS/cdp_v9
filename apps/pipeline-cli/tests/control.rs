@@ -342,7 +342,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
             "DROP TABLE {schema}.column_lineage, {schema}.dataset_lineage,
                  {schema}.dataset_runs, {schema}.datasets;
              DROP TABLE {schema}.audit_log;
-             DROP TABLE {schema}.customer_profiles, {schema}.data_sources, {schema}.customer_events, {schema}.customer_rejects, {schema}.customer_mappings, {schema}.customer_records, {schema}.identity_keys, {schema}.profile_aliases, {schema}.identity_oversized, {schema}.identity_merges, {schema}.survivorship_rules;
+             DROP TABLE {schema}.customer_profiles, {schema}.data_sources, {schema}.customer_events, {schema}.customer_rejects, {schema}.customer_mappings, {schema}.customer_records, {schema}.identity_keys, {schema}.profile_aliases, {schema}.identity_oversized, {schema}.identity_merges, {schema}.survivorship_rules, {schema}.source_rules;
              DROP FUNCTION {schema}.identity_merges_append_only();
              DROP FUNCTION {schema}.audit_log_append_only();
              DROP TABLE {schema}.job_logs;
@@ -383,7 +383,9 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         .collect();
     assert_eq!(
         versions,
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+        [
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+        ]
     );
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);

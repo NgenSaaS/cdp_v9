@@ -57,7 +57,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 55] = [
+pub const ROUTES: [Route; 58] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -210,6 +210,14 @@ pub const ROUTES: [Route; 55] = [
     route("get", "/v1/customers/{id}/identity", Permission::Read, None),
     route("get", "/v1/identity/stats", Permission::Read, None),
     route("get", "/v1/sources/{name}/quality", Permission::Read, None),
+    route("get", "/v1/quality/rule-templates", Permission::Read, None),
+    route("get", "/v1/sources/{name}/rules", Permission::Read, None),
+    route(
+        "put",
+        "/v1/sources/{name}/rules",
+        Permission::SourceManage,
+        Some("source.rules"),
+    ),
     route("get", "/v1/quality/failed", Permission::Read, None),
     route(
         "post",
@@ -396,6 +404,7 @@ async fn with_control<R: Send + 'static>(
 }
 
 /// The API's routes over the control database.
+#[allow(clippy::too_many_lines)] // one route table, read top to bottom
 pub fn router(options: &ApiOptions) -> Router {
     let state: Shared = Arc::new(ApiState {
         pool: Pool {
@@ -462,6 +471,11 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/{id}/identity", get(customer_identity))
         .route("/v1/identity/stats", get(identity_stats))
         .route("/v1/sources/{name}/quality", get(source_quality))
+        .route("/v1/quality/rule-templates", get(rule_templates))
+        .route(
+            "/v1/sources/{name}/rules",
+            get(get_source_rules).put(put_source_rules),
+        )
         .route("/v1/quality/failed", get(failed_records))
         .route("/v1/quality/failed/{id}/dismiss", post(dismiss_failed))
         .route(
@@ -1356,6 +1370,11 @@ async fn preview_mapping(
                 .with(|c| c.source(&workspace, &name))
                 .map_err(ApiError::from)?
                 .ok_or_else(|| no_source(&name))?;
+            let rules = state2
+                .pool
+                .with(|c| c.source_rules(&workspace, &name))
+                .map_err(ApiError::from)?;
+            let today = chrono::Utc::now().date_naive();
             let rows = crate::sources::preview_rows(
                 &source,
                 &id_column,
@@ -1371,6 +1390,9 @@ async fn preview_mapping(
                     let (attributes, mut reasons) = control::ingest::check_row(|n| {
                         values.get(n).and_then(Value::as_str).map(str::to_owned)
                     });
+                    if reasons.is_empty() {
+                        reasons.extend(control::rules::check(&rules, &attributes, today));
+                    }
                     if id.as_deref().is_none_or(str::is_empty) {
                         reasons.push("profile_id: missing".to_owned());
                     }
@@ -1725,6 +1747,42 @@ async fn source_quality(
     let workspace = workspace(params.workspace);
     let scores = with_control(&state, move |c| c.quality(&workspace, &name)).await?;
     Ok(ok(scores))
+}
+
+async fn rule_templates() -> ApiResult {
+    Ok(ok(control::rules::catalogue()))
+}
+
+async fn get_source_rules(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let rules = with_control(&state, move |c| c.source_rules(&workspace, &name)).await?;
+    Ok(ok(json!({ "rules": rules })))
+}
+
+async fn put_source_rules(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-DSRC-001")?;
+    let requested: Vec<String> = ["rules", "bundles"]
+        .iter()
+        .filter_map(|k| document.get(*k).and_then(Value::as_array))
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}: {} rule(s)", requested.len());
+    let rules = with_control(&state, move |c| {
+        c.put_source_rules(&workspace, &name, &requested)
+    })
+    .await?;
+    Ok(with_detail(ok(json!({ "rules": rules })), detail))
 }
 
 #[derive(serde::Deserialize)]

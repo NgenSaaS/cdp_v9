@@ -41,6 +41,7 @@ pub mod quality;
 pub mod quarantine;
 pub mod queue;
 pub mod registry;
+pub mod rules;
 pub mod runs;
 pub mod schedule;
 pub mod sources;
@@ -432,6 +433,20 @@ ALTER TABLE {s}.customer_rejects
     ADD COLUMN closed_at timestamptz;
 CREATE UNIQUE INDEX customer_rejects_record ON {s}.customer_rejects (workspace, source, profile_id)
     WHERE profile_id <> '';
+",
+    // Rules switched on for a source (E22-3).
+    r"
+CREATE TABLE {s}.source_rules (
+    workspace text NOT NULL,
+    source text NOT NULL,
+    rule text NOT NULL,
+    PRIMARY KEY (workspace, source, rule)
+);
+ALTER TABLE {s}.source_rules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.source_rules FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.source_rules
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 
