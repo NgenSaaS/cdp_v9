@@ -218,7 +218,67 @@ fn consent_leaf(spec: &Value, ctx: &mut Ctx) -> Result<String, Diagnostic> {
     ))
 }
 
+/// `{"event": {"type": "order", "within_days": 30, "count": {"op": "gte", "value": 2}}}`:
+/// how many times the customer did something in the last N days. With no
+/// `count` it means at least once; "did not" is `{"op": "eq", "value": 0}`.
+fn event_leaf(spec: &Value, ctx: &mut Ctx) -> Result<String, Diagnostic> {
+    let obj = spec
+        .as_object()
+        .ok_or_else(|| invalid("event: expected an object"))?;
+    if let Some(k) = obj
+        .keys()
+        .find(|k| !["type", "within_days", "count"].contains(&k.as_str()))
+    {
+        return Err(invalid(format!("event: unknown key '{k}'")));
+    }
+    let kind = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|k| crate::events::valid_kind(k))
+        .ok_or_else(|| invalid("event: type is 1-64 characters from a-z, 0-9, '_', '.', '-'"))?;
+    let days = obj
+        .get("within_days")
+        .and_then(Value::as_i64)
+        .filter(|d| (1..=365).contains(d))
+        .ok_or_else(|| invalid("event: within_days is a whole number from 1 to 365"))?;
+    let (op, wanted) = match obj.get("count") {
+        None => (">=", 1_i64),
+        Some(c) => {
+            let operator = match c.get("op").and_then(Value::as_str) {
+                Some("eq") => "=",
+                Some("ne") => "<>",
+                Some("gt") => ">",
+                Some("gte") => ">=",
+                Some("lt") => "<",
+                Some("lte") => "<=",
+                _ => return Err(invalid("event: count.op is eq, ne, gt, gte, lt or lte")),
+            };
+            let value = c
+                .get("value")
+                .and_then(Value::as_i64)
+                .filter(|v| (0..=1_000_000).contains(v))
+                .ok_or_else(|| invalid("event: count.value is a whole number from 0 to 1000000"))?;
+            (operator, value)
+        }
+    };
+    let k = ctx.bind(Param::Text(kind.to_owned()), "text");
+    #[allow(clippy::cast_precision_loss)] // 1 to 365 is exact
+    let d = ctx.bind(Param::Number(days as f64), "float8");
+    #[allow(clippy::cast_precision_loss)] // 0 to 1,000,000 is exact
+    let n = ctx.bind(Param::Number(wanted as f64), "float8");
+    Ok(format!(
+        "((SELECT count(*) FROM {{s}}.customer_events e WHERE e.workspace = customer_profiles.workspace AND e.profile_id = customer_profiles.profile_id AND e.kind = {k} AND e.ts >= now() - ({d} * interval '1 day')) {op} {n})"
+    ))
+}
+
 fn leaf(obj: &serde_json::Map<String, Value>, ctx: &mut Ctx) -> Result<String, Diagnostic> {
+    if let Some(spec) = obj.get("event") {
+        return if obj.len() == 1 {
+            event_leaf(spec, ctx)
+        } else {
+            Err(invalid("a behaviour condition has only an 'event' key"))
+        };
+    }
     if let Some(spec) = obj.get("consent") {
         return if obj.len() == 1 {
             consent_leaf(spec, ctx)
@@ -626,6 +686,40 @@ mod tests {
 
     fn refused(f: &Value, reveal: bool) -> String {
         format!("{:?}", compile(f, reveal, 1).unwrap_err())
+    }
+
+    #[test]
+    fn behaviour_conditions_bind_every_value_and_refuse_bad_ones() {
+        let c = ok(
+            &json!({"event": {"type": "order", "within_days": 30, "count": {"op": "gte", "value": 2}}}),
+        );
+        assert!(c.sql.contains("customer_events") && c.sql.contains(">="));
+        assert_eq!(c.params.len(), 3);
+        assert!(
+            !c.sql.contains("order"),
+            "the event type is bound, not written into the SQL"
+        );
+        let never = ok(
+            &json!({"event": {"type": "order", "within_days": 7, "count": {"op": "eq", "value": 0}}}),
+        );
+        assert!(never.sql.contains(" = $"));
+        assert!(
+            ok(&json!({"event": {"type": "login", "within_days": 1}}))
+                .sql
+                .contains(">=")
+        );
+        for bad in [
+            json!({"event": {"type": "order"}}),
+            json!({"event": {"type": "order", "within_days": 0}}),
+            json!({"event": {"type": "order", "within_days": 366}}),
+            json!({"event": {"type": "Order; DROP", "within_days": 3}}),
+            json!({"event": {"type": "order", "within_days": 3, "count": {"op": "like", "value": 1}}}),
+            json!({"event": {"type": "order", "within_days": 3, "count": {"op": "eq", "value": -1}}}),
+            json!({"event": {"type": "order", "within_days": 3, "extra": 1}}),
+            json!({"event": {"type": "order", "within_days": 3}, "field": "city"}),
+        ] {
+            assert!(compile(&bad, false, 1).is_err(), "{bad}");
+        }
     }
 
     #[test]
