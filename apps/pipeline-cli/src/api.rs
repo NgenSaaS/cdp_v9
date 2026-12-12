@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 111] = [
+pub const ROUTES: [Route; 113] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -397,6 +397,13 @@ pub const ROUTES: [Route; 111] = [
         Some("backfill.request"),
     ),
     route("get", "/v1/backfills", Permission::Read, None),
+    route(
+        "post",
+        "/v1/customers/{id}/erase",
+        Permission::Erase,
+        Some("customer.erase"),
+    ),
+    route("get", "/v1/erasures", Permission::Audit, None),
     route("get", "/v1/quality/profile", Permission::Read, None),
     route(
         "post",
@@ -742,6 +749,8 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/identity/merges/{id}/unmerge", post(unmerge))
         .route("/v1/exports", get(list_exports).post(create_export))
         .route("/v1/backfills", get(list_backfills).post(request_backfill))
+        .route("/v1/customers/{id}/erase", post(erase_customer))
+        .route("/v1/erasures", get(list_erasures))
         .route("/v1/quality/profile", get(quality_profile))
         .route("/v1/backfills/{id}/decision", post(decide_backfill))
         .route("/v1/exports/{id}", get(get_export))
@@ -3441,6 +3450,44 @@ async fn quality_profile(
         c.profile_attributes(&workspace, sample)
     })
     .await?))
+}
+
+/// Erases a customer from every store (E16-9). The body repeats the id and gives a reason.
+async fn erase_customer(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-ERA-001")?;
+    let text = |k: &str| {
+        d.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (confirm, reason) = (text("confirm"), text("reason"));
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    let out = with_control(&state, move |c| {
+        c.erase_customer(&ws, &id, &confirm, &me, &reason)
+    })
+    .await?;
+    // The audit entry names the erasure, never the id.
+    let detail = format!("{workspace}: erasure {}", out["erasure_id"]);
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn list_erasures(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(50);
+    let out = with_control(&state, move |c| c.erasures(&workspace, limit)).await?;
+    Ok(ok(json!({ "erasures": out })))
 }
 
 async fn list_backfills(

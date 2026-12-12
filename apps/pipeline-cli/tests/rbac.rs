@@ -443,7 +443,28 @@ mod database {
             Some(&token("admin")),
         )
         .await;
-        let entries = log.as_array().unwrap();
+        // The log grows with every route this test calls and one page holds 500 entries, so the
+        // actions asserted on below are fetched by name as well.
+        let mut all = log.as_array().unwrap().clone();
+        for action in [
+            "pipeline.register",
+            "run.trigger",
+            "audit.read",
+            "run.cancel",
+        ] {
+            let (_, more) = call(
+                &app,
+                "GET",
+                &format!("/v1/audit?limit=500&action={action}"),
+                "",
+                Some(&token("admin")),
+            )
+            .await;
+            all.extend(more.as_array().unwrap().iter().cloned());
+        }
+        all.sort_by_key(|e| std::cmp::Reverse(e["id"].as_i64().unwrap_or(0)));
+        all.dedup_by_key(|e| e["id"].as_i64().unwrap_or(0));
+        let entries = &all;
         let has = |actor: &str, action: &str, outcome: &str| {
             entries
                 .iter()
