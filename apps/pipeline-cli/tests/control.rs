@@ -387,7 +387,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
         versions,
         [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27, 28, 29, 30
+            25, 26, 27, 28, 29, 30, 31
         ]
     );
     drop_schema(&url, &schema);

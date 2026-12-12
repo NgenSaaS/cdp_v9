@@ -783,6 +783,10 @@ CREATE TABLE {s}.backfill_requests (
 );
 CREATE INDEX backfill_requests_recent ON {s}.backfill_requests (id DESC);
 ",
+    // 31: which run loaded a source record (E24-9), so an attribute's lineage can open the run.
+    r"
+ALTER TABLE {s}.customer_records ADD COLUMN job_id bigint;
+",
 ];
 
 impl Control {
