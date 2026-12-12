@@ -1,0 +1,35 @@
+{
+  "seconds": 240.0,
+  "threads": 4,
+  "batch": 200,
+  "requests": 41914,
+  "events_sent": 8382800,
+  "accepted": 8382800,
+  "duplicates": 0,
+  "errors": 0,
+  "events_per_second": 34925.4,
+  "latency_ms": {
+    "p50": 21.7,
+    "p95": 30.9,
+    "p99": 39.3,
+    "max": 639.4,
+    "mean": 22.6
+  },
+  "resend_first_batches": {
+    "accepted": 0,
+    "duplicates": 800
+  },
+  "monitor_total_events": {
+    "accepted": 9278800,
+    "batches": 46402,
+    "duplicates": 1600,
+    "invalid_batches": 0,
+    "rate_limited": 0
+  },
+  "checks": {
+    "every_event_accounted_for": true,
+    "resend_was_idempotent": true,
+    "no_errors": true
+  },
+  "first_errors": []
+}
