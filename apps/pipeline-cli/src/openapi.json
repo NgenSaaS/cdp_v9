@@ -3156,6 +3156,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Only events from this source",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {

@@ -42,6 +42,10 @@ def seed():
         {"id": "smoke2", "attributes": {"city": "Pune", "lifetime_value": 9}},
         {"id": "smoke-erase", "attributes": {"city": "Oslo"}},
     ]})
+    api("POST", f"/v1/events?workspace={WS}", {"events": [
+        {"profile_id": "smoke1", "type": "visit", "source": "shop", "properties": {}},
+        {"profile_id": "smoke1", "type": "visit", "source": "app", "properties": {}},
+    ]})
     api("PUT", f"/v1/segments/pune?workspace={WS}",
         {"definition": {"filter": {"field": "city", "op": "eq", "value": "Pune"}}})
     api("POST", f"/v1/segments/pune/publish?workspace={WS}", {})
@@ -279,6 +283,16 @@ def main():
         open_page("customer/smoke1", "h3:text-is('Change history')")
         page.get_by_text("profile created").first.wait_for(timeout=15000)
         check(True, "customer: the profile tab lists its change history")
+
+        # Timeline: the source filter is applied by the server.
+        open_page("customer/smoke1", "button[role=tab]:text-is('Timeline')")
+        page.click("button[role=tab]:text-is('Timeline')")
+        page.wait_for_selector("input[aria-label='Source']")
+        page.locator("#view tr", has_text="shop").first.wait_for(timeout=15000)
+        page.fill("input[aria-label='Source']", "app")
+        page.click("button:text-is('Apply')")
+        page.wait_for_function("() => !/shop/.test(document.querySelector('#view').innerText) && /app/.test(document.querySelector('#view').innerText)", timeout=15000)
+        check(True, "timeline: the source filter is applied by the server")
 
         # Reprocess: the button reads the open failed records of a source again from it.
         open_page("quality/crm", "button:has-text('Reprocess from source')")

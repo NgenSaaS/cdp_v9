@@ -2089,6 +2089,8 @@ struct EventParams {
     /// Only this event type.
     #[serde(rename = "type")]
     kind: Option<String>,
+    /// Only events from this source.
+    source: Option<String>,
 }
 
 fn body_json(body: &str, code: &str) -> Result<Value, ApiError> {
@@ -2278,6 +2280,7 @@ async fn customer_events(
         before,
         after,
         kind: params.kind,
+        source: params.source,
         limit: params.limit.unwrap_or(100),
     };
     let limit = query.limit.clamp(1, 500);
