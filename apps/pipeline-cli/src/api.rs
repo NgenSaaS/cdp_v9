@@ -2272,16 +2272,24 @@ async fn customer_events(
     })))
 }
 
+#[derive(serde::Deserialize)]
+struct GraphParams {
+    workspace: Option<String>,
+    /// How far back to follow merges (1 to 4; default 1).
+    hops: Option<u32>,
+}
+
 /// The identity graph of one customer (E24-3).
 async fn customer_graph(
     State(state): State<Shared>,
     Path(id): Path<String>,
-    Query(params): Query<CustomerParams>,
+    Query(params): Query<GraphParams>,
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
+    let hops = params.hops.unwrap_or(1).clamp(1, 4);
     let found = with_control(&state, {
         let id = id.clone();
-        move |c| c.identity_graph(&workspace, &id)
+        move |c| c.identity_graph(&workspace, &id, hops)
     })
     .await?;
     found.map(ok).ok_or_else(|| {
