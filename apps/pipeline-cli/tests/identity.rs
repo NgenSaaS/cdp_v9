@@ -496,6 +496,81 @@ fn a_merge_can_be_undone_and_stays_undone() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn unmerge_hands_back_the_aliases_the_absorbed_profile_held() {
+    let Some(url) = database() else {
+        return;
+    };
+    let schema = format!("cdp_it_alias_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let ws = "acme";
+    c.resolve_record(ws, "crm", "1", &attrs(&[("email", "a@x.test")]))
+        .unwrap();
+    c.resolve_record(ws, "shop", "2", &attrs(&[("phone", "+44 20 7946 0958")]))
+        .unwrap();
+    // web:4 is its own profile until web:5 joins it to shop:2, so web:4 becomes an alias of shop:2.
+    c.resolve_record(ws, "web", "4", &attrs(&[("email", "b@x.test")]))
+        .unwrap();
+    c.resolve_record(
+        ws,
+        "web",
+        "5",
+        &attrs(&[("email", "b@x.test"), ("phone", "+44 20 7946 0958")]),
+    )
+    .unwrap();
+    // Then a bridge joins that cluster to crm:1; the first cluster is absorbed.
+    let r = c
+        .resolve_record(
+            ws,
+            "web",
+            "3",
+            &attrs(&[
+                ("email", "a@x.test"),
+                ("phone", "020 7946 0958"),
+                ("country", "GB"),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(c.identity_stats(ws).unwrap().profiles, 1, "{r:?}");
+    let who = c.identity_of(ws, "crm:1").unwrap().unwrap();
+    let merge = who["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["action"] == "merge" && d["absorbed"] == "shop:2")
+        .expect("shop:2 is absorbed by the bridge")
+        .clone();
+    let absorbed = merge["absorbed"].as_str().unwrap().to_owned();
+    let id = merge["id"].as_i64().unwrap();
+    let held: Vec<String> = who["aliases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_owned())
+        .collect();
+    assert!(held.contains(&absorbed), "{held:?}");
+    c.unmerge(ws, id, "ops", "wrong customer merged").unwrap();
+    // Every alias that pointed at the absorbed profile before the merge points at it again.
+    let back = c.identity_of(ws, &absorbed).unwrap().unwrap();
+    let back_aliases = back["aliases"].as_array().unwrap();
+    assert!(
+        back_aliases.iter().any(|a| a == "web:4"),
+        "the absorbed profile has its aliases back: {back:?}"
+    );
+    for a in back_aliases {
+        let a = a.as_str().unwrap();
+        assert_eq!(
+            c.resolve_alias(ws, a).unwrap().as_deref(),
+            Some(absorbed.as_str())
+        );
+    }
+    drop(c);
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
 fn the_graph_follows_merges_back_as_far_as_asked() {
     let Some(url) = std::env::var("CDP_IT_PG_URL")
         .ok()
