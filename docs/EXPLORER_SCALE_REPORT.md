@@ -59,7 +59,7 @@ build of the platform; the database does the work in these queries):
 
 Each index took 15 to 25 s to build here and about 0.4 to 0.5 GB at 10M (two per attribute, plus
 the stored column). Everything measured is under the 2 s target; a filter or sort on an attribute
-that has not been indexed is not, and the Explorer does not warn about it yet.
+that has not been indexed is not. The search response lists such attributes in `unindexed` once the table holds 100,000 profiles (the planner's estimate, all workspaces), and the Explorer shows them next to the result count.
 
 ## Write cost of indexed attributes
 

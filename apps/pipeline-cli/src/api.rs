@@ -1263,6 +1263,7 @@ async fn search_customers(
         "profiles": page.profiles.iter().map(control::customers::Profile::view).collect::<Vec<_>>(),
         "next": page.next,
         "total": page.total,
+        "unindexed": page.unindexed,
     })))
 }
 
