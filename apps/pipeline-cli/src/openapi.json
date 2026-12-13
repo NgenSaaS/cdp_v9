@@ -6978,6 +6978,19 @@
           }
         }
       }
+    },
+    "/v1/consent/import": {
+      "post": {
+        "summary": "Apply consent decisions from another system: up to 1000 rows of customer_id, purpose, status; a bad row is reported and the rest land",
+        "responses": {
+          "200": {
+            "description": "How many changed, how many were already so, and the rows refused with why"
+          },
+          "422": {
+            "description": "No rows, too many, or a bad source name"
+          }
+        }
+      }
     }
   },
   "components": {

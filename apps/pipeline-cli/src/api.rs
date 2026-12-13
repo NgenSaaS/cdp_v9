@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 136] = [
+pub const ROUTES: [Route; 137] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -368,6 +368,12 @@ pub const ROUTES: [Route; 136] = [
         Some("consent.change"),
     ),
     route("get", "/v1/customers/{id}/changes", Permission::Read, None),
+    route(
+        "post",
+        "/v1/consent/import",
+        Permission::CustomerWrite,
+        Some("consent.import"),
+    ),
     route(
         "get",
         "/v1/customers/{id}/aggregate",
@@ -830,6 +836,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/segments/{name}/history", get(segment_history))
         .route("/v1/customers/{id}/consent", get(customer_consent))
         .route("/v1/customers/{id}/consent/{purpose}", put(set_consent))
+        .route("/v1/consent/import", post(import_consent))
         .route("/v1/identity/stats", get(identity_stats))
         .route("/v1/sources/{name}/quality", get(source_quality))
         .route(
@@ -2722,6 +2729,59 @@ async fn set_consent(
     Ok(with_detail(
         ok(json!({ "purpose": purpose, "changed": changed })),
         detail,
+    ))
+}
+
+/// Applies consent decisions from another system (E24-4): one audited call, each row kept in
+/// the history with the source as its reason. A bad row is reported and the others still land.
+async fn import_consent(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-CUST-001")?;
+    let source = document
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("import")
+        .to_owned();
+    let text = |row: &Value, key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let rows: Vec<(String, String, String)> = document
+        .get("records")
+        .and_then(Value::as_array)
+        .map(|records| {
+            records
+                .iter()
+                .map(|r| {
+                    (
+                        text(r, "customer_id"),
+                        text(r, "purpose"),
+                        text(r, "status"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let workspace = workspace(params.workspace);
+    let actor = principal.subject;
+    let detail = format!("{workspace}: {} consent row(s) from {source}", rows.len());
+    let (changed, unchanged, errors) = with_control(&state, move |c| {
+        c.import_consent(&workspace, &actor, &source, &rows)
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({
+            "changed": changed,
+            "unchanged": unchanged,
+            "errors": errors.iter().map(|(row, message)| json!({ "row": row, "message": message })).collect::<Vec<_>>(),
+        })),
+        format!("{detail}: {changed} changed"),
     ))
 }
 
