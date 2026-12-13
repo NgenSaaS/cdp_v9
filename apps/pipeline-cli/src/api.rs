@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 146] = [
+pub const ROUTES: [Route; 147] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -123,6 +123,7 @@ pub const ROUTES: [Route; 146] = [
     route("get", "/v1/overview", Permission::Read, None),
     route("get", "/v1/sources", Permission::Read, None),
     route("get", "/v1/activity", Permission::Read, None),
+    route("post", "/v1/activity/seen", Permission::Read, None),
     route("post", "/v1/customers/search", Permission::Read, None),
     route("post", "/v1/customers/estimate", Permission::Read, None),
     route("post", "/v1/customers/sql", Permission::Read, None),
@@ -797,6 +798,7 @@ pub fn router(options: &ApiOptions) -> Router {
             get(source).put(put_source).delete(delete_source),
         )
         .route("/v1/activity", get(activity_feed))
+        .route("/v1/activity/seen", post(activity_seen))
         .route("/v1/customers/search", post(search_customers))
         .route("/v1/customers/estimate", post(estimate_customers))
         .route("/v1/customers/sql", post(customers_sql))
@@ -1992,13 +1994,27 @@ async fn delete_source(
 /// Recent happenings: audit, failed syncs, quarantined records (E17-7).
 async fn activity_feed(
     State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
     Query(params): Query<AuditParams>,
     Query(w): Query<SourceParams>,
 ) -> ApiResult {
     let workspace = workspace(w.workspace);
     let limit = usize::try_from(params.limit.unwrap_or(30).clamp(1, 200)).unwrap_or(30);
-    let items = with_control(&state, move |c| c.activity(&workspace, limit)).await?;
-    Ok(ok(json!({ "items": items })))
+    let subject = principal.subject;
+    let feed = with_control(&state, move |c| c.activity_for(&workspace, &subject, limit)).await?;
+    Ok(ok(feed))
+}
+
+/// Marks the feed as seen by the caller, so only newer items count as unread.
+async fn activity_seen(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(w): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(w.workspace);
+    let subject = principal.subject;
+    let at = with_control(&state, move |c| c.mark_activity_seen(&workspace, &subject)).await?;
+    Ok(ok(json!({ "seen_at": at.to_rfc3339() })))
 }
 
 async fn sources_health(

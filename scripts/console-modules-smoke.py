@@ -250,6 +250,13 @@ def main():
                                timeout=15000)
         check(True, "exports: pending export approved")
 
+        # Activity feed: new items are counted and one click marks them seen.
+        open_page("overview", "#feed-unread")
+        check("new" in page.locator("#feed-unread").inner_text(), "overview: the feed counts what is new")
+        page.click("#feed-seen")
+        page.wait_for_selector("#feed-unread", state="detached", timeout=15000)
+        check(True, "overview: marking the feed seen clears the count")
+
         # Write keys: a key limited to one event type is created, shown once and listed.
         open_page("ingestion", "#write-keys")
         page.fill("input[aria-label='Key name']", "smoke-web")
