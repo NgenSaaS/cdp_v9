@@ -354,6 +354,14 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             }
         }
         queued += tick.queued.len();
+        match control.snapshot_due_quality() {
+            Ok(done) => {
+                for (workspace, source) in done {
+                    eprintln!("quality snapshot kept for {workspace}/{source}");
+                }
+            }
+            Err(error) => eprintln!("warning: could not snapshot quality: {error}"),
+        }
         match control.recover_exports() {
             Ok(again) => {
                 for (workspace, id) in again {

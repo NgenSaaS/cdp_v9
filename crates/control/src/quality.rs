@@ -138,6 +138,128 @@ impl Control {
     }
 }
 
+/// Snapshots kept per source; older ones are dropped.
+const KEEP_SNAPSHOTS: i64 = 400;
+/// The scheduler takes a snapshot of a source this often.
+const SNAPSHOT_HOURS: i64 = 24;
+
+impl Control {
+    /// Stores the source's quality scores now, so a trend can be drawn (E22-2). The snapshot
+    /// holds scores and counts only. It keeps the newest 400 per source.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name; a database diagnostic.
+    pub fn snapshot_quality(&mut self, workspace: &str, source: &str) -> Result<Value, Diagnostic> {
+        let scores = self.quality(workspace, source)?;
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("keep quality snapshot", &e);
+        let overall = scores["overall"].as_f64();
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {s}.quality_history (workspace, source, overall, scores) VALUES ($1, $2, $3, $4)"
+                ),
+                &[&workspace, &source, &overall, &scores],
+            )
+            .map_err(db)?;
+        self.client
+            .execute(
+                &format!(
+                    "DELETE FROM {s}.quality_history WHERE workspace = $1 AND source = $2
+                       AND id NOT IN (SELECT id FROM {s}.quality_history WHERE workspace = $1 AND source = $2
+                                      ORDER BY id DESC LIMIT {KEEP_SNAPSHOTS})"
+                ),
+                &[&workspace, &source],
+            )
+            .map_err(db)?;
+        Ok(scores)
+    }
+
+    /// Snapshots every source that has none from the last day. Only the scheduler calls this,
+    /// since it lists every workspace's sources. Returns the `(workspace, source)` pairs done;
+    /// a source that fails is skipped and the next pass tries it again.
+    ///
+    /// # Errors
+    /// A database diagnostic while listing the sources.
+    pub fn snapshot_due_quality(&mut self) -> Result<Vec<(String, String)>, Diagnostic> {
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("list sources to snapshot", &e);
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'on', false)", &[])
+            .map_err(db)?;
+        let due = self.client.query(
+            &format!(
+                "SELECT d.workspace, d.name FROM {s}.data_sources d
+                 WHERE NOT EXISTS (SELECT 1 FROM {s}.quality_history h
+                                   WHERE h.workspace = d.workspace AND h.source = d.name
+                                     AND h.taken_at > now() - make_interval(hours => {SNAPSHOT_HOURS}))"
+            ),
+            &[],
+        );
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'off', false)", &[])
+            .map_err(db)?;
+        let mut done = Vec::new();
+        for r in due.map_err(db)? {
+            let (workspace, source): (String, String) = (r.get(0), r.get(1));
+            if self.snapshot_quality(&workspace, &source).is_ok() {
+                done.push((workspace, source));
+            }
+        }
+        Ok(done)
+    }
+
+    /// The stored snapshots of a source, newest first: when, the overall score and each
+    /// dimension's score. No counts of customers, no values.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name; a database diagnostic.
+    pub fn quality_history(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        limit: i64,
+    ) -> Result<Vec<Value>, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(source) {
+            return Err(Diagnostic::invalid(
+                "source",
+                "workspace and source: lower-case letters, digits, '-' or '_'",
+            )
+            .with_code("PLAT-DSRC-001"));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let limit = limit.clamp(1, KEEP_SNAPSHOTS);
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT taken_at, overall, scores FROM {s}.quality_history
+                     WHERE workspace = $1 AND source = $2 ORDER BY id DESC LIMIT $3"
+                ),
+                &[&workspace, &source, &limit],
+            )
+            .map_err(|e| db_error("read quality history", &e))?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let taken: chrono::DateTime<chrono::Utc> = r.get(0);
+                let scores: Value = r.get(2);
+                let dim = |name: &str| scores["dimensions"][name]["score"].clone();
+                json!({
+                    "taken_at": taken.to_rfc3339(),
+                    "overall": r.get::<_, Option<f64>>(1),
+                    "validity": dim("validity"),
+                    "completeness": dim("completeness"),
+                    "uniqueness": dim("uniqueness"),
+                    "consistency": dim("consistency"),
+                    "freshness": dim("freshness"),
+                })
+            })
+            .collect())
+    }
+}
+
 /// The most runs one results call returns.
 const MAX_RUNS: i64 = 100;
 

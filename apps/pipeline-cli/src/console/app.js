@@ -1688,7 +1688,41 @@ async function qualityView(name) {
     h('p', { class: 'mute' }, 'Failed values are kept masked, so a fix is made at the source. Reprocess reads the open records again from there.'),
     h('div', { class: 'row' }, statusPick, engineer ? noteBox : null, engineer ? h('button', { class: 'primary', onclick: reprocess }, 'Reprocess from source') : null), failedBox)));
   await drawFailed();
+  view.append(await scoreHistoryPanel(name, engineer));
   view.append(await resultsPanel(name));
+}
+
+// The quality score over time: a snapshot a day, and one on request (E22-2).
+async function scoreHistoryPanel(source, engineer) {
+  const box = h('div', {});
+  const base = '/v1/sources/' + encodeURIComponent(source) + '/quality/';
+  const draw = async () => {
+    try {
+      const r = await get(ws(base + 'history?limit=30'));
+      const shots = r.snapshots;
+      if (!shots.length) { box.replaceChildren(h('div', { class: 'empty' }, 'No snapshots yet. One is taken each day, or take one now.')); return; }
+      const points = shots.filter((x) => x.overall != null).reverse();
+      const chart = svgEl('svg', { viewBox: '0 0 300 70', width: '100%', role: 'img', 'aria-label': 'Overall quality score over time' });
+      if (points.length > 1) {
+        const x = (i) => 6 + (i * 288) / (points.length - 1);
+        const y = (v) => 64 - v * 58;
+        chart.append(svgEl('line', { x1: 6, y1: y(1), x2: 294, y2: y(1), class: 'edge' }));
+        chart.append(svgEl('polyline', { points: points.map((p, i) => x(i) + ',' + y(p.overall)).join(' '), fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
+      }
+      box.replaceChildren(
+        points.length > 1 ? chart : h('p', { class: 'mute' }, 'A trend needs two snapshots.'),
+        table(['Taken', 'Overall', 'Validity', 'Completeness', 'Uniqueness', 'Consistency', 'Freshness'], shots.slice(0, 10).map((x) => ({ cells: [
+          when(x.taken_at), pct(x.overall), pct(x.validity), pct(x.completeness), pct(x.uniqueness), pct(x.consistency), pct(x.freshness)] }))));
+    } catch (e) { box.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  const take = async (e) => {
+    e.target.disabled = true;
+    try { await post(ws(base + 'snapshot'), ''); await draw(); } catch (err) { box.replaceChildren(h('div', { class: 'error' }, err.message)); }
+    e.target.disabled = false;
+  };
+  await draw();
+  return h('div', { class: 'pn' }, h('h3', {}, 'Score history'), h('div', { class: 'pb' },
+    engineer ? h('div', { class: 'row' }, h('button', { onclick: take }, 'Take a snapshot now')) : null, box));
 }
 
 // Rule outcomes run by run, with a filter by rule and the trend of each rule (E22-1).

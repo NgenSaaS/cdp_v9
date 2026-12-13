@@ -6877,6 +6877,32 @@
           }
         }
       }
+    },
+    "/v1/sources/{name}/quality/history": {
+      "get": {
+        "summary": "Stored quality snapshots of a source, newest first (scores per dimension, no values)",
+        "responses": {
+          "200": {
+            "description": "Snapshots"
+          },
+          "404": {
+            "description": "No such source"
+          }
+        }
+      }
+    },
+    "/v1/sources/{name}/quality/snapshot": {
+      "post": {
+        "summary": "Take a quality snapshot of a source now (the scheduler takes one a day)",
+        "responses": {
+          "200": {
+            "description": "The scores stored"
+          },
+          "404": {
+            "description": "No such source"
+          }
+        }
+      }
     }
   },
   "components": {
