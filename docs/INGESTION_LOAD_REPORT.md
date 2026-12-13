@@ -44,6 +44,28 @@ request (a partition being created); the 240 s soak's worst request was 639 ms.
   mixed read load while ingesting, and no profile-store writes.
 * The 10 million profile targets (E16-3, E23-7) are not measured here.
 
+## Release build, 13 December 2026
+
+The same script against a **release** build (`cargo build --release -p pipeline-cli`), same
+machine (2 shared vCPUs, 8 GB, PostgreSQL local), 4 threads, 200 events per request. The raw
+result is `benchmarks/results/ingest-soak-release-2026-12-13.json`.
+
+| Measure | Debug (12 Dec) | Release (13 Dec) |
+|---|---|---|
+| Duration | 240 s | 240 s (after a 30 s warm-up of 52,419 events/s) |
+| Events accepted | 8,382,800 | **12,170,000** (0 errors, 0 duplicates, 0 rate-limited) |
+| Throughput | 34,925 events/s | **50,706 events/s** |
+| p50 / p95 / p99 | 21.7 / 30.9 / 39.3 ms | **15.0 / 21.1 / 24.4 ms** |
+| Worst request | 639 ms | 251.8 ms |
+| Re-send of 4 first batches | 800 duplicates | 800 duplicates |
+| API peak memory (VmHWM, sampled each minute) | 87 MB | **36 MB** |
+
+Every event was accounted for, the re-send was recognised as duplicates and the monitor
+totals matched the client's count. The run was held to four minutes because the disk had 6 GB
+free and 12 million events take about 3.3 GB: this is still **minutes, not a soak of hours**,
+and the other limits above (one node, no failover, no mixed read load, no streaming source,
+no weeks of partition rotation) still stand.
+
 ## Repeat it
 
 ```
