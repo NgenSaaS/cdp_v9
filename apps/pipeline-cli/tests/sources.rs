@@ -852,6 +852,45 @@ fn failed_records_are_read_again_from_the_source_and_a_fix_there_lands() {
         "{text}"
     );
 
+    // Resolution on promote is a setting of the workspace: off by default, per workspace, and
+    // a promote call that says ?resolve= still decides for itself.
+    let (_, off) = call(a, "GET", "/v1/identity/settings?workspace=acme", None);
+    assert_eq!(off["resolve_on_promote"], false);
+    let (status, _) = call(
+        a,
+        "PUT",
+        "/v1/identity/settings?workspace=acme",
+        Some(&json!({ "resolve_on_promote": true })),
+    );
+    assert_eq!(status, 200);
+    let (_, on) = call(a, "GET", "/v1/identity/settings?workspace=acme", None);
+    assert_eq!(on["resolve_on_promote"], true);
+    let (_, other) = call(a, "GET", "/v1/identity/settings?workspace=other", None);
+    assert_eq!(other["resolve_on_promote"], false);
+    let (status, _) = call(
+        a,
+        "PUT",
+        "/v1/identity/settings?workspace=acme",
+        Some(&json!({ "resolve_on_promote": "yes" })),
+    );
+    assert_eq!(status, 422);
+    sql(
+        &url,
+        &format!(
+            "INSERT INTO {schema}.customer_landing_acme_crm (profile_id, email) VALUES ('7', 'gus@example.test')"
+        ),
+    );
+    let (_, promoted) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/promote?workspace=acme",
+        None,
+    );
+    assert!(
+        promoted.get("merged").is_some(),
+        "the setting resolved it: {promoted}"
+    );
+
     // A source that does not exist is a 404, and a missing source name is refused.
     let (status, _) = call(
         a,

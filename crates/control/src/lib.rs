@@ -918,6 +918,21 @@ CREATE POLICY workspace_isolation ON {s}.match_labels
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // 36: identity settings per workspace (E21-3). Whether a promotion resolves rows into
+    // clusters is a choice of the workspace, not of each call.
+    "
+CREATE TABLE {s}.identity_settings (
+    workspace text PRIMARY KEY,
+    resolve_on_promote boolean NOT NULL DEFAULT false,
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE {s}.identity_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.identity_settings FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.identity_settings
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {

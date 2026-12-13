@@ -424,6 +424,34 @@ fn a_merge_can_be_undone_and_stays_undone() {
         .expect("the merge is logged");
     let id = merge["id"].as_i64().unwrap();
 
+    // Events recorded under either id are on the survivor's timeline (read through the alias),
+    // and each profile gets its own back after an unmerge.
+    let event = |profile: &str, id: &str| control::events::EventInput {
+        id: Some(id.to_owned()),
+        profile_id: profile.to_owned(),
+        kind: "visit".to_owned(),
+        ts: Some(chrono::Utc::now()),
+        properties: json!({}),
+        source: None,
+    };
+    c.append_events(ws, &[event("crm:1", "own"), event("shop:2", "absorbed")])
+        .unwrap();
+    let timeline = |c: &mut Control, who: &str| -> Vec<String> {
+        let q = control::events::EventQuery {
+            limit: 50,
+            ..Default::default()
+        };
+        let mut ids: Vec<String> = c
+            .profile_events(ws, who, &q)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(timeline(&mut c, "crm:1"), ["absorbed", "own"]);
+
     // A short reason and an unknown merge are refused.
     assert!(c.unmerge(ws, id, "ops", "no").is_err());
     assert!(
@@ -438,6 +466,8 @@ fn a_merge_can_be_undone_and_stays_undone() {
     assert_eq!(shop.attributes["city"], "Oslo");
     let crm = c.profile(ws, "crm:1").unwrap().unwrap();
     assert_eq!(crm.attributes["city"], "Rome");
+    assert_eq!(timeline(&mut c, "crm:1"), ["own"]);
+    assert_eq!(timeline(&mut c, "shop:2"), ["absorbed"]);
     assert_eq!(c.identity_stats(ws).unwrap().profiles, 2);
     // The decision log says so, and it cannot be done twice.
     let who = c.identity_of(ws, "crm:1").unwrap().unwrap();

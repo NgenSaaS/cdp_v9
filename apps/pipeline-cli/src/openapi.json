@@ -6853,6 +6853,30 @@
           }
         }
       }
+    },
+    "/v1/identity/settings": {
+      "get": {
+        "summary": "Whether promoting a source resolves rows into identity clusters for this workspace",
+        "tags": [
+          "Identity"
+        ],
+        "responses": {
+          "200": {
+            "description": "resolve_on_promote"
+          }
+        }
+      },
+      "put": {
+        "summary": "Turn resolution on promote on or off for the workspace (audited identity.settings); a promote call with ?resolve= still overrides it",
+        "tags": [
+          "Identity"
+        ],
+        "responses": {
+          "200": {
+            "description": "The new setting"
+          }
+        }
+      }
     }
   },
   "components": {
