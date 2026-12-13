@@ -41,6 +41,7 @@ def seed():
         {"id": "smoke1", "attributes": {"city": "Pune", "lifetime_value": 5}},
         {"id": "smoke2", "attributes": {"city": "Pune", "lifetime_value": 9}},
         {"id": "smoke-erase", "attributes": {"city": "Oslo"}},
+        {"id": "smoke-mail", "attributes": {"email": "findme@smoke.test"}},
     ]})
     api("POST", f"/v1/events?workspace={WS}", {"events": [
         {"profile_id": "smoke1", "type": "visit", "source": "shop", "properties": {}},
@@ -249,6 +250,22 @@ def main():
         page.wait_for_function("() => !document.querySelector('#view').innerText.includes('awaiting approval')",
                                timeout=15000)
         check(True, "exports: pending export approved")
+
+        # Jump palette: a customer is found by exact id or by the start of an id; personal data such as an
+        # email is not searchable there, and the list never shows it.
+        open_page("overview", "#srch")
+        for typed, expect in [("smoke2", "smoke2"), ("smoke-m", "smoke-mail")]:
+            page.click("#srch")
+            page.fill("#cmdq", typed)
+            page.wait_for_selector(f"#cmdl li:has-text('{expect}')", timeout=15000)
+            listing = page.locator("#cmdl").inner_text()
+            check("findme@smoke.test" not in listing, f"palette: {typed!r} finds {expect} and shows no email")
+            page.keyboard.press("Escape")
+        page.click("#srch")
+        page.fill("#cmdq", "findme@smoke.test")
+        page.wait_for_timeout(1500)
+        check("smoke-mail" not in page.locator("#cmdl").inner_text(), "palette: an email finds no customer")
+        page.keyboard.press("Escape")
 
         # Activity feed: new items are counted and one click marks them seen.
         open_page("overview", "#feed-unread")

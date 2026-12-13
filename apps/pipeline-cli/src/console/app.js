@@ -548,10 +548,20 @@ async function jumpTargets(query) {
   const found = all.filter((t) => !q || t.label.toLowerCase().includes(q)).slice(0, 12);
   // A customer id is looked up exactly (masked read, no reveal); a 404 or 403 simply adds nothing.
   if (q.length >= 3 && !/\s/.test(q) && can('viewer')) {
+    let exact = null;
     try {
       const c = await get(ws('/v1/customers/' + encodeURIComponent(query.trim())));
-      if (c && c.id) found.unshift({ label: c.id, href: '#/customer/' + encodeURIComponent(c.id), hint: 'Customer' });
+      if (c && c.id) exact = c.id;
     } catch (e) { /* not found, or not allowed */ }
+    if (exact) found.unshift({ label: exact, href: '#/customer/' + encodeURIComponent(exact), hint: 'Customer' });
+    // Otherwise search by the start of an id. Results are the masked profiles the API returns, so the
+    // palette shows an id and never a personal value. Personal data (email, name) is not searchable here.
+    else {
+      try {
+        const page = await post(ws('/v1/customers/search'), JSON.stringify({ filter: { id_starts_with: query.trim() }, limit: 5 }));
+        page.profiles.slice().reverse().forEach((c) => found.unshift({ label: c.id, href: '#/customer/' + encodeURIComponent(c.id), hint: 'Customer' }));
+      } catch (e) { /* not allowed */ }
+    }
   }
   return found;
 }
