@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 131] = [
+pub const ROUTES: [Route; 133] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -375,6 +375,18 @@ pub const ROUTES: [Route; 131] = [
     ),
     route("get", "/v1/identity/stats", Permission::Read, None),
     route("get", "/v1/sources/{name}/quality", Permission::Read, None),
+    route(
+        "get",
+        "/v1/sources/{name}/quality/history",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "post",
+        "/v1/sources/{name}/quality/snapshot",
+        Permission::SourceManage,
+        Some("quality.snapshot"),
+    ),
     route("get", "/v1/ingestion/monitor", Permission::Read, None),
     route("get", "/v1/write-keys", Permission::SourceManage, None),
     route(
@@ -806,6 +818,14 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/{id}/consent/{purpose}", put(set_consent))
         .route("/v1/identity/stats", get(identity_stats))
         .route("/v1/sources/{name}/quality", get(source_quality))
+        .route(
+            "/v1/sources/{name}/quality/history",
+            get(source_quality_history),
+        )
+        .route(
+            "/v1/sources/{name}/quality/snapshot",
+            post(source_quality_snapshot),
+        )
         .route("/v1/ingestion/monitor", get(ingestion_monitor))
         .route(
             "/v1/write-keys",
@@ -3363,6 +3383,49 @@ async fn source_quality(
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
     let scores = with_control(&state, move |c| c.quality(&workspace, &name)).await?;
+    Ok(ok(scores))
+}
+
+#[derive(serde::Deserialize)]
+struct HistoryParams {
+    workspace: Option<String>,
+    limit: Option<i64>,
+}
+
+/// The stored quality snapshots of a source, newest first (E22-2).
+async fn source_quality_history(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<HistoryParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(30);
+    let snapshots = with_control(&state, move |c| {
+        if c.source(&workspace, &name)?.is_none() {
+            return Err(Diagnostic::invalid("source", format!("no source '{name}'"))
+                .with_code("PLAT-CTL-003"));
+        }
+        c.quality_history(&workspace, &name, limit)
+    })
+    .await?;
+    Ok(ok(json!({ "snapshots": snapshots })))
+}
+
+/// Takes a quality snapshot of a source now, as the daily one would.
+async fn source_quality_snapshot(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let scores = with_control(&state, move |c| {
+        if c.source(&workspace, &name)?.is_none() {
+            return Err(Diagnostic::invalid("source", format!("no source '{name}'"))
+                .with_code("PLAT-CTL-003"));
+        }
+        c.snapshot_quality(&workspace, &name)
+    })
+    .await?;
     Ok(ok(scores))
 }
 

@@ -281,6 +281,12 @@ def main():
         page.wait_for_function("() => /Read \\d+ again from the source|error/i.test(document.querySelector('#view').innerText) || document.querySelector('#view .error')", timeout=15000)
         check(True, "quality: reprocess answers (a result line or a plain error)")
 
+        # Score history: a snapshot taken on request appears in the table.
+        page.get_by_text("Score history").wait_for(timeout=15000)
+        page.click("button:has-text('Take a snapshot now')")
+        page.wait_for_function("() => document.querySelector('#view .pn:has(h3) table') && [...document.querySelectorAll('#view h3')].some(h => h.textContent === 'Score history' && h.parentElement.querySelector('table'))", timeout=15000)
+        check(True, "quality: a snapshot on request shows in the score history")
+
         browser.close()
         if problems:
             raise SystemExit("script errors on the pages:\n" + "\n".join(problems))

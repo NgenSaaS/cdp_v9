@@ -942,6 +942,27 @@ CREATE POLICY workspace_isolation ON {s}.exports
     USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
 ",
+    // 38: quality scores kept over time (E22-2). One row per source per snapshot, only scores
+    // and counts. The scheduler may list every workspace's sources, to snapshot them; it
+    // can read them, not change them.
+    "
+CREATE TABLE {s}.quality_history (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    source text NOT NULL,
+    taken_at timestamptz NOT NULL DEFAULT now(),
+    overall double precision,
+    scores jsonb NOT NULL
+);
+CREATE INDEX quality_history_source ON {s}.quality_history (workspace, source, taken_at DESC);
+ALTER TABLE {s}.quality_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.quality_history FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.quality_history
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
+CREATE POLICY scheduler_lists_sources ON {s}.data_sources FOR SELECT
+    USING (current_setting('cdp.scheduler', true) = 'on');
+",
 ];
 
 impl Control {
