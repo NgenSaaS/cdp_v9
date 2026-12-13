@@ -321,6 +321,44 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
     assert_eq!(status, 200, "{plan}");
     assert_eq!(plan["mapping_version"], 1);
 
+    // A schedule without registering is refused; with it, the pipeline is in the registry with
+    // its next fire time, and asking again changes nothing.
+    let asked = |body: Value| {
+        call(
+            a,
+            "POST",
+            "/v1/sources/crm/ingestion/plan?workspace=acme",
+            Some(&body),
+        )
+    };
+    let (status, refused) = asked(
+        json!({ "id_column": "id", "mapping": mapping, "landing_secret": "landing", "schedule": {"cron": "0 * * * *"} }),
+    );
+    assert_eq!(status, 422, "{refused}");
+    let body = json!({ "id_column": "id", "mapping": mapping, "landing_secret": "landing",
+        "register": true, "schedule": {"cron": "0 * * * *", "timezone": "UTC"} });
+    let (status, scheduled) = asked(body.clone());
+    assert_eq!(status, 200, "{scheduled}");
+    assert_eq!(
+        scheduled["registered"]["name"], "ingest-acme-crm",
+        "{scheduled}"
+    );
+    assert_eq!(scheduled["registered"]["changed"], true, "{scheduled}");
+    assert!(
+        scheduled["registered"]["next_fire_at"].is_string(),
+        "{scheduled}"
+    );
+    let (status, listed) = call(a, "GET", "/v1/pipelines", None);
+    assert_eq!(status, 200);
+    assert!(listed.to_string().contains("ingest-acme-crm"), "{listed}");
+    let (_, again) = asked(body);
+    assert_eq!(again["registered"]["changed"], false, "{again}");
+    let (status, bad) = asked(
+        json!({ "id_column": "id", "mapping": mapping, "landing_secret": "landing",
+            "register": true, "schedule": {"cron": "not a cron"} }),
+    );
+    assert_eq!(status, 422, "{bad}");
+
     // Suggestions come from the names, types and values, and repeat none of them.
     let (status, suggestions) = call(
         a,
