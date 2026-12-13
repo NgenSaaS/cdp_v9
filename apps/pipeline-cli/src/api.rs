@@ -4240,10 +4240,22 @@ async fn list_erasures(
 }
 
 /// Whether a decision must come from someone other than the requester
-/// (`CDP_REQUIRE_SECOND_APPROVER=1`). Off by default, so a one-person
-/// installation can still approve its own requests.
-fn second_approver_required() -> bool {
-    std::env::var("CDP_REQUIRE_SECOND_APPROVER").is_ok_and(|v| v == "1")
+/// (`CDP_REQUIRE_SECOND_APPROVER`: `1` always, `0` never). Unset, it follows how people sign
+/// in: on when OIDC is configured (a team, so there is a second person), off with a single
+/// shared token (a one-person install must still be able to approve its own requests).
+fn second_approver_required(state: &ApiState) -> bool {
+    second_approver_default(
+        std::env::var("CDP_REQUIRE_SECOND_APPROVER").ok().as_deref(),
+        state.oidc.is_some(),
+    )
+}
+
+fn second_approver_default(setting: Option<&str>, oidc: bool) -> bool {
+    match setting {
+        Some("1") => true,
+        Some("0") => false,
+        _ => oidc,
+    }
 }
 
 fn own_request() -> ApiError {
@@ -4327,7 +4339,7 @@ async fn decide_backfill(
         )
     })?;
     let me = principal.subject;
-    if second_approver_required() {
+    if second_approver_required(&state) {
         let me = me.clone();
         let own = with_control(&state, move |c| {
             Ok(c.backfill_request(id)?["requested_by"] == me.as_str())
@@ -4384,7 +4396,7 @@ async fn decide_export(
         })?;
     let workspace = workspace(params.workspace);
     let me = principal.subject;
-    if second_approver_required() {
+    if second_approver_required(&state) {
         let (ws, me) = (workspace.clone(), me.clone());
         let own = with_control(&state, move |c| {
             Ok(c.export_job(&ws, id)?["requested_by"] == me.as_str())
@@ -5030,6 +5042,15 @@ async fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_second_approver_default_follows_how_people_sign_in() {
+        assert!(!super::second_approver_default(None, false));
+        assert!(super::second_approver_default(None, true));
+        assert!(super::second_approver_default(Some("1"), false));
+        assert!(!super::second_approver_default(Some("0"), true));
+        assert!(super::second_approver_default(Some("yes"), true));
+    }
+
     use super::*;
 
     #[test]
