@@ -706,7 +706,7 @@ async function customersView() {
   const kinds = {};
   model.forEach((a) => { kinds[a.name] = a; });
   const engineer = can('engineer');
-  const state = { conditions: [], sort: { field: 'profile_id', direction: 'asc' }, columns: ['city', 'country', 'lifetime_value', 'loyalty_tier'], cursor: null, rows: [], total: null };
+  const state = { mode: 'and', conditions: [], sort: { field: 'profile_id', direction: 'asc' }, columns: ['city', 'country', 'lifetime_value', 'loyalty_tier'], cursor: null, rows: [], total: null };
   const condBox = h('div', {});
   const out = h('div', {});
   const status = h('p', { class: 'mute', id: 'result-status' });
@@ -714,7 +714,7 @@ async function customersView() {
 
   const filterOf = () => {
     const parts = state.conditions.filter((c) => c.field && (c.op === 'is_null' || c.value !== '')).map((c) => ({ field: c.field, op: c.op, value: explorerValue(kinds[c.field].type, c.op, c.value) }));
-    return parts.length === 0 ? null : parts.length === 1 ? parts[0] : { and: parts };
+    return parts.length === 0 ? null : parts.length === 1 ? parts[0] : { [state.mode]: parts };
   };
   const definition = () => ({ filter: filterOf(), sort: state.sort.field === 'profile_id' && state.sort.direction === 'asc' ? null : state.sort });
 
@@ -776,6 +776,8 @@ async function customersView() {
     box.addEventListener('change', () => { state.columns = box.checked ? state.columns.concat(a.name) : state.columns.filter((x) => x !== a.name); paintResults(); });
     return h('label', { class: 'mute' }, box, ' ' + a.name);
   }));
+  const modePick = h('select', { 'aria-label': 'Match' }, [['and', 'Match all conditions'], ['or', 'Match any condition']].map(([v, l]) => h('option', { value: v }, l)));
+  modePick.addEventListener('change', () => { state.mode = modePick.value; });
   const addCondition = h('button', { onclick: () => { state.conditions.push({ field: 'country', op: 'eq', value: '' }); paintConditions(); } }, 'Add condition');
   const run = h('button', { class: 'primary', onclick: () => fetchPage(true) }, 'Search');
 
@@ -786,7 +788,9 @@ async function customersView() {
     const found = (await get(ws('/v1/searches'))).searches;
     savedBox.replaceChildren(found.length ? h('div', { class: 'row' }, found.map((s) => h('button', { onclick: () => {
       const d = s.definition;
-      const f = d.filter ? (d.filter.and || [d.filter]) : [];
+      state.mode = d.filter && d.filter.or ? 'or' : 'and';
+      modePick.value = state.mode;
+      const f = d.filter ? (d.filter.and || d.filter.or || [d.filter]) : [];
       state.conditions = f.filter((c) => kinds[c.field]).map((c) => ({ field: c.field, op: c.op, value: Array.isArray(c.value) ? c.value.join(', ') : String(c.value) }));
       state.sort = d.sort || { field: 'profile_id', direction: 'asc' };
       sortField.value = state.sort.field; sortDir.value = state.sort.direction;
@@ -823,7 +827,7 @@ async function customersView() {
 
   view.replaceChildren(h('h1', {}, 'Customer Explorer'),
     h('p', { class: 'lead' }, 'Find customers by what you know about them. Personal data stays masked, and personal fields can only be tested for being empty.'),
-    h('div', { class: 'pn' }, h('h3', {}, 'Filter'), h('div', { class: 'pb' }, condBox, h('div', { class: 'row' }, addCondition, h('span', { class: 'mute' }, 'Conditions combine with AND.')))),
+    h('div', { class: 'pn' }, h('h3', {}, 'Filter'), h('div', { class: 'pb' }, condBox, h('div', { class: 'row' }, addCondition, modePick))),
     h('div', { class: 'pn' }, h('h3', {}, 'Sort and columns'), h('div', { class: 'pb' }, h('div', { class: 'row' }, sortField, sortDir, run), colBox)),
     h('div', { class: 'pn' }, h('h3', {}, 'Saved searches'), h('div', { class: 'pb' }, savedBox,
       engineer ? h('div', { class: 'row' }, nameBox, h('label', { class: 'mute' }, shareBox, ' share'), save, saveMsg) : h('p', { class: 'mute' }, 'Saving a search needs the engineer role.'))),
@@ -1684,6 +1688,33 @@ async function qualityView(name) {
     h('p', { class: 'mute' }, 'Failed values are kept masked, so a fix is made at the source. Reprocess reads the open records again from there.'),
     h('div', { class: 'row' }, statusPick, engineer ? noteBox : null, engineer ? h('button', { class: 'primary', onclick: reprocess }, 'Reprocess from source') : null), failedBox)));
   await drawFailed();
+  view.append(await resultsPanel(name));
+}
+
+// Rule outcomes run by run, with a filter by rule and the trend of each rule (E22-1).
+async function resultsPanel(source) {
+  const pick = h('select', { 'aria-label': 'Rule' }, h('option', { value: '' }, 'All rules'));
+  const box = h('div', {});
+  const draw = async () => {
+    try {
+      const rule = pick.value ? '&rule=' + encodeURIComponent(pick.value) : '';
+      const r = await get(ws('/v1/quality/results?source=' + encodeURIComponent(source) + '&limit=10' + rule));
+      if (pick.options.length === 1) {
+        [...new Set(r.rules.map((x) => x.rule))].sort().forEach((n) => pick.append(h('option', { value: n }, n)));
+      }
+      box.replaceChildren(
+        r.rules.length ? table(['Rule', 'Latest pass rate', 'Previous', 'Trend'], r.rules.map((x) => ({ cells: [x.rule, pct(x.latest), x.previous == null ? '' : pct(x.previous), x.direction] }))) : null,
+        r.runs.length ? table(['When', 'Run', 'Rows read', 'Written', 'Rules'], r.runs.map((x) => ({ cells: [
+          when(x.finished_at),
+          x.state === 'failed' ? h('span', { class: 'badge failed', title: x.error || '' }, 'failed') : h('span', { class: 'badge succeeded' }, 'succeeded'),
+          x.read ?? '', x.written ?? '',
+          x.state === 'failed' ? (x.error || '') : x.rules.map((q) => q.name + ' ' + (q.pass_rate == null ? 'n/a' : pct(q.pass_rate))).join(', '),
+        ] }))) : h('div', { class: 'empty' }, 'No runs with quality results yet.'));
+    } catch (e) { box.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  pick.addEventListener('change', draw);
+  await draw();
+  return h('div', { class: 'pn' }, h('h3', {}, 'Rule results by run'), h('div', { class: 'pb' }, h('div', { class: 'row' }, pick), box));
 }
 
 // What the customer attributes hold, from a sample (E22-7). Personal attributes show counts only.

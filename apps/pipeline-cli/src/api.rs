@@ -3505,6 +3505,8 @@ struct ResultsParams {
     workspace: Option<String>,
     source: Option<String>,
     pipeline: Option<String>,
+    /// Only this rule's outcomes.
+    rule: Option<String>,
     limit: Option<i64>,
 }
 
@@ -4227,6 +4229,7 @@ async fn quality_results(
             &workspace,
             params.source.as_deref(),
             params.pipeline.as_deref(),
+            params.rule.as_deref(),
             limit,
         )
     })

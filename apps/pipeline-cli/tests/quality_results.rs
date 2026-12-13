@@ -6,7 +6,7 @@ use chrono::Utc;
 use control::Control;
 use pipeline_cli::control_plane::{ControlDb, WorkerOptions, run_worker};
 use pipeline_cli::{RunOptions, StateLocation, validate_yaml};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn database() -> Option<String> {
     let url = std::env::var("CDP_IT_PG_URL")
@@ -68,7 +68,7 @@ fn results_match_the_evidence_of_each_run() {
     }
 
     let out = control
-        .quality_results("default", None, Some("people"), 10)
+        .quality_results("default", None, Some("people"), None, 10)
         .unwrap();
     let runs = out["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 2);
@@ -111,10 +111,31 @@ fn results_match_the_evidence_of_each_run() {
         .find(|t| t["rule"] == "email_present")
         .unwrap();
     assert_eq!(email["direction"], "improving");
+    // One rule only: every run lists just that rule, and the other rule's trend is gone.
+    let only = control
+        .quality_results("default", None, Some("people"), Some("amount_positive"), 10)
+        .unwrap();
+    for run in only["runs"].as_array().unwrap() {
+        let names: Vec<&Value> = run["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| &r["name"])
+            .collect();
+        assert_eq!(names, [&json!("amount_positive")]);
+    }
+    assert!(
+        only["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["rule"] == "amount_positive"),
+        "{only}"
+    );
     // A bad name is refused.
     assert!(
         control
-            .quality_results("default", Some("Bad Name"), None, 5)
+            .quality_results("default", Some("Bad Name"), None, None, 5)
             .is_err()
     );
     drop(control);
