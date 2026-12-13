@@ -488,6 +488,8 @@ const ICONS = {
 };
 const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(svgEl('path', { d })); return s; };
 // [label, href, icon, least role]. A module a role cannot use is not shown.
+// How long revealed personal data stays on screen (E24-8).
+const REVEAL_SECONDS = 60;
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
   ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
@@ -849,7 +851,7 @@ async function customer360(id) {
     : 'set directly');
 
   const profileTab = async () => {
-    const reveal = { values: null };
+    const reveal = { values: null, timer: null };
     const grid = h('div', {});
     const paint = () => grid.replaceChildren(table(['Attribute', 'Value', 'Class', 'Where it came from'], agg.attributes.map((a) => ({ cells: [
       a.name,
@@ -864,7 +866,13 @@ async function customer360(id) {
       msg.textContent = '';
       try {
         const full = await get(ws(base + '?reveal=' + encodeURIComponent(reason.value.trim())));
-        reveal.values = full.attributes || full; paint(); msg.textContent = 'Shown once and logged. Reload to mask again.'; reason.value = '';
+        reveal.values = full.attributes || full; paint(); reason.value = '';
+        // Masked again on its own after a minute, and when the tab is left (E24-8).
+        clearTimeout(reveal.timer);
+        const hide = () => { reveal.values = null; if (grid.isConnected) paint(); msg.textContent = 'Masked again.'; };
+        reveal.timer = setTimeout(hide, REVEAL_SECONDS * 1000);
+        msg.textContent = 'Shown and logged. Masked again in ' + REVEAL_SECONDS + ' seconds.';
+        window.addEventListener('hashchange', () => { clearTimeout(reveal.timer); reveal.values = null; }, { once: true });
       } catch (e) { msg.textContent = e.message; }
     } }, 'Reveal personal data');
     const confirmId = h('input', { type: 'text', placeholder: 'type the customer id to confirm', 'aria-label': 'Confirm the customer id' });
@@ -1315,10 +1323,31 @@ async function sourcesView() {
   view.replaceChildren(h('h1', {}, 'Data Sources'),
     h('p', { class: 'lead' }, 'Where customer data comes from. A source holds secret references, never credentials. '),
     can('engineer') ? h('p', {}, h('a', { href: '#/connect' }, 'Connect a data source')) : null,
-    list.length ? table(['Source', 'Connector', 'Health', 'Last data', 'Owner'],
-      list.map((x) => ({ name: x.name, cells: [x.name, x.connector, byName[x.name] ? healthBadge(byName[x.name]) : '', byName[x.name] && byName[x.name].last_sync_at ? when(byName[x.name].last_sync_at) : 'never', x.owner || ''] })),
+    list.length ? sourceTable(list, byName) : h('div', { class: 'empty' }, 'No data sources yet.'));
+}
+
+// The source list with a name search and connector and health filters (E18-4). The list is
+// small and already loaded, so filtering is in the page.
+function sourceTable(list, byName) {
+  const text = h('input', { type: 'search', placeholder: 'Search by name or owner', 'aria-label': 'Search sources' });
+  const connectors = [...new Set(list.map((x) => x.connector))].sort();
+  const states = [...new Set(list.map((x) => (byName[x.name] ? byName[x.name].state : 'unknown')))].sort();
+  const connector = h('select', { 'aria-label': 'Connector' }, h('option', { value: '' }, 'All connectors'), connectors.map((c) => h('option', { value: c }, c)));
+  const state = h('select', { 'aria-label': 'Health' }, h('option', { value: '' }, 'Any health'), states.map((s) => h('option', { value: s }, s.replace('_', ' '))));
+  const box = h('div', {});
+  const draw = () => {
+    const q = text.value.trim().toLowerCase();
+    const rows = list.filter((x) => (!q || x.name.toLowerCase().includes(q) || (x.owner || '').toLowerCase().includes(q))
+      && (!connector.value || x.connector === connector.value)
+      && (!state.value || (byName[x.name] ? byName[x.name].state : 'unknown') === state.value));
+    box.replaceChildren(rows.length ? table(['Source', 'Connector', 'Health', 'Last data', 'Owner'],
+      rows.map((x) => ({ name: x.name, cells: [x.name, x.connector, byName[x.name] ? healthBadge(byName[x.name]) : '', byName[x.name] && byName[x.name].last_sync_at ? when(byName[x.name].last_sync_at) : 'never', x.owner || ''] })),
       (r) => { location.hash = '#/sources/' + encodeURIComponent(r.name); })
-      : h('div', { class: 'empty' }, 'No data sources yet.'));
+      : h('div', { class: 'empty' }, 'No source matches.'));
+  };
+  [text, connector, state].forEach((el) => el.addEventListener(el === text ? 'input' : 'change', draw));
+  draw();
+  return h('div', {}, h('div', { class: 'row' }, text, connector, state), box);
 }
 
 // Health, pause and disconnect (E18-6, E18-7). Disconnecting first lists what
