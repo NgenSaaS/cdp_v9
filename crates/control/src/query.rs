@@ -585,7 +585,50 @@ pub fn wilson(matched: i64, sampled: i64) -> (f64, f64) {
     ((centre - half).max(0.0), (centre + half).min(1.0))
 }
 
+/// The most a precision-seeking estimate reads (E25-3).
+const MAX_PRECISE_SAMPLE: i64 = 1_000_000;
+
+/// How far an estimate's 95% interval reaches either side of it, relative to the estimate.
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // counts are far below 2^52
+pub fn relative_half_width(e: &Estimate) -> Option<f64> {
+    (e.estimate > 0).then(|| (e.high - e.low) as f64 / 2.0 / e.estimate as f64)
+}
+
 impl Control {
+    /// Estimates a count to within `precision` (for example 0.05 for 5%) at 95% confidence by
+    /// reading bigger samples (4 times larger each round, from `start`) until the interval is
+    /// narrow enough, the workspace is counted exactly, or `MAX_PRECISE_SAMPLE` rows have been
+    /// read. The second value is false when the cap was reached first (a rare audience),
+    /// so the caller can say the target was not met.
+    ///
+    /// # Errors
+    /// As [`Control::estimate_customers`]; `PLAT-QRY-001` for a precision outside 0.5% to 50%.
+    pub fn estimate_customers_to(
+        &mut self,
+        workspace: &str,
+        filter: &Value,
+        start: Option<i64>,
+        seed: Option<i32>,
+        precision: f64,
+    ) -> Result<(Estimate, bool), Diagnostic> {
+        if !(0.005..=0.5).contains(&precision) {
+            return Err(invalid("precision: 0.005 to 0.5 (0.05 is 5%)"));
+        }
+        let mut wanted = start.unwrap_or(DEFAULT_SAMPLE);
+        loop {
+            let e = self.estimate_customers_sized(workspace, filter, wanted, seed)?;
+            let met = e.exact || relative_half_width(&e).is_some_and(|w| w <= precision);
+            if met {
+                return Ok((e, true));
+            }
+            if wanted >= MAX_PRECISE_SAMPLE {
+                return Ok((e, false));
+            }
+            wanted = (wanted * 4).min(MAX_PRECISE_SAMPLE);
+        }
+    }
+
     /// Estimates how many profiles match a filter by reading a random sample,
     /// with a 95% interval. A workspace no bigger than the sample is counted
     /// exactly. `seed` makes the sample repeatable (for tests).
@@ -607,6 +650,20 @@ impl Control {
         let wanted = sample_size.unwrap_or(DEFAULT_SAMPLE);
         if !(100..=MAX_SAMPLE).contains(&wanted) {
             return Err(invalid(format!("sample_size: 100 to {MAX_SAMPLE}")));
+        }
+        self.estimate_customers_sized(workspace, filter, wanted, seed)
+    }
+
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // bounded counts
+    fn estimate_customers_sized(
+        &mut self,
+        workspace: &str,
+        filter: &Value,
+        wanted: i64,
+        seed: Option<i32>,
+    ) -> Result<Estimate, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
         }
         self.scope(workspace)?;
         let compiled = if filter.is_null() {

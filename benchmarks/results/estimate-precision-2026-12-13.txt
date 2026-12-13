@@ -1,0 +1,4 @@
+92 ms {'estimate': 194057, 'low': 188624, 'high': 199608, 'sampled': 19922, 'relative_half_width': 0.028300963119083568, 'precision_met': True}
+85 ms {'estimate': 195696, 'low': 190247, 'high': 201262, 'sampled': 19934, 'relative_half_width': 0.0281431403809991, 'precision_met': True}
+539 ms {'estimate': 1000, 'low': 1000, 'high': 1000, 'sampled': 1000000, 'relative_half_width': 0.0, 'precision_met': True}
+85 ms {'estimate': 1041, 'low': 681, 'high': 1592, 'sampled': 20171, 'relative_half_width': 0.43756003842459174, 'precision_met': True}

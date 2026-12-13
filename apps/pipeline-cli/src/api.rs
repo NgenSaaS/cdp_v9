@@ -1531,14 +1531,31 @@ async fn estimate_customers(
         .get("seed")
         .and_then(Value::as_i64)
         .and_then(|v| i32::try_from(v).ok());
+    // A precision (default 5%) makes the sample grow until the interval is that narrow; a
+    // plain `sample_size` with `"precision": null` reads that one sample only.
+    let precision = match document.get("precision") {
+        Some(Value::Null) => None,
+        Some(v) => Some(v.as_f64().ok_or_else(|| {
+            ApiError::from(
+                Diagnostic::invalid("estimate", "precision: a number such as 0.05")
+                    .with_code("PLAT-QRY-001"),
+            )
+        })?),
+        None => Some(0.05),
+    };
     let workspace = workspace(params.workspace);
-    let e = with_control(&state, move |c| {
-        c.estimate_customers(&workspace, &filter, sample, seed)
+    let (e, met) = with_control(&state, move |c| match precision {
+        Some(p) => c.estimate_customers_to(&workspace, &filter, sample, seed, p),
+        None => c
+            .estimate_customers(&workspace, &filter, sample, seed)
+            .map(|e| (e, true)),
     })
     .await?;
+    let half = control::query::relative_half_width(&e);
     Ok(ok(json!({
         "estimate": e.estimate, "low": e.low, "high": e.high, "confidence": 0.95,
         "exact": e.exact, "workspace_total": e.total, "sampled": e.sampled, "matched_in_sample": e.matched,
+        "relative_half_width": half, "precision": precision, "precision_met": precision.map(|_| met),
     })))
 }
 

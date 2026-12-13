@@ -665,6 +665,7 @@ fn behaviour_conditions_match_a_hand_counted_reference() {
 /// Estimates: exact for a small workspace; for a larger one, a sampled
 /// answer whose 95% interval holds the true count.
 #[test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
 fn audience_estimates_are_exact_when_small_and_bracket_the_truth_when_sampled() {
     let Some(url) = std::env::var("CDP_IT_PG_URL")
         .ok()
@@ -744,6 +745,20 @@ fn audience_estimates_are_exact_when_small_and_bracket_the_truth_when_sampled() 
         "zero matches still leaves an upper bound: {none:?}"
     );
 
+    // Asking for 5% precision grows the sample until the interval is that narrow (here the
+    // workspace is small enough that it ends as an exact count).
+    let (precise, met) = c
+        .estimate_customers_to("acme", &pune, Some(500), Some(3), 0.05)
+        .unwrap();
+    assert!(met && precise.sampled > 500, "the sample grew: {precise:?}");
+    assert!(
+        precise.exact || control::query::relative_half_width(&precise).is_some_and(|w| w <= 0.05)
+    );
+    assert!(precise.low <= truth && truth <= precise.high);
+    assert!(
+        c.estimate_customers_to("acme", &pune, None, None, 0.0)
+            .is_err()
+    );
     assert!(c.estimate_customers("acme", &pune, Some(5), None).is_err());
     assert!(
         c.estimate_customers("acme", &pune, Some(10_000_000), None)
