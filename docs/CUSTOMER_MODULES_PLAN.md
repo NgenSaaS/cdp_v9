@@ -132,7 +132,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 
-Done: 277 of 602 points (45 stories done, 40 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 282 of 602 points (46 stories done, 39 partly). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -303,7 +303,7 @@ Define groups of customers once, keep them current, and know how big they are.
 | E25-5 | Console builder: nested groups, reorder, estimate, preview, overlap | 13 | M4 | Matches the mock-up; every edit re-estimates | partial: Console Segments list and builder (#/segments, #/segment/<name>): nested all/any groups, attribute, consent and behaviour conditions, reorder, an estimate that refreshes after every edit, a 10-customer preview, save as a new version, publish, evaluate, roll back. Checked by hand in headless Chrome, not in CI. Not yet: overlap between segments, NOT in the builder (shown read-only), drag to reorder (buttons instead). |
 | E25-6 | Read-only SQL view of the definition (editing is out of scope for M4) | 3 | M4 | Generated SQL equals the executed query | done: POST /v1/customers/sql returns the query a filter runs as, with values listed separately; count_customers builds its text from the same function, and a test executes the shown text with the listed values and gets the API's count. Shown read-only on the segment page. |
 | E25-7 | Publish workflow: draft, review, live; audit and rollback | 5 | M4 | Publish needs segment.publish | partial: Edits make new versions; publishing needs the engineer role (segment.publish) and is audited; rollback publishes a copy of an older version. Not yet: a separate review step. |
-| E25-8 | Membership history: entered and exited | 5 | M4 | Counts reconcile with snapshots | partial: Entries and exits are logged with the version that caused them, paged, and entries minus exits equals the member count (tested). No snapshots yet to reconcile against. |
+| E25-8 | Membership history: entered and exited | 5 | M4 | Counts reconcile with snapshots | done: Entries and exits are logged with the version that caused them, paged, and entries minus exits equals the member count (tested). Snapshots (migration 40): POST /v1/segments/{name}/snapshots (engineer, audited segment.snapshot) records the member count, an md5 digest of the sorted member ids and the last history row, keeping no customer ids and the newest 200; GET lists them with a reconciliation of the newest (snapshot count + entries - exits since = members now; a shortfall no larger than the members erased since is shown as explained by erasure; the digest is compared when nothing changed). Tested end to end including an erasure; console Snapshots panel on the segment page, driven in the CI browser job. Not yet: no automatic daily snapshot. |
 
 ### E26 — Audiences
 

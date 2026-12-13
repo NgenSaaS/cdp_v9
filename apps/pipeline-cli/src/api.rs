@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 138] = [
+pub const ROUTES: [Route; 140] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -357,6 +357,18 @@ pub const ROUTES: [Route; 138] = [
         "/v1/segments/{name}/evaluate",
         Permission::CustomerWrite,
         Some("segment.evaluate"),
+    ),
+    route(
+        "post",
+        "/v1/segments/{name}/snapshots",
+        Permission::CustomerWrite,
+        Some("segment.snapshot"),
+    ),
+    route(
+        "get",
+        "/v1/segments/{name}/snapshots",
+        Permission::Read,
+        None,
     ),
     route("get", "/v1/segments/{name}/members", Permission::Read, None),
     route("get", "/v1/segments/{name}/history", Permission::Read, None),
@@ -840,6 +852,10 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/segments/{name}/evaluate", post(evaluate_segment))
         .route("/v1/segments/{name}/members", get(segment_members))
         .route("/v1/segments/{name}/history", get(segment_history))
+        .route(
+            "/v1/segments/{name}/snapshots",
+            get(list_segment_snapshots).post(take_segment_snapshot),
+        )
         .route("/v1/customers/{id}/consent", get(customer_consent))
         .route("/v1/customers/{id}/consent/{purpose}", put(set_consent))
         .route("/v1/consent/import", post(import_consent))
@@ -2467,6 +2483,39 @@ async fn evaluate_segment(
     let detail = format!("{workspace}/{name}");
     let done = with_control(&state, move |c| c.evaluate_segment(&workspace, &name)).await?;
     Ok(with_detail(ok(done), detail))
+}
+
+/// Records the segment's size and a digest of its members now (E25-8).
+async fn take_segment_snapshot(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let me = principal.subject;
+    let done = with_control(&state, move |c| c.snapshot_segment(&workspace, &name, &me)).await?;
+    Ok(with_detail(
+        (StatusCode::CREATED, axum::Json(done)).into_response(),
+        detail,
+    ))
+}
+
+/// The snapshots of a segment and a reconciliation of the newest one against the log.
+async fn list_segment_snapshots(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(20);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.segment_snapshots(&workspace, &name, limit)
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| no_segment(&name))
 }
 
 async fn list_refresh_schedules(
