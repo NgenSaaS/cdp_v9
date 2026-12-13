@@ -266,3 +266,59 @@ fn erasing_a_customer_removes_them_everywhere_and_leaves_everyone_else() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn a_bulk_erasure_erases_each_customer_and_reports_the_rest() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_erab_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let ws = "acme";
+    for (id, mail) in [("a", "a@x.test"), ("b", "b@x.test"), ("c", "c@x.test")] {
+        c.resolve_record(ws, "crm", id, &attrs(&[("email", mail)]))
+            .unwrap();
+    }
+    let ids = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    // Nothing, a short reason or too many are refused before anything is erased.
+    assert!(
+        c.erase_customers(ws, &[], "admin", "data subject request")
+            .is_err()
+    );
+    assert!(
+        c.erase_customers(ws, &ids(&["crm:a"]), "admin", "short")
+            .is_err()
+    );
+    assert!(c.profile(ws, "crm:a").unwrap().is_some());
+    let too_many: Vec<String> = (0..201).map(|i| format!("x{i}")).collect();
+    assert!(
+        c.erase_customers(ws, &too_many, "admin", "data subject request")
+            .is_err()
+    );
+
+    // Two real ids (one repeated), one that does not exist.
+    let out = c
+        .erase_customers(
+            ws,
+            &ids(&["crm:a", "crm:b", "crm:a", "crm:nobody"]),
+            "admin",
+            "data subject request 77",
+        )
+        .unwrap();
+    assert_eq!(out["erased"], 2, "{out}");
+    assert_eq!(out["not_found"], json!(["crm:nobody"]), "{out}");
+    assert_eq!(out["failed"], json!([]), "{out}");
+    assert!(c.profile(ws, "crm:a").unwrap().is_none());
+    assert!(c.profile(ws, "crm:b").unwrap().is_none());
+    assert!(c.profile(ws, "crm:c").unwrap().is_some(), "others stay");
+    let log = c.erasures(ws, 10).unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(!serde_json::to_string(&log).unwrap().contains("crm:a"));
+    drop(c);
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}

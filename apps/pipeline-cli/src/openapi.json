@@ -7346,6 +7346,36 @@
           }
         }
       }
+    },
+    "/v1/customers/erase-bulk": {
+      "post": {
+        "summary": "Erase up to 200 customers, each in its own transaction (admin; body: ids, reason, confirm = \"erase N customers\"); audited by counts, never ids",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Erased count, erasure ids, ids not found and ids that failed"
+          }
+        }
+      }
     }
   },
   "components": {

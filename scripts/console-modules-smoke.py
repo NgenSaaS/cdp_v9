@@ -289,6 +289,21 @@ def main():
         check(any("smoke-web" in r and "page_view" in r for r in listed) and shown_key not in "".join(listed),
               f"write keys: listed with its event type, never the key itself ({listed})")
 
+        # Bulk erasure: a wrong confirmation erases nothing; the right one erases and reports.
+        api("POST", f"/v1/customers/batch?workspace={WS}", {"profiles": [
+            {"id": "bulk-a", "attributes": {"city": "Oslo"}}, {"id": "bulk-b", "attributes": {"city": "Oslo"}}]})
+        open_page("erasures", "#bulk-erase")
+        page.fill("#bulk-erase textarea", "bulk-a\nbulk-b")
+        page.fill("#bulk-erase input[aria-label='Reason']", "console smoke bulk erasure")
+        page.fill("#bulk-erase input[aria-label='Confirmation']", "erase 3 customers")
+        page.click("#bulk-erase button:has-text('Erase these customers')")
+        page.wait_for_selector("#bulk-erase-out .error", timeout=15000)
+        check(api("GET", f"/v1/customers/bulk-a?workspace={WS}") is not None, "bulk erase: a wrong count erases nothing")
+        page.fill("#bulk-erase input[aria-label='Confirmation']", "erase 2 customers")
+        page.click("#bulk-erase button:has-text('Erase these customers')")
+        page.wait_for_selector("#bulk-erase-out .note", timeout=15000)
+        check("2 erased" in page.locator("#bulk-erase-out").inner_text(), "bulk erase: the right count erases both and says so")
+
         # Erasures: the record is listed with a hash, never the id.
         open_page("erasures", "td[data-l='Reason']")
         text = view.inner_text()

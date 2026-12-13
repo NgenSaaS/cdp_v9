@@ -39,7 +39,55 @@ fn subject_hash(workspace: &str, id: &str) -> String {
     out
 }
 
+/// The most customers one bulk erasure takes.
+pub const MAX_BULK: usize = 200;
+
 impl Control {
+    /// Erases up to [`MAX_BULK`] customers in one request, each in its own transaction (a
+    /// failure never undoes the ones already erased). The answer says what was erased, which ids
+    /// were not found and which failed and why.
+    ///
+    /// # Errors
+    /// `PLAT-ERA-001` for a bad workspace, a reason under 8 characters or an empty or oversized
+    /// list.
+    pub fn erase_customers(
+        &mut self,
+        workspace: &str,
+        ids: &[String],
+        actor: &str,
+        reason: &str,
+    ) -> Result<Value, Diagnostic> {
+        let mut unique: Vec<&String> = Vec::new();
+        for id in ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        if unique.is_empty() || unique.len() > MAX_BULK {
+            return Err(bad(format!("ids: 1-{MAX_BULK} customers per request")));
+        }
+        let mut erasures = Vec::new();
+        let mut not_found = Vec::new();
+        let mut failed = Vec::new();
+        for id in unique {
+            match self.erase_customer(workspace, id, id, actor, reason) {
+                Ok(done) => erasures.push(done["erasure_id"].clone()),
+                Err(e) if e.code == "PLAT-CTL-003" => not_found.push(id.clone()),
+                // A bad workspace or reason would fail every id the same way: say so once.
+                Err(e) if e.code == "PLAT-ERA-001" && erasures.is_empty() => {
+                    return Err(e);
+                }
+                Err(e) => failed.push(json!({"id": id, "error": e.message})),
+            }
+        }
+        Ok(json!({
+            "erased": erasures.len(),
+            "erasure_ids": erasures,
+            "not_found": not_found,
+            "failed": failed,
+        }))
+    }
+
     /// Erases one customer (and every profile merged into it).
     ///
     /// # Errors
