@@ -16,12 +16,16 @@
 //! | `cdp_queue_lag_seconds` | gauge | | how long the oldest runnable job has waited |
 //! | `cdp_checkpoint_age_seconds` | gauge | pipeline | seconds since the last checkpoint (`PostgreSQL` state store) |
 //! | `cdp_audit_denied_total` | counter | | refused API requests |
+//! | `cdp_ingest_accepted_total` | counter | workspace, channel | events collection stored |
+//! | `cdp_ingest_duplicates_total` | counter | workspace, channel | events collection skipped as already stored |
+//! | `cdp_ingest_invalid_batches_total` | counter | workspace, channel | batches collection refused as invalid |
+//! | `cdp_ingest_rate_limited_total` | counter | workspace, channel | batches collection refused for rate |
 use control::metrics::{DURATION_BUCKETS, Snapshot};
 use std::fmt::Write;
 
 /// Every metric name this module writes; alert rules and dashboards may
 /// only use these (tested).
-pub const NAMES: [&str; 14] = [
+pub const NAMES: [&str; 18] = [
     "cdp_up",
     "cdp_runs_total",
     "cdp_rows_read_total",
@@ -36,6 +40,10 @@ pub const NAMES: [&str; 14] = [
     "cdp_queue_lag_seconds",
     "cdp_checkpoint_age_seconds",
     "cdp_audit_denied_total",
+    "cdp_ingest_accepted_total",
+    "cdp_ingest_duplicates_total",
+    "cdp_ingest_invalid_batches_total",
+    "cdp_ingest_rate_limited_total",
 ];
 
 /// Escapes a label value.
@@ -267,6 +275,40 @@ pub fn render(snapshot: Option<&Snapshot>, checkpoints: Option<&CheckpointAges>)
         "API requests refused for authentication or role.",
     );
     let _ = writeln!(out, "cdp_audit_denied_total {}", snapshot.denied);
+    for (metric, help, value) in [
+        (
+            "cdp_ingest_accepted_total",
+            "Events collection stored.",
+            (|t: &control::metrics::IngestTotals| t.accepted)
+                as fn(&control::metrics::IngestTotals) -> i64,
+        ),
+        (
+            "cdp_ingest_duplicates_total",
+            "Events collection skipped because they were already stored.",
+            |t| t.duplicates,
+        ),
+        (
+            "cdp_ingest_invalid_batches_total",
+            "Batches collection refused as invalid.",
+            |t| t.invalid_batches,
+        ),
+        (
+            "cdp_ingest_rate_limited_total",
+            "Batches collection refused for rate.",
+            |t| t.rate_limited,
+        ),
+    ] {
+        header(&mut out, metric, "counter", help);
+        for t in &snapshot.ingest {
+            let _ = writeln!(
+                out,
+                "{metric}{{workspace=\"{}\",channel=\"{}\"}} {}",
+                label(&t.workspace),
+                label(&t.channel),
+                value(t)
+            );
+        }
+    }
     out
 }
 
@@ -294,6 +336,13 @@ mod tests {
             queued: 2,
             queue_lag: 12.0,
             now: 1060.0,
+            ingest: vec![control::metrics::IngestTotals {
+                workspace: "acme".into(),
+                channel: "http".into(),
+                accepted: 9,
+                rate_limited: 2,
+                ..control::metrics::IngestTotals::default()
+            }],
             ..Snapshot::default()
         };
         let text = render(Some(&snapshot), Some(&vec![("orders\"x".into(), 30.0)]));
@@ -308,6 +357,8 @@ mod tests {
             "cdp_jobs{state=\"queued\"} 2",
             "cdp_queue_lag_seconds 12",
             "cdp_checkpoint_age_seconds{pipeline=\"orders\\\"x\"} 30",
+            "cdp_ingest_accepted_total{workspace=\"acme\",channel=\"http\"} 9",
+            "cdp_ingest_rate_limited_total{workspace=\"acme\",channel=\"http\"} 2",
         ] {
             assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
         }

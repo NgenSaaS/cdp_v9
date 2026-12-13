@@ -41,6 +41,19 @@ pub struct Snapshot {
     /// Refused requests in the audit log.
     pub denied: i64,
     pub now: f64,
+    /// What each workspace's collection channels took in, all time (E19-5).
+    pub ingest: Vec<IngestTotals>,
+}
+
+/// Collection totals for one workspace and channel.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IngestTotals {
+    pub workspace: String,
+    pub channel: String,
+    pub accepted: i64,
+    pub duplicates: i64,
+    pub invalid_batches: i64,
+    pub rate_limited: i64,
 }
 
 impl Control {
@@ -129,7 +142,9 @@ impl Control {
             )
             .map_err(|e| db_error("metrics", &e))?
             .get(0);
+        let ingest = self.ingest_totals()?;
         Ok(Snapshot {
+            ingest,
             pipelines,
             queued: queue.get(0),
             running: queue.get(1),

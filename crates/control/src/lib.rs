@@ -1086,6 +1086,14 @@ CREATE POLICY workspace_isolation ON {s}.profile_history
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // Ingestion counters for the metrics endpoint and its retention (E19-5): the scheduler and
+    // the scrape read every workspace's rows, as for schedules; nothing else does.
+    r"
+DROP POLICY workspace_isolation ON {s}.ingest_stats;
+CREATE POLICY workspace_isolation ON {s}.ingest_stats
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
+",
 ];
 
 impl Control {

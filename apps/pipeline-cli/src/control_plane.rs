@@ -370,6 +370,18 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             }
             Err(error) => eprintln!("warning: could not profile attributes: {error}"),
         }
+        let keep_days = std::env::var("CDP_INGEST_STATS_DAYS")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|d| *d >= 1)
+            .unwrap_or(30);
+        match control.prune_ingest_stats(keep_days) {
+            Ok(0) => {}
+            Ok(n) => {
+                eprintln!("ingestion stats: folded {n} minute rows older than {keep_days} days")
+            }
+            Err(error) => eprintln!("warning: could not prune ingestion stats: {error}"),
+        }
         match control.recover_exports() {
             Ok(again) => {
                 for (workspace, id) in again {
