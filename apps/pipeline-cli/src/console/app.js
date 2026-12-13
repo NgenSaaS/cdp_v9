@@ -726,7 +726,14 @@ async function customersView() {
     if (!list) return kinds[f.field] ? [{ field: f.field, op: f.op, value: Array.isArray(f.value) ? f.value.join(', ') : String(f.value) }] : [];
     return list.map((c) => (c.and || c.or ? { group: true, mode: c.or ? 'or' : 'and', items: parseFilter(c) } : parseFilter(c)[0])).filter((x) => x);
   };
-  const definition = () => ({ filter: filterOf(), sort: state.sort.field === 'profile_id' && state.sort.direction === 'asc' ? null : state.sort });
+  const definition = () => {
+    const d = { filter: filterOf(), sort: state.sort.field === 'profile_id' && state.sort.direction === 'asc' ? null : state.sort };
+    const folder = folderBox.value.trim();
+    const tags = tagsBox.value.split(',').map((t) => t.trim()).filter((t) => t);
+    if (folder) d.folder = folder;
+    if (tags.length) d.tags = tags;
+    return d;
+  };
 
   const conditionRow = (c, list, i) => {
     const kind = kinds[c.field].type;
@@ -851,17 +858,38 @@ async function customersView() {
   const nameBox = h('input', { type: 'text', maxlength: '64', placeholder: 'search-name', 'aria-label': 'Save as' });
   const shareBox = h('input', { type: 'checkbox', 'aria-label': 'Share with the workspace' });
   const saveMsg = h('span', { class: 'mute' });
+  const folderBox = h('input', { type: 'text', maxlength: '40', placeholder: 'folder (optional)', 'aria-label': 'Folder' });
+  const tagsBox = h('input', { type: 'text', placeholder: 'tags, comma separated (optional)', 'aria-label': 'Tags' });
+  const tagPick = h('select', { 'aria-label': 'Filter saved searches by tag' });
+  let savedList = [];
+  const openSaved = (sv) => {
+    const d = sv.definition;
+    state.mode = d.filter && d.filter.or ? 'or' : 'and';
+    modePick.value = state.mode;
+    state.conditions = parseFilter(d.filter);
+    state.sort = d.sort || { field: 'profile_id', direction: 'asc' };
+    sortField.value = state.sort.field; sortDir.value = state.sort.direction;
+    folderBox.value = sv.folder || ''; tagsBox.value = (sv.tags || []).join(', ');
+    nameBox.value = sv.name;
+    paintConditions(); fetchPage(true);
+  };
+  // Saved searches grouped by folder (a tree of one level), narrowed by tag (E23-3).
+  const drawSaved = () => {
+    const tag = tagPick.value;
+    const shown = savedList.filter((x) => !tag || (x.tags || []).includes(tag));
+    const folders = [...new Set(shown.map((x) => x.folder || ''))].sort((x, y) => (x === '' ? 1 : y === '' ? -1 : x.localeCompare(y)));
+    savedBox.replaceChildren(shown.length ? h('div', {}, folders.map((f) => h('details', { open: 'open', 'data-folder': f || '(none)' },
+      h('summary', {}, f || 'No folder', ' (' + shown.filter((x) => (x.folder || '') === f).length + ')'),
+      h('div', { class: 'row' }, shown.filter((x) => (x.folder || '') === f).map((sv) => h('button', { onclick: () => openSaved(sv), title: (sv.tags || []).join(', ') },
+        sv.name + (sv.shared ? ' · shared' : '') + ((sv.tags || []).length ? ' · ' + sv.tags.join(' ') : ''))))))) : h('p', { class: 'mute' }, savedList.length ? 'No saved search has that tag.' : 'No saved searches yet.'));
+  };
+  tagPick.addEventListener('change', drawSaved);
   const paintSaved = async () => {
-    const found = (await get(ws('/v1/searches'))).searches;
-    savedBox.replaceChildren(found.length ? h('div', { class: 'row' }, found.map((s) => h('button', { onclick: () => {
-      const d = s.definition;
-      state.mode = d.filter && d.filter.or ? 'or' : 'and';
-      modePick.value = state.mode;
-      state.conditions = parseFilter(d.filter);
-      state.sort = d.sort || { field: 'profile_id', direction: 'asc' };
-      sortField.value = state.sort.field; sortDir.value = state.sort.direction;
-      paintConditions(); fetchPage(true);
-    } }, s.name + (s.shared ? ' · shared' : '')))) : h('p', { class: 'mute' }, 'No saved searches yet.'));
+    savedList = (await get(ws('/v1/searches'))).searches;
+    const tags = [...new Set(savedList.flatMap((x) => x.tags || []))].sort();
+    const cur = tagPick.value;
+    tagPick.replaceChildren(h('option', { value: '' }, 'All tags'), ...tags.map((t) => h('option', { value: t, selected: t === cur }, t)));
+    drawSaved();
   };
   const save = h('button', { onclick: async () => {
     saveMsg.textContent = '';
@@ -897,8 +925,8 @@ async function customersView() {
     h('p', { class: 'lead' }, 'Find customers by what you know about them. Personal data stays masked, and personal fields can only be tested for being empty.'),
     h('div', { class: 'pn' }, h('h3', {}, 'Filter'), h('div', { class: 'pb' }, condBox, h('div', { class: 'row' }, addCondition, addGroup, modePick))),
     h('div', { class: 'pn' }, h('h3', {}, 'Sort and columns'), h('div', { class: 'pb' }, h('div', { class: 'row' }, sortField, sortDir, run), colBox)),
-    h('div', { class: 'pn' }, h('h3', {}, 'Saved searches'), h('div', { class: 'pb' }, savedBox,
-      engineer ? h('div', { class: 'row' }, nameBox, h('label', { class: 'mute' }, shareBox, ' share'), save, saveMsg) : h('p', { class: 'mute' }, 'Saving a search needs the engineer role.'))),
+    h('div', { class: 'pn' }, h('h3', {}, 'Saved searches'), h('div', { class: 'pb' }, h('div', { class: 'row' }, tagPick), savedBox,
+      engineer ? h('div', { class: 'row' }, nameBox, folderBox, tagsBox, h('label', { class: 'mute' }, shareBox, ' share'), save, saveMsg) : h('p', { class: 'mute' }, 'Saving a search needs the engineer role.'))),
     engineer ? h('div', { class: 'pn' }, h('h3', {}, 'Use this selection'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Saves the filter, not the rows: the segment keeps following it, however many customers match.'), h('div', { class: 'row' }, segName, h('label', { class: 'mute' }, addBox, ' add to it (widen an existing segment)'), audName, audPurpose, bulk, bulkMsg))) : null,
     status, out, more);
   await paintSaved();
