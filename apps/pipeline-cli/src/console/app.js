@@ -1447,7 +1447,49 @@ async function mappingPanel(name, connector, engineer) {
     h('div', { class: 'row' }, h('label', {}, 'Profile id column '), idInput),
     tbl,
     engineer ? h('div', { class: 'row' }, connector === 'postgresql' ? suggestBtn : null, connector === 'postgresql' ? previewBtn : null, saveBtn) : h('p', { class: 'mute' }, 'Editing a mapping needs the engineer role.'),
-    status, preview, versions);
+    status, preview, versions, await historyPanel(name, base, engineer, () => route()));
+}
+
+// Every saved version of a mapping, what each changed, and a rollback that shows its effect first (E20-6).
+async function historyPanel(name, base, engineer, refresh) {
+  const list = await get(ws(base + '/versions'));
+  const out = h('div', {});
+  const change = (d) => {
+    const parts = d.added.map((x) => '+ ' + x.attribute + ' ← ' + x.column)
+      .concat(d.removed.map((x) => '− ' + x.attribute + ' (was ' + x.column + ')'))
+      .concat(d.changed.map((x) => '~ ' + x.attribute + ': ' + x.from + ' → ' + x.to));
+    if (d.id_column) parts.unshift('id column: ' + d.id_column.from + ' → ' + d.id_column.to);
+    return parts.length ? parts : ['no change'];
+  };
+  const showDiff = async (v, prev) => {
+    try {
+      const d = await get(ws(base + '/diff?from=' + prev + '&to=' + v));
+      out.replaceChildren(h('h3', {}, 'v' + prev + ' → v' + v), h('ul', {}, change(d).map((x) => h('li', {}, x))));
+    } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  const showImpact = async (v) => {
+    try {
+      const i = await get(ws(base + '/impact?version=' + v));
+      const go = h('button', { class: 'primary', onclick: async () => {
+        go.disabled = true;
+        try { await post(ws(base + '/rollback'), JSON.stringify({ version: v })); refresh(); } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); }
+      } }, 'Roll back: save as v' + i.creates_version);
+      out.replaceChildren(h('h3', {}, 'Going back to v' + v + ' (latest is v' + i.latest_version + ')'),
+        h('ul', {}, change(i.change).map((x) => h('li', {}, x))),
+        h('p', { class: 'mute' }, i.affected_pipelines.map((p) => 'Read by ' + p.pipeline + (p.registered ? '' : ' (not registered)') + ', last success ' + (p.last_success ? when(p.last_success) : 'never')).join('; ')),
+        engineer ? go : null);
+    } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  return h('div', { class: 'pn' }, h('h3', {}, 'Mapping history'), h('div', { class: 'pb' },
+    list.length ? table(['Version', 'Saved', 'Used by a plan', 'Columns', ''], list.map((x, i) => {
+      const prev = list[i + 1];
+      return { cells: [
+        'v' + x.version + (i === 0 ? ' (latest)' : ''), when(x.created_at), x.used_at ? when(x.used_at) : 'no', Object.keys(x.mapping).length,
+        h('span', { class: 'row' },
+          prev ? h('button', { onclick: () => showDiff(x.version, prev.version) }, 'Changes') : null,
+          i > 0 ? h('button', { onclick: () => showImpact(x.version) }, 'Roll back…') : null),
+      ] };
+    })) : h('div', { class: 'empty' }, 'No version saved yet.'), out));
 }
 
 async function sourceView(name) {
