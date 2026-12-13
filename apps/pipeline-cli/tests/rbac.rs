@@ -375,6 +375,32 @@ mod database {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
 
+        // A direct backfill needs the administrator role: below it, ask with POST /v1/backfills.
+        let backfill = r#"{"backfill": {"from": "2026-11-01"}}"#;
+        for role in ["operator", "engineer"] {
+            let (status, refused) = call(
+                &app,
+                "POST",
+                "/v1/pipelines/orders/runs",
+                backfill,
+                Some(&token(role)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {refused}");
+            assert_eq!(refused["diagnostics"][0]["code"], "PLAT-API-403");
+        }
+        // An administrator gets past that gate (this pipeline has nothing to range over).
+        let (status, answer) = call(
+            &app,
+            "POST",
+            "/v1/pipelines/orders/runs",
+            backfill,
+            Some(&token("admin")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(answer["diagnostics"][0]["code"], "PLAT-BKF-001", "{answer}");
+
         // The authorization matrix: every route, every role, and no token.
         for route in ROUTES {
             let uri = route

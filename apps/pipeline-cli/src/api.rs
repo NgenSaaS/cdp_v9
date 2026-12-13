@@ -3594,6 +3594,22 @@ async fn list_erasures(
     Ok(ok(json!({ "erasures": out })))
 }
 
+/// Whether a decision must come from someone other than the requester
+/// (`CDP_REQUIRE_SECOND_APPROVER=1`). Off by default, so a one-person
+/// installation can still approve its own requests.
+fn second_approver_required() -> bool {
+    std::env::var("CDP_REQUIRE_SECOND_APPROVER").is_ok_and(|v| v == "1")
+}
+
+fn own_request() -> ApiError {
+    Diagnostic::invalid(
+        "approval",
+        "a second person must decide this request: the requester cannot approve or reject their own (CDP_REQUIRE_SECOND_APPROVER)",
+    )
+    .with_code("PLAT-API-403")
+    .into()
+}
+
 async fn list_backfills(
     State(state): State<Shared>,
     Query(params): Query<CustomerParams>,
@@ -3660,6 +3676,16 @@ async fn decide_backfill(
         )
     })?;
     let me = principal.subject;
+    if second_approver_required() {
+        let me = me.clone();
+        let own = with_control(&state, move |c| {
+            Ok(c.backfill_request(id)?["requested_by"] == me.as_str())
+        })
+        .await?;
+        if own {
+            return Err(own_request());
+        }
+    }
     let out = with_control(&state, move |c| {
         let decided = c.decide_backfill(id, &me, approve)?;
         if !approve {
@@ -3707,6 +3733,16 @@ async fn decide_export(
         })?;
     let workspace = workspace(params.workspace);
     let me = principal.subject;
+    if second_approver_required() {
+        let (ws, me) = (workspace.clone(), me.clone());
+        let own = with_control(&state, move |c| {
+            Ok(c.export_job(&ws, id)?["requested_by"] == me.as_str())
+        })
+        .await?;
+        if own {
+            return Err(own_request());
+        }
+    }
     let ws = workspace.clone();
     let out = with_control(&state, move |c| c.decide_export(&ws, id, &me, approve)).await?;
     if approve {
@@ -3959,6 +3995,7 @@ struct BackfillBody {
 
 async fn trigger(
     State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
     Path(name): Path<String>,
     body: axum::body::Bytes,
 ) -> ApiResult {
@@ -3976,6 +4013,16 @@ async fn trigger(
         })?
     };
     let mut values = body.parameters;
+    if body.backfill.is_some() && !principal.role.allows(Permission::Approve) {
+        // A backfill reloads history; below administrator it goes through a request that an
+        // administrator approves (POST /v1/backfills).
+        return Err(Diagnostic::invalid(
+            "backfill",
+            "a backfill needs approval: ask for it with POST /v1/backfills, or use an administrator token",
+        )
+        .with_code("PLAT-API-403")
+        .into());
+    }
     if let Some(range) = body.backfill {
         if range.from.trim().is_empty() {
             return Err(
