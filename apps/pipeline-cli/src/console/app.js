@@ -490,7 +490,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 // [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -1663,6 +1663,35 @@ async function profilePanel() {
   await draw();
 }
 
+// The customer model: the built-in attributes, the workspace's own, and which have an index (E20-7, E23-7).
+async function modelView() {
+  const [model, idx] = await Promise.all([get(ws('/v1/customer-model')), get('/v1/customers/indexes')]);
+  const indexed = new Set(idx.indexed);
+  const msg = h('div', {});
+  const indexBtn = (a) => h('button', { title: 'Adds a stored column and indexes so filters and sorts on it stay fast on large tables. Locks the table briefly.', onclick: async () => {
+    try { await post(ws('/v1/customers/indexes'), JSON.stringify({ attribute: a.name })); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  } }, 'Index');
+  view.replaceChildren(h('h1', {}, 'Data Model'),
+    h('p', { class: 'lead' }, 'The attributes a customer profile can hold. Your own attributes start with x_ (open) or xp_ (personal data, never shown unmasked or indexed).'));
+  view.append(table(['Attribute', 'Type', 'Class', 'Origin', 'Indexed', ''], model.attributes.map((a) => ({ cells: [
+    a.name, a.type, a.classification === 'pii' ? 'personal' : 'open', /^xp?_/.test(a.name) ? 'workspace' : 'built in',
+    indexed.has(a.name) ? 'yes' : 'no',
+    !indexed.has(a.name) && a.classification !== 'pii' && a.type !== 'date' && can('admin') ? indexBtn(a) : '',
+  ] }))));
+  if (can('engineer')) {
+    const name = h('input', { type: 'text', placeholder: 'x_favourite_team', 'aria-label': 'Attribute name', maxlength: '60' });
+    const type = h('select', { 'aria-label': 'Type' }, ['text', 'number', 'bool', 'date'].map((x) => h('option', { value: x }, x)));
+    const why = h('input', { type: 'text', placeholder: 'what it holds (optional)', 'aria-label': 'Description', maxlength: '200' });
+    view.append(h('div', { class: 'pn' }, h('h3', {}, 'Add an attribute'), h('div', { class: 'pb' },
+      h('div', { class: 'row' }, name, type, why, h('button', { class: 'primary', onclick: async () => {
+        try {
+          await call('PUT', ws('/v1/customers/model/attributes/' + encodeURIComponent(name.value.trim())), JSON.stringify({ type: type.value, description: why.value.trim() || undefined }));
+          route();
+        } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+      } }, 'Add')), msg)));
+  }
+}
+
 // The identity overview and the rules that choose each attribute's value when records merge (E21-2, E21-4).
 async function identityView() {
   const [stats, model, current] = await Promise.all([get(ws('/v1/identity/stats')), get(ws('/v1/customer-model')), get(ws('/v1/identity/survivorship'))]);
@@ -1739,7 +1768,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   loading();
   try {
@@ -1758,6 +1787,7 @@ async function route() {
     else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
     else if (parts[0] === 'ingestion') { crumbs(['Data management', '#/sources'], ['Data Ingestion']); await ingestionView(parts[1]); }
+    else if (parts[0] === 'model') { crumbs(['Data management', '#/sources'], ['Data Model']); await modelView(); }
     else if (parts[0] === 'identity') { crumbs(['Data management', '#/sources'], ['Identity Resolution']); await identityView(); }
     else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
     else if (parts[0] === 'erasures') { crumbs(['Data management', '#/sources'], ['Erasures']); await erasuresView(); }
