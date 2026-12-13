@@ -5812,6 +5812,20 @@
             "description": "A new attribute"
           }
         }
+      },
+      "delete": {
+        "summary": "Remove a custom attribute that nothing uses (no values, segments, saved searches, mappings, rules or index); there is no rename (audited)",
+        "responses": {
+          "404": {
+            "description": "Not defined"
+          },
+          "422": {
+            "description": "Still used: the message says by what"
+          },
+          "200": {
+            "description": "Removed; the body names it"
+          }
+        }
       }
     },
     "/v1/audiences": {

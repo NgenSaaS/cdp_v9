@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 127] = [
+pub const ROUTES: [Route; 128] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -131,6 +131,12 @@ pub const ROUTES: [Route; 127] = [
         "/v1/customers/model/attributes/{name}",
         Permission::CustomerWrite,
         Some("model.attribute"),
+    ),
+    route(
+        "delete",
+        "/v1/customers/model/attributes/{name}",
+        Permission::CustomerWrite,
+        Some("model.attribute.remove"),
     ),
     route(
         "post",
@@ -719,7 +725,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/customers/bulk", post(bulk_customers))
         .route(
             "/v1/customers/model/attributes/{name}",
-            put(define_attribute),
+            put(define_attribute).delete(remove_attribute),
         )
         .route("/v1/audiences", get(list_audiences))
         .route("/v1/audiences/{name}", get(get_audience).put(put_audience))
@@ -1253,6 +1259,25 @@ async fn define_attribute(
     };
     Ok(with_detail(
         (status, axum::Json(out)).into_response(),
+        detail,
+    ))
+}
+
+/// Removes an attribute nothing uses (there is no rename).
+async fn remove_attribute(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let removed = name.clone();
+    with_control_many(&state, move |c| {
+        c.remove_custom_attribute(&workspace, &name)
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({ "removed": removed })).into_response(),
         detail,
     ))
 }

@@ -1704,12 +1704,17 @@ async function modelView() {
   const indexBtn = (a) => h('button', { title: 'Adds a stored column and indexes so filters and sorts on it stay fast on large tables. Locks the table briefly.', onclick: async () => {
     try { await post(ws('/v1/customers/indexes'), JSON.stringify({ attribute: a.name })); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
   } }, 'Index');
+  const removeBtn = (a) => h('button', { title: 'Only possible when nothing uses it: no values, segments, saved searches, mappings or index. There is no rename.', onclick: async () => {
+    try { await call('DELETE', ws('/v1/customers/model/attributes/' + encodeURIComponent(a.name))); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  } }, 'Remove');
   view.replaceChildren(h('h1', {}, 'Data Model'),
     h('p', { class: 'lead' }, 'The attributes a customer profile can hold. Your own attributes start with x_ (open) or xp_ (personal data, never shown unmasked or indexed).'));
   view.append(table(['Attribute', 'Type', 'Class', 'Origin', 'Indexed', ''], model.attributes.map((a) => ({ cells: [
     a.name, a.type, a.classification === 'pii' ? 'personal' : 'open', /^xp?_/.test(a.name) ? 'workspace' : 'built in',
     indexed.has(a.name) ? 'yes' : 'no',
-    !indexed.has(a.name) && a.classification !== 'pii' && a.type !== 'date' && can('admin') ? indexBtn(a) : '',
+    h('span', { class: 'row' },
+      !indexed.has(a.name) && a.classification !== 'pii' && a.type !== 'date' && can('admin') ? indexBtn(a) : '',
+      /^xp?_/.test(a.name) && can('engineer') ? removeBtn(a) : ''),
   ] }))));
   if (can('engineer')) {
     const name = h('input', { type: 'text', placeholder: 'x_favourite_team', 'aria-label': 'Attribute name', maxlength: '60' });

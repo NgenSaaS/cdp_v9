@@ -175,6 +175,16 @@ def main():
         row.get_by_role("button", name="Index").click()
         page.locator("tr", has_text="x_smoke").get_by_text("yes").wait_for(timeout=30000)
         check(True, "model: attribute added and indexed")
+        # An indexed attribute cannot be removed; an unused one can.
+        page.locator("tr", has_text="x_smoke").get_by_role("button", name="Remove").click()
+        page.get_by_text("still used by an index").wait_for(timeout=15000)
+        check(True, "model: an indexed attribute is not removed")
+        page.fill("input[aria-label='Attribute name']", "x_scratch")
+        page.click("button:has-text('Add')")
+        page.locator("tr", has_text="x_scratch").wait_for(timeout=15000)
+        page.locator("tr", has_text="x_scratch").get_by_role("button", name="Remove").click()
+        page.wait_for_function("() => !document.querySelector('#view').innerText.includes('x_scratch')", timeout=15000)
+        check(True, "model: an unused attribute is removed")
 
         # Identity Resolution: save a rule, see it after a reload, then clear it.
         open_page("identity", "select[aria-label='Rule for city']")

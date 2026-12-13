@@ -131,6 +131,97 @@ impl Control {
         Ok((view(name, kind, description), existing.is_none()))
     }
 
+    /// Removes a custom attribute, only when nothing uses it: no profile or source record
+    /// holds a value, no segment, saved search, mapping or survivorship or source rule names
+    /// it, and it has no index. There is no rename (decision 9): define a new attribute,
+    /// move the data, then remove the old one.
+    ///
+    /// # Errors
+    /// `PLAT-CTL-003` when it is not defined; `PLAT-CUST-002` listing what still uses it.
+    pub fn remove_custom_attribute(
+        &mut self,
+        workspace: &str,
+        name: &str,
+    ) -> Result<(), Vec<Diagnostic>> {
+        let fail = |d: Diagnostic| vec![d];
+        if !valid_workspace(workspace) || !valid_custom_name(name) {
+            return Err(fail(bad("workspace or attribute name is not valid")));
+        }
+        self.scope(workspace).map_err(fail)?;
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| vec![db_error("remove custom attribute", &e)];
+        let defined = self
+            .client
+            .query_opt(
+                &format!("SELECT 1 FROM {s}.custom_attributes WHERE workspace = $1 AND name = $2"),
+                &[&workspace, &name],
+            )
+            .map_err(db)?;
+        if defined.is_none() {
+            return Err(fail(
+                Diagnostic::invalid("attribute", format!("{name} is not defined in {workspace}"))
+                    .with_code("PLAT-CTL-003"),
+            ));
+        }
+        let quoted = format!("\"{name}\"");
+        let mut users: Vec<String> = Vec::new();
+        for (table, what) in [
+            ("customer_profiles", "profiles that hold a value"),
+            ("customer_records", "source records that hold a value"),
+        ] {
+            let n: i64 = self
+                .client
+                .query_one(
+                    &format!("SELECT count(*) FROM {s}.{table} WHERE workspace = $1 AND jsonb_exists(attributes, $2)"),
+                    &[&workspace, &name],
+                )
+                .map_err(db)?
+                .get(0);
+            if n > 0 {
+                users.push(format!("{n} {what}"));
+            }
+        }
+        for (table, what) in [
+            ("segment_versions", "segment versions"),
+            ("saved_searches", "saved searches"),
+            ("customer_mappings", "source mappings"),
+            ("survivorship_rules", "survivorship rules"),
+            ("source_rules", "source rules"),
+        ] {
+            let n: i64 = self
+                .client
+                .query_one(
+                    &format!("SELECT count(*) FROM {s}.{table} t WHERE t.workspace = $1 AND position($2 in to_jsonb(t)::text) > 0"),
+                    &[&workspace, &quoted],
+                )
+                .map_err(db)?
+                .get(0);
+            if n > 0 {
+                users.push(format!("{n} {what}"));
+            }
+        }
+        if crate::customers::is_indexed(name) {
+            users.push("an index".to_owned());
+        }
+        if !users.is_empty() {
+            return Err(fail(
+                Diagnostic::invalid(
+                    "attribute",
+                    format!("{name} is still used by {}", users.join(", ")),
+                )
+                .with_code("PLAT-CUST-002"),
+            ));
+        }
+        self.client
+            .execute(
+                &format!("DELETE FROM {s}.custom_attributes WHERE workspace = $1 AND name = $2"),
+                &[&workspace, &name],
+            )
+            .map_err(db)?;
+        self.scope(workspace).map_err(fail)?;
+        Ok(())
+    }
+
     /// The names and types of the workspace's custom attributes, for checking
     /// a mapping or a row against the workspace's own model.
     ///
