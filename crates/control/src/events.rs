@@ -43,6 +43,8 @@ pub struct EventQuery {
     pub after: Option<DateTime<Utc>>,
     /// Only this event type.
     pub kind: Option<String>,
+    /// Only events from this source (E24-7).
+    pub source: Option<String>,
     pub limit: i64,
 }
 
@@ -244,6 +246,13 @@ impl Control {
                 "workspace: use 1-64 lower-case letters, digits, '-' or '_'",
             ));
         }
+        if query
+            .source
+            .as_deref()
+            .is_some_and(|v| v.is_empty() || v.len() > 128)
+        {
+            return Err(invalid("source: 1 to 128 characters"));
+        }
         if query.kind.as_deref().is_some_and(|k| !valid_kind(k)) {
             return Err(invalid("type: lower-case letters, digits, '_', '.' or '-'"));
         }
@@ -269,6 +278,7 @@ impl Control {
                              SELECT alias_id FROM {s}.profile_aliases WHERE workspace = $1 AND profile_id = $2))
                        AND ($3 OR (ts, event_id) < ($4, $5)) AND ($6::timestamptz IS NULL OR ts >= $6)
                        AND ($7::text IS NULL OR kind = $7)
+                       AND ($9::text IS NULL OR source = $9)
                      ORDER BY ts DESC, event_id DESC LIMIT $8"
                 ),
                 &[
@@ -280,6 +290,7 @@ impl Control {
                     &query.after,
                     &query.kind,
                     &query.limit.clamp(1, 500),
+                    &query.source,
                 ],
             )
             .map(|rows| {

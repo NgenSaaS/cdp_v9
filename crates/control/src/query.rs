@@ -926,6 +926,81 @@ impl Control {
 }
 
 impl Control {
+    /// Attributes worth indexing: the ones saved searches and segments already filter or sort
+    /// on, that have no index yet, most used first (E23-7). Personal data and dates cannot be
+    /// indexed, so they are never suggested.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad workspace; a database diagnostic.
+    pub fn suggest_indexes(&mut self, workspace: &str) -> Result<Vec<Value>, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let mut uses: std::collections::BTreeMap<String, (i64, Vec<String>)> =
+            std::collections::BTreeMap::new();
+        let mut note = |field: &str, from: String| {
+            let e = uses.entry(field.to_owned()).or_default();
+            e.0 += 1;
+            if !e.1.contains(&from) {
+                e.1.push(from);
+            }
+        };
+        let searches = self
+            .client
+            .query(
+                &format!("SELECT name, definition FROM {s}.saved_searches WHERE workspace = $1"),
+                &[&workspace],
+            )
+            .map_err(|e| db_error("read searches", &e))?;
+        for r in &searches {
+            let name: String = r.get(0);
+            let def: Value = r.get(1);
+            let mut fields = Vec::new();
+            if let Some(f) = def.get("filter") {
+                filter_fields(f, &mut fields);
+            }
+            if let Some(sort) = def
+                .get("sort")
+                .and_then(|v| v.get("field"))
+                .and_then(Value::as_str)
+                && !fields.iter().any(|f| f == sort)
+            {
+                fields.push(sort.to_owned());
+            }
+            for f in fields {
+                note(&f, format!("search {name}"));
+            }
+        }
+        for seg in self.segments(workspace)? {
+            let name = seg["name"].as_str().unwrap_or_default().to_owned();
+            let mut fields = Vec::new();
+            filter_fields(&seg["definition"], &mut fields);
+            for f in fields {
+                note(&f, format!("segment {name}"));
+            }
+        }
+        let mut out: Vec<(i64, String, Vec<String>)> = uses
+            .into_iter()
+            .filter(|(n, _)| {
+                n != "profile_id"
+                    && !crate::customers::is_indexed(n)
+                    && crate::customers::field_of(n)
+                        .is_some_and(|(k, c)| c != Class::Pii && k != Kind::Date)
+            })
+            .map(|(n, (count, mut from))| {
+                from.sort();
+                (count, n, from)
+            })
+            .collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(out
+            .into_iter()
+            .map(|(count, n, from)| json!({"attribute": n, "used_by": from, "uses": count}))
+            .collect())
+    }
+
     /// The text attributes with a lower-cased column for prefix search.
     ///
     /// # Errors
