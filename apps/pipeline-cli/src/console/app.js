@@ -490,7 +490,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 // [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -1663,6 +1663,40 @@ async function profilePanel() {
   await draw();
 }
 
+// The identity overview and the rules that choose each attribute's value when records merge (E21-2, E21-4).
+async function identityView() {
+  const [stats, model, current] = await Promise.all([get(ws('/v1/identity/stats')), get(ws('/v1/customer-model')), get(ws('/v1/identity/survivorship'))]);
+  const engineer = can('engineer');
+  view.replaceChildren(h('h1', {}, 'Identity Resolution'),
+    h('p', { class: 'lead' }, 'How source records are joined into customer profiles, and which source wins when records disagree.'),
+    h('div', { class: 'grid g3' }, [
+      ['Records', stats.records, 'source records landed'], ['Profiles', stats.profiles, stats.clusters_with_many_records + ' made of several records'],
+      ['Merges', stats.merges, stats.blocked + ' blocked'], ['Oversized keys', stats.oversized_keys, 'identifiers shared too widely to join on'],
+    ].map(([l, v, d]) => h('div', { class: 'kpi' }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, n(v)), h('div', { class: 'd' }, d)))));
+  const msg = h('div', {});
+  const rows = model.attributes.map((a) => {
+    const rule = current.rules[a.name];
+    const strategy = h('select', { 'aria-label': 'Rule for ' + a.name, disabled: !engineer },
+      h('option', { value: 'recent', selected: !rule || rule.strategy === 'recent' }, 'newest record'),
+      h('option', { value: 'trusted', selected: !!rule && rule.strategy === 'trusted' }, 'trusted sources'));
+    const sources = h('input', { type: 'text', value: rule ? rule.sources.join(', ') : '', placeholder: 'source names, best first', 'aria-label': 'Trusted sources for ' + a.name, disabled: !engineer });
+    return { a, strategy, sources, cells: [a.name, a.classification === 'pii' ? 'personal' : 'open', strategy, sources] };
+  });
+  const save = h('button', { class: 'primary', onclick: async () => {
+    const rules = {};
+    for (const r of rows) {
+      if (r.strategy.value === 'trusted') rules[r.a.name] = { strategy: 'trusted', sources: r.sources.value.split(',').map((x) => x.trim()).filter(Boolean) };
+    }
+    try {
+      const saved = await call('PUT', ws('/v1/identity/survivorship'), JSON.stringify({ rules }));
+      msg.replaceChildren(h('p', { class: 'mute' }, 'Saved. ' + Object.keys(saved.rules).length + ' attribute(s) use trusted sources; the rest take the newest record. Applies the next time a profile is rebuilt.'));
+    } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  } }, 'Save rules');
+  view.append(h('div', { class: 'pn' }, h('h3', {}, 'Which value survives a merge'), h('div', { class: 'pb' },
+    table(['Attribute', 'Class', 'Rule', 'Trusted sources'], rows),
+    engineer ? h('div', { class: 'row' }, save) : h('p', { class: 'mute' }, 'Changing rules needs the engineer role.'), msg)));
+}
+
 // Export requests, with approve and reject for people who may (E23-5).
 async function exportsView() {
   const out = await get(ws('/v1/exports?limit=100'));
@@ -1705,7 +1739,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   loading();
   try {
@@ -1724,6 +1758,7 @@ async function route() {
     else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
     else if (parts[0] === 'ingestion') { crumbs(['Data management', '#/sources'], ['Data Ingestion']); await ingestionView(parts[1]); }
+    else if (parts[0] === 'identity') { crumbs(['Data management', '#/sources'], ['Identity Resolution']); await identityView(); }
     else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
     else if (parts[0] === 'erasures') { crumbs(['Data management', '#/sources'], ['Erasures']); await erasuresView(); }
     else if (parts[0] === 'quality') { crumbs(['Data management', '#/sources'], ['Data Quality']); await qualityView(parts[1]); }
