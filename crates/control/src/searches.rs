@@ -37,8 +37,33 @@ impl SavedSearch {
         json!({
             "name": self.name, "owner": self.owner, "shared": self.shared,
             "description": self.description, "definition": self.definition,
+            "folder": self.folder(), "tags": self.tags(),
             "created_at": self.created_at.to_rfc3339(), "updated_at": self.updated_at.to_rfc3339(),
         })
+    }
+
+    /// The folder it is filed under, if any (E23-3).
+    #[must_use]
+    pub fn folder(&self) -> Option<String> {
+        self.definition
+            .get("folder")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }
+
+    /// Its tags, in the order given.
+    #[must_use]
+    pub fn tags(&self) -> Vec<String> {
+        self.definition
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The filter and sort to run.
@@ -71,6 +96,11 @@ fn row(r: &postgres::Row) -> SavedSearch {
     }
 }
 
+fn label_ok(s: &str) -> bool {
+    let n = s.chars().count();
+    (1..=64).contains(&n) && !s.chars().any(char::is_control) && s.trim() == s
+}
+
 /// Keeps only the parts of a definition a search uses, after checking them.
 fn clean(definition: &Value) -> Result<Value, Diagnostic> {
     let obj = definition
@@ -78,9 +108,27 @@ fn clean(definition: &Value) -> Result<Value, Diagnostic> {
         .ok_or_else(|| bad("definition: expected an object with a filter and a sort"))?;
     if let Some(extra) = obj
         .keys()
-        .find(|k| !["filter", "sort"].contains(&k.as_str()))
+        .find(|k| !["filter", "sort", "folder", "tags"].contains(&k.as_str()))
     {
         return Err(bad(format!("definition: unknown key '{extra}'")));
+    }
+    if let Some(f) = obj.get("folder").filter(|f| !f.is_null()) {
+        let ok = f.as_str().is_some_and(label_ok);
+        if !ok {
+            return Err(bad("folder: 1 to 64 characters, no control characters"));
+        }
+    }
+    if let Some(tags) = obj.get("tags").filter(|f| !f.is_null()) {
+        let list = tags
+            .as_array()
+            .filter(|a| a.len() <= 10 && a.iter().all(|x| x.as_str().is_some_and(label_ok)))
+            .ok_or_else(|| bad("tags: a list of at most 10 labels of 1 to 64 characters"))?;
+        let mut seen: Vec<&str> = list.iter().filter_map(Value::as_str).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        if seen.len() != list.len() {
+            return Err(bad("tags: each tag once"));
+        }
     }
     if let Some(f) = obj.get("filter").filter(|f| !f.is_null()) {
         compile(f, false, 2)?;
@@ -160,12 +208,27 @@ impl Control {
         workspace: &str,
         viewer: &str,
     ) -> Result<Vec<SavedSearch>, Diagnostic> {
+        self.searches_in(workspace, viewer, None, None)
+    }
+
+    /// As [`Control::searches`], narrowed to one folder and/or one tag.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad workspace; a database diagnostic.
+    pub fn searches_in(
+        &mut self,
+        workspace: &str,
+        viewer: &str,
+        folder: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<Vec<SavedSearch>, Diagnostic> {
         if !valid_workspace(workspace) {
             return Err(bad("workspace: lower-case letters, digits, '-' or '_'"));
         }
         self.scope(workspace)?;
         let s = self.s().to_owned();
-        self.client
+        let rows = self
+            .client
             .query(
                 &format!(
                     "SELECT {COLUMNS} FROM {s}.saved_searches
@@ -173,8 +236,13 @@ impl Control {
                 ),
                 &[&workspace, &viewer],
             )
-            .map(|rows| rows.iter().map(row).collect())
-            .map_err(|e| db_error("list searches", &e))
+            .map_err(|e| db_error("list searches", &e))?;
+        Ok(rows
+            .iter()
+            .map(row)
+            .filter(|f| folder.is_none_or(|x| f.folder().as_deref() == Some(x)))
+            .filter(|f| tag.is_none_or(|x| f.tags().iter().any(|t| t == x)))
+            .collect())
     }
 
     /// One search, if the viewer may see it.
