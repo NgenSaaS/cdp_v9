@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 140] = [
+pub const ROUTES: [Route; 141] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -370,6 +370,7 @@ pub const ROUTES: [Route; 140] = [
         Permission::Read,
         None,
     ),
+    route("get", "/v1/segments/{name}/overlap", Permission::Read, None),
     route("get", "/v1/segments/{name}/members", Permission::Read, None),
     route("get", "/v1/segments/{name}/history", Permission::Read, None),
     route("get", "/v1/customers/{id}/consent", Permission::Read, None),
@@ -852,6 +853,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/segments/{name}/evaluate", post(evaluate_segment))
         .route("/v1/segments/{name}/members", get(segment_members))
         .route("/v1/segments/{name}/history", get(segment_history))
+        .route("/v1/segments/{name}/overlap", get(segment_overlap))
         .route(
             "/v1/segments/{name}/snapshots",
             get(list_segment_snapshots).post(take_segment_snapshot),
@@ -2483,6 +2485,34 @@ async fn evaluate_segment(
     let detail = format!("{workspace}/{name}");
     let done = with_control(&state, move |c| c.evaluate_segment(&workspace, &name)).await?;
     Ok(with_detail(ok(done), detail))
+}
+
+#[derive(serde::Deserialize)]
+struct OverlapParams {
+    workspace: Option<String>,
+    /// The other segment.
+    with: Option<String>,
+}
+
+/// How many members two segments share (E25-5).
+async fn segment_overlap(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<OverlapParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let other = params.with.ok_or_else(|| {
+        ApiError::from(
+            Diagnostic::invalid("segment", "with: the other segment to compare with")
+                .with_code("PLAT-QRY-001"),
+        )
+    })?;
+    let found = with_control(&state, {
+        let (name, other) = (name.clone(), other.clone());
+        move |c| c.segment_overlap(&workspace, &name, &other)
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| no_segment(&name))
 }
 
 /// Records the segment's size and a digest of its members now (E25-8).

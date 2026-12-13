@@ -89,6 +89,29 @@ fn a_snapshot_is_reconciled_against_the_log_and_erasure_is_explained() {
         "no customer id is kept: {list}"
     );
 
+    // Overlap of two segments, from their member lists.
+    let rest = json!({"filter": {"not": {"or": [{"field": "city", "op": "eq", "value": "Pune"}]}}});
+    c.put_segment("acme", "rest", "ana", None, &rest).unwrap();
+    c.publish_segment("acme", "rest", "ana", None).unwrap();
+    c.evaluate_segment("acme", "rest").unwrap();
+    let o = c.segment_overlap("acme", "pune", "rest").unwrap().unwrap();
+    assert_eq!(
+        (o["both"].clone(), o["either"].clone()),
+        (json!(0), json!(5)),
+        "{o}"
+    );
+    c.put_segment("acme", "every", "ana", None, &json!({}))
+        .unwrap();
+    c.publish_segment("acme", "every", "ana", None).unwrap();
+    c.evaluate_segment("acme", "every").unwrap();
+    let o = c.segment_overlap("acme", "pune", "every").unwrap().unwrap();
+    assert_eq!(
+        (o["only_a"].clone(), o["both"].clone(), o["only_b"].clone()),
+        (json!(0), json!(4), json!(1)),
+        "{o}"
+    );
+    assert!(c.segment_overlap("acme", "pune", "nope").unwrap().is_none());
+
     drop(c);
     let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))

@@ -311,6 +311,30 @@ def main():
         page.locator("#view tr", has_text="smoke_purpose").first.wait_for(timeout=15000)
         check(True, "consent: a recorded grant is listed with its history")
 
+        # NOT in the builder, and overlap with another segment.
+        api("PUT", f"/v1/segments/not-pune?workspace={WS}",
+            {"definition": {"filter": {"not": {"or": [{"field": "city", "op": "eq", "value": "Pune"}]}}}})
+        api("POST", f"/v1/segments/not-pune/publish?workspace={WS}", {})
+        api("POST", f"/v1/segments/not-pune/evaluate?workspace={WS}", {})
+        open_page("segment/not-pune", "h3:text-is('Overlap with another segment')")
+        check(page.get_by_text("cannot be edited here").count() == 0, "segments: a NOT definition opens in the builder, not read-only")
+        check(page.locator("select[aria-label='Combine']").first.input_value() == "none", "segments: NOT shows as 'none of'")
+        page.select_option("select[aria-label='Compare with']", "pune")
+        page.click("button:text-is('Compare')")
+        page.get_by_text("Overlap 0.0%").wait_for(timeout=15000)
+        check(True, "segments: overlap with another segment is shown")
+
+        # Drag to reorder: the second condition is dropped onto the first.
+        api("PUT", f"/v1/segments/two-rules?workspace={WS}",
+            {"definition": {"filter": {"and": [{"field": "city", "op": "eq", "value": "Pune"},
+                                               {"field": "country", "op": "eq", "value": "IN"}]}}})
+        open_page("segment/two-rules", "select[aria-label='Field']")
+        fields = lambda: page.locator("select[aria-label='Field']").evaluate_all("els => els.map(e => e.value)")
+        check(fields() == ["city", "country"], "segments: conditions start in saved order")
+        rows = page.locator("div.row[draggable=true]")
+        rows.nth(1).drag_to(rows.nth(0))
+        check(fields() == ["country", "city"], "segments: dragging a condition reorders it")
+
         # Segment snapshots: one is taken and reconciled against the log.
         open_page("segment/pune", "h3:text-is('Snapshots')")
         page.click("button:text-is('Take a snapshot now')")

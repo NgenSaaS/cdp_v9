@@ -1075,14 +1075,22 @@ async function segmentsView() {
       : h('div', { class: 'empty' }, 'No segments yet.'));
 }
 
-// A filter as a tree the builder edits, and back. NOT is not editable here.
+// A filter as a tree the builder edits, and back. NOT is a group: 'none of' is NOT (a OR b), 'not all of' is NOT (a AND b).
 function treeFromFilter(f) {
   if (f == null) return { kind: 'group', mode: 'and', items: [] };
   if (f.and || f.or) {
     const items = (f.and || f.or).map(treeFromFilter);
     return items.includes(null) ? null : { kind: 'group', mode: f.and ? 'and' : 'or', items };
   }
-  if (f.not) return null;
+  if (f.not) {
+    const inner = f.not;
+    if (inner.or || inner.and) {
+      const items = (inner.or || inner.and).map(treeFromFilter);
+      return items.includes(null) ? null : { kind: 'group', mode: inner.or ? 'none' : 'notall', items };
+    }
+    const one = treeFromFilter(inner);
+    return one === null ? null : { kind: 'group', mode: 'none', items: [one] };
+  }
   if (f.consent) return { kind: 'consent', purpose: f.consent.purpose, status: f.consent.status };
   if (f.event) return { kind: 'event', type: f.event.type, days: String(f.event.within_days), op: (f.event.count || { op: 'gte' }).op, count: String(f.event.count ? f.event.count.value : 1) };
   return { kind: 'attr', field: f.field, op: f.op, value: Array.isArray(f.value) ? f.value.join(', ') : String(f.value) };
@@ -1091,6 +1099,10 @@ function treeFromFilter(f) {
 function filterFromTree(node, kinds) {
   if (node.kind === 'group') {
     const parts = node.items.map((i) => filterFromTree(i, kinds)).filter((x) => x);
+    if (node.mode === 'none' || node.mode === 'notall') {
+      if (parts.length === 0) return null;
+      return { not: parts.length === 1 ? parts[0] : { [node.mode === 'none' ? 'or' : 'and']: parts } };
+    }
     return parts.length === 0 ? null : parts.length === 1 ? parts[0] : { [node.mode]: parts };
   }
   if (node.kind === 'consent') return node.purpose ? { consent: { purpose: node.purpose, status: node.status } } : null;
@@ -1132,6 +1144,22 @@ async function segmentView(name) {
     }, 250);
   };
   const edit = () => { dirty = true; paint(); refresh(); };
+  // Drag a condition onto another one in the same group to put it there; the arrow buttons do the same.
+  let dragged = null;
+  const draggable = (el, list, i) => {
+    if (readOnly) return el;
+    el.draggable = true;
+    el.addEventListener('dragstart', (ev) => { dragged = { list, i }; ev.stopPropagation(); if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move'; });
+    el.addEventListener('dragover', (ev) => { if (dragged && dragged.list === list) ev.preventDefault(); });
+    el.addEventListener('drop', (ev) => {
+      if (!dragged || dragged.list !== list) return;
+      ev.preventDefault(); ev.stopPropagation();
+      const [item] = list.splice(dragged.i, 1);
+      list.splice(i, 0, item);
+      dragged = null; edit();
+    });
+    return el;
+  };
   const mv = (list, i, d) => { const j = i + d; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; edit(); };
   const sel = (label, options, value, on) => {
     const el = h('select', { 'aria-label': label, disabled: readOnly }, options.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
@@ -1164,16 +1192,16 @@ async function segmentView(name) {
         sel('Count test', COUNT_OPS, node.op, (v) => { node.op = v; edit(); }), inp('Times', node.count, (v) => { node.count = v; }, 'number'),
         h('span', { class: 'mute' }, 'in the last'), inp('Days', node.days, (v) => { node.days = v; }, 'number'), h('span', { class: 'mute' }, 'days')];
     }
-    return h('div', { class: 'row' }, body, readOnly ? null : [
+    return draggable(h('div', { class: 'row' }, body, readOnly ? null : [
       h('button', { 'aria-label': 'Move up', onclick: () => mv(list, i, -1) }, '↑'), h('button', { 'aria-label': 'Move down', onclick: () => mv(list, i, 1) }, '↓'),
-      h('button', { onclick: () => { list.splice(i, 1); edit(); } }, 'Remove')]);
+      h('button', { onclick: () => { list.splice(i, 1); edit(); } }, 'Remove')]), list, i);
   };
 
   const groupEl = (node, depth, list, idx) => {
     const kids = node.items.map((it, i) => (it.kind === 'group' ? groupEl(it, depth + 1, node.items, i) : leafRow(it, node.items, i)));
     const add = (item) => () => { node.items.push(item); edit(); };
-    return h('div', { class: 'pn', style: 'margin-left:' + (depth * 16) + 'px' },
-      h('div', { class: 'row' }, h('span', { class: 'mute' }, 'Match'), sel('Combine', [['and', 'all of'], ['or', 'any of']], node.mode, (v) => { node.mode = v; edit(); }), h('span', { class: 'mute' }, 'these:'),
+    const box = h('div', { class: 'pn', style: 'margin-left:' + (depth * 16) + 'px' },
+      h('div', { class: 'row' }, h('span', { class: 'mute' }, 'Match'), sel('Combine', [['and', 'all of'], ['or', 'any of'], ['none', 'none of'], ['notall', 'not all of']], node.mode, (v) => { node.mode = v; edit(); }), h('span', { class: 'mute' }, 'these:'),
         list && !readOnly ? [h('button', { onclick: () => mv(list, idx, -1) }, '↑'), h('button', { onclick: () => mv(list, idx, 1) }, '↓'), h('button', { onclick: () => { list.splice(idx, 1); edit(); } }, 'Remove group')] : null),
       h('div', { class: 'pb' }, kids.length ? kids : h('p', { class: 'mute' }, 'No conditions: everyone matches.'),
         readOnly ? null : h('div', { class: 'row' },
@@ -1181,6 +1209,7 @@ async function segmentView(name) {
           h('button', { onclick: add({ kind: 'consent', purpose: '', status: 'granted' }) }, 'Add consent'),
           h('button', { onclick: add({ kind: 'event', type: '', op: 'gte', count: '1', days: '30' }) }, 'Add behaviour'),
           depth < 3 ? h('button', { onclick: add({ kind: 'group', mode: 'or', items: [] }) }, 'Add group') : null)));
+    return list ? draggable(box, list, idx) : box;
   };
   const paint = () => editor.replaceChildren(groupEl(root, 0, null, 0));
 
@@ -1212,14 +1241,31 @@ async function segmentView(name) {
 
   view.replaceChildren(h('h1', {}, name),
     h('p', { class: 'lead' }, seg ? states[seg.state] + ' · version ' + seg.version + (seg.member_count == null ? '' : ' · ' + n(seg.member_count) + ' members') : 'New segment, not saved yet.'),
-    readOnly && engineer ? h('p', { class: 'mute' }, 'This definition uses NOT, which the builder cannot edit. It is shown read-only.') : null,
+    readOnly && engineer ? h('p', { class: 'mute' }, 'This definition cannot be edited here. It is shown read-only.') : null,
     !engineer ? h('p', { class: 'mute' }, 'Editing a segment needs the engineer role.') : null,
     editor, estimateBox, buttons, msg, h('div', { class: 'pn' }, h('h3', {}, 'Preview'), h('div', { class: 'pb' }, preview, previewBox)),
     h('div', { class: 'pn' }, h('h3', {}, 'The query this runs (read-only)'), h('div', { class: 'pb' }, sqlBox, paramsBox)),
     versions ? h('div', { class: 'pn' }, h('h3', {}, 'Versions'), versions) : null);
   if (seg && seg.published_version) view.append(await schedulePanel('segment', name));
+  if (seg) view.append(await overlapPanel(name));
   if (seg) view.append(await snapshotsPanel(name, engineer));
   paint(); refresh();
+}
+
+// How many members this segment shares with another one (E25-5).
+async function overlapPanel(name) {
+  const others = (await get(ws('/v1/segments'))).segments.map((s) => s.name).filter((s) => s !== name);
+  const out = h('div', { class: 'pb' }, h('p', { class: 'mute' }, others.length ? 'Pick a segment to compare the members with.' : 'There is no other segment to compare with.'));
+  const pick = h('select', { 'aria-label': 'Compare with' }, others.map((s) => h('option', { value: s }, s)));
+  const go = h('button', { onclick: async () => {
+    try {
+      const r = await get(ws('/v1/segments/' + encodeURIComponent(name) + '/overlap?with=' + encodeURIComponent(pick.value)));
+      out.replaceChildren(table(['', 'Customers'], [
+        { cells: [name + ' only', n(r.only_a)] }, { cells: ['both', n(r.both)] }, { cells: [r.with + ' only', n(r.only_b)] }, { cells: ['either', n(r.either)] }]),
+      h('p', { class: 'mute' }, 'Overlap ' + (r.jaccard * 100).toFixed(1) + '% of the customers in either (members as of each last evaluation).'));
+    } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  } }, 'Compare');
+  return h('div', { class: 'pn' }, h('h3', {}, 'Overlap with another segment'), others.length ? h('div', { class: 'row' }, pick, go) : null, out);
 }
 
 // Snapshots of a segment's membership, checked against its entry and exit log (E25-8).
