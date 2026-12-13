@@ -466,7 +466,7 @@ def main():
 
         browser.close()
         if problems:
-            raise SystemExit("script errors on the pages:\n" + "\n".join(problems))
+            raise SystemExit("script errors on the pages:\n" + "\n".join(repr(x) for x in problems))
     print("console modules smoke: all checks passed")
 
 

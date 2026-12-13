@@ -777,6 +777,7 @@ async function customersView() {
   const BOX = 440;
   let scroller = null;
   const drawWindow = () => {
+    if (!scroller || !scroller.isConnected) return;
     const cols = state.columns;
     const total = state.rows.length;
     const top = scroller.scrollTop;
