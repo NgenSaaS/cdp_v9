@@ -12,14 +12,31 @@ use crate::Control;
 use platform_core::Diagnostic;
 use serde_json::{Value, json};
 
+/// `existing` OR `added`, kept one level deep: an existing top-level OR just gains the new
+/// selection (once), so repeated adds do not nest past the depth limit.
+fn widen(existing: &Value, added: &Value) -> Value {
+    let mut parts: Vec<Value> = match existing.get("or").and_then(Value::as_array) {
+        Some(list) if existing.as_object().is_some_and(|o| o.len() == 1) => list.clone(),
+        _ => vec![existing.clone()],
+    };
+    if !parts.contains(added) {
+        parts.push(added.clone());
+    }
+    if parts.len() == 1 {
+        return parts.remove(0);
+    }
+    json!({ "or": parts })
+}
+
 impl Control {
     /// Saves `filter` as a segment named `segment`, publishes and evaluates
     /// it, and when `audience` is `Some((name, purpose))` creates an
     /// audience over it. Naming an existing segment saves a new version of
     /// it, so a repeat call with the same filter changes nothing.
+    /// With `add`, the selection is OR-ed into the segment that is there.
     ///
     /// # Errors
-    /// `PLAT-QRY-001` for a bad filter, name or purpose; a database
+    /// `PLAT-QRY-001` for a bad filter, name or purpose, or `add` to a segment that is not there; a database
     /// diagnostic.
     #[allow(clippy::too_many_arguments)] // the whole request, written once
     pub fn bulk_to_segment(
@@ -30,7 +47,23 @@ impl Control {
         segment: &str,
         description: Option<&str>,
         audience: Option<(&str, &str)>,
+        add: bool,
     ) -> Result<Value, Diagnostic> {
+        // Adding to an existing segment widens it: the new selection is OR-ed into what it
+        // already holds (E23-6). A selection already inside it changes nothing.
+        let filter = if add {
+            let found = self.segment(workspace, segment)?.ok_or_else(|| {
+                Diagnostic::invalid(
+                    "bulk",
+                    format!("segment '{segment}': there is none to add to"),
+                )
+                .with_code("PLAT-QRY-001")
+            })?;
+            widen(&found["definition"]["filter"], filter)
+        } else {
+            filter.clone()
+        };
+        let filter = &filter;
         let matched = self.count_customers(workspace, filter, false)?;
         let definition = json!({ "filter": filter });
         // The same selection again is not a new version.
@@ -64,5 +97,26 @@ impl Control {
             "matched": matched, "segment": segment, "segment_created": created,
             "evaluated": evaluated, "audience": audience,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adding_widens_with_or_and_does_not_nest_or_repeat() {
+        let a = json!({"field": "city", "op": "eq", "value": "Pune"});
+        let b = json!({"field": "city", "op": "eq", "value": "Oslo"});
+        let c = json!({"field": "city", "op": "eq", "value": "Leeds"});
+        assert_eq!(widen(&a, &a), a, "the same selection adds nothing");
+        let ab = widen(&a, &b);
+        assert_eq!(ab, json!({"or": [a, b]}));
+        assert_eq!(
+            widen(&ab, &c),
+            json!({"or": [a, b, c]}),
+            "one level, however many adds"
+        );
+        assert_eq!(widen(&ab, &b), ab);
     }
 }

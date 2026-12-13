@@ -5805,7 +5805,7 @@
     },
     "/v1/customers/bulk": {
       "post": {
-        "summary": "Save a filter as a segment (published and evaluated) and optionally an audience; the selection is the filter, never ids (audited)",
+        "summary": "Save a filter as a segment (published and evaluated) and optionally an audience; the selection is the filter, never ids; mode add widens an existing segment with OR (audited)",
         "responses": {
           "200": {
             "description": "Matched count, the segment and its first evaluation, the audience if asked"

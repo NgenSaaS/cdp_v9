@@ -1445,6 +1445,15 @@ async fn bulk_customers(
         Some(_) => return Err(bad("audience: needs a name and a purpose")),
     };
     let description = text("description");
+    let add = match document.get("mode").and_then(Value::as_str) {
+        None | Some("replace") => false,
+        Some("add") => true,
+        Some(_) => {
+            return Err(bad(
+                "mode: 'replace' (default) or 'add' to an existing segment",
+            ));
+        }
+    };
     let workspace = workspace(params.workspace);
     let detail = format!("{workspace}/{segment}");
     let me = principal.subject;
@@ -1456,6 +1465,7 @@ async fn bulk_customers(
             &segment,
             description.as_deref(),
             audience.as_ref().map(|(n, p)| (n.as_str(), p.as_str())),
+            add,
         )
     })
     .await?;

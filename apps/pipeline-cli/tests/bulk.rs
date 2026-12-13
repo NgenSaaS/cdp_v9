@@ -116,6 +116,27 @@ fn a_filter_becomes_a_segment_and_an_audience_without_ids() {
     let (_, _, seg) = admin("GET", "/v1/segments/pune-people", None);
     assert_eq!(seg["versions"].as_array().map_or(1, Vec::len), 1, "{seg}");
 
+    // Adding a second selection to the existing segment widens it; repeating it changes nothing.
+    let oslo = json!({"field": "city", "op": "eq", "value": "Oslo"});
+    let add = json!({"filter": oslo, "segment": "pune-people", "mode": "add"});
+    let (status, _, out) = admin("POST", "/v1/customers/bulk", Some(&add));
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["matched"], 40, "{out}");
+    let (_, _, members) = admin("GET", "/v1/segments/pune-people/members?limit=100", None);
+    assert_eq!(
+        members["members"].as_array().unwrap().len(),
+        40,
+        "{members}"
+    );
+    let (_, _, again) = admin("POST", "/v1/customers/bulk", Some(&add));
+    assert_eq!(again["segment_created"], false, "{again}");
+    let (_, _, seg) = admin("GET", "/v1/segments/pune-people", None);
+    assert_eq!(seg["versions"].as_array().map_or(0, Vec::len), 2, "{seg}");
+    let none = json!({"filter": pune, "segment": "no-such-segment", "mode": "add"});
+    assert_eq!(admin("POST", "/v1/customers/bulk", Some(&none)).0, 422);
+    let odd = json!({"filter": pune, "segment": "pune-people", "mode": "merge"});
+    assert_eq!(admin("POST", "/v1/customers/bulk", Some(&odd)).0, 422);
+
     // With an audience.
     let (status, _, out) = admin(
         "POST",
