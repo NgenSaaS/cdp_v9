@@ -131,6 +131,19 @@ impl Control {
         Ok((view(name, kind, description), existing.is_none()))
     }
 
+    /// The names and types of the workspace's custom attributes, for checking
+    /// a mapping or a row against the workspace's own model.
+    ///
+    /// # Errors
+    /// A bad workspace name; a database diagnostic.
+    pub fn custom_kinds(&mut self, workspace: &str) -> Result<Vec<(String, Kind)>, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(bad("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        self.scope(workspace)?;
+        Ok(crate::customers::custom_fields())
+    }
+
     /// The workspace's custom attributes.
     ///
     /// # Errors
