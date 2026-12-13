@@ -86,7 +86,9 @@ def main():
                                ("datasets", "Datasets"), ("runs", "Runs")]:
             open_page(route, "#view h1, #view .error")
             page.wait_for_timeout(600)
-            check(view.locator(".error").count() == 0, f"{route}: no error box")
+            shown = view.locator(".error")
+            check(shown.count() == 0, f"{route}: no error box"
+                  + (f" (it says: {shown.first.inner_text()})" if shown.count() else ""))
             check(heading.lower() in page.locator("#crumbs").inner_text().lower()
                   or heading.lower() in view.inner_text().lower(), f"{route}: shows {heading}")
 
