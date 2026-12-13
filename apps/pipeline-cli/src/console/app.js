@@ -1924,13 +1924,27 @@ async function matchPanels(engineer) {
     try { await call('PUT', ws('/v1/identity/match-config'), JSON.stringify(body())); out.replaceChildren(h('p', { class: 'mute' }, 'Saved. The next scan uses these settings.')); } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); }
   } }, 'Save');
   const pc = (x) => (x == null ? 'n/a' : Math.round(x * 100) + '%');
+  const fitBox = h('div', {});
+  const fit = (apply) => async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await call('POST', ws('/v1/identity/match/fit?apply=' + apply), '');
+      const best = (k) => r[k].best_threshold == null ? 'n/a' : 'best at ' + r[k].best_threshold.toFixed(2) + ': precision ' + pc(r[k].precision) + ', recall ' + pc(r[k].recall);
+      fitBox.replaceChildren(
+        h('p', { class: 'mute', role: 'status' }, (r.applied ? 'Applied. ' : 'Proposal from ' + r.labels_used + ' decisions (' + r.labels_skipped + ' skipped). ') + 'Current weights: ' + best('current') + '. Fitted: ' + best('fitted') + '. ' + r.measured_on + '.'),
+        table(['Field', 'Current', 'Fitted'], Object.entries(r.weights).map(([f, w]) => ({ cells: [f, w.current, w.fitted] }))),
+        !r.applied && engineer ? h('div', { class: 'row' }, h('button', { class: 'primary', onclick: fit(true) }, 'Apply the fitted weights')) : null);
+    } catch (err) { fitBox.replaceChildren(h('div', { class: 'error' }, err.message)); }
+    e.target.disabled = false;
+  };
   const rules = h('div', { class: 'pn' }, h('h3', {}, 'Matching rules'), h('div', { class: 'pb' },
     h('p', { class: 'mute' }, 'Two profiles are compared field by field. A score at or above the review threshold puts the pair in the queue. Leave the second box empty to never merge without a person looking.'),
     h('div', { class: 'row' }, h('label', {}, 'Queue for review at ', rev), h('label', {}, ' Merge without review at ', auto)),
     table(['Field', 'Default weight', 'Weight'], weightRows),
     engineer ? h('div', { class: 'row' }, preview, save) : h('p', { class: 'mute' }, 'Changing rules needs the engineer role.'), out,
     h('h4', {}, 'How well it matches your own decisions'),
-    quality.labels ? table(['Threshold', 'Precision', 'Recall'], quality.sweep.map((s) => ({ cells: [s.threshold.toFixed(2), pc(s.precision), pc(s.recall)] }))) : h('p', { class: 'mute' }, 'No decisions yet. Every merge or keep-apart you choose above becomes a labelled pair, and this table fills in.')));
+    quality.labels ? table(['Threshold', 'Precision', 'Recall'], quality.sweep.map((s) => ({ cells: [s.threshold.toFixed(2), pc(s.precision), pc(s.recall)] }))) : h('p', { class: 'mute' }, 'No decisions yet. Every merge or keep-apart you choose above becomes a labelled pair, and this table fills in.'),
+    engineer ? h('div', { class: 'row' }, h('button', { onclick: fit(false) }, 'Fit weights from my decisions')) : null, fitBox));
   return [review, rules];
 }
 

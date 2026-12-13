@@ -6913,6 +6913,19 @@
           }
         }
       }
+    },
+    "/v1/identity/match/fit": {
+      "post": {
+        "summary": "Fit the match weights to the labelled pairs and compare them with the current ones; apply=true saves them",
+        "responses": {
+          "200": {
+            "description": "Current and fitted weights and the accuracy of each on the labelled pairs"
+          },
+          "422": {
+            "description": "Too few labels, or labels that tell nothing apart"
+          }
+        }
+      }
     }
   },
   "components": {
