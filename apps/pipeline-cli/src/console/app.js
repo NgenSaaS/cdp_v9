@@ -911,22 +911,20 @@ async function customer360(id) {
     let events = [];
     let cursor = null;
     const kind = h('input', { type: 'text', placeholder: 'event type, e.g. order_placed', 'aria-label': 'Event type' });
-    const source = h('input', { type: 'text', placeholder: 'source (loaded events)', 'aria-label': 'Source' });
+    const source = h('input', { type: 'text', placeholder: 'source, e.g. shop', 'aria-label': 'Source' });
     const from = h('input', { type: 'date', 'aria-label': 'From date' });
     const to = h('input', { type: 'date', 'aria-label': 'To date' });
     const more = h('button', {}, 'Load more');
     const note = h('span', { class: 'mute' });
     const day = (d, plus) => new Date(Date.parse(d + 'T00:00:00Z') + plus * 86400000).toISOString();
     const draw = () => {
-      const want = source.value.trim();
-      const shown = events.filter((e) => !want || (e.source || '') === want);
-      const rows = shown.map((e) => ({ cells: [when(e.ts), e.type, e.source || '', JSON.stringify(e.properties)], event: e }));
+      const rows = events.map((e) => ({ cells: [when(e.ts), e.type, e.source || '', JSON.stringify(e.properties)], event: e }));
       box.replaceChildren(rows.length
         ? table(['When', 'Event', 'Source', 'Properties'], rows, (r) => {
           inspector.textContent = JSON.stringify(r.event, null, 2);
           inspector.style.display = '';
         })
-        : h('div', { class: 'empty' }, events.length ? 'No loaded event comes from that source.' : 'No events match.'));
+        : h('div', { class: 'empty' }, 'No events match.'));
       more.style.display = cursor ? '' : 'none';
     };
     const load = async (fresh) => {
@@ -935,6 +933,8 @@ async function customer360(id) {
       const q = ['limit=25'];
       const type = kind.value.trim();
       if (type) q.push('type=' + encodeURIComponent(type));
+      const from_source = source.value.trim();
+      if (from_source) q.push('source=' + encodeURIComponent(from_source));
       if (from.value) q.push('after=' + encodeURIComponent(day(from.value, 0)));
       if (cursor) { q.push('before=' + encodeURIComponent(cursor.ts), 'before_id=' + encodeURIComponent(cursor.id)); }
       else if (to.value) q.push('before=' + encodeURIComponent(day(to.value, 1)));
@@ -946,7 +946,6 @@ async function customer360(id) {
       } catch (e) { note.textContent = e.message; }
     };
     more.addEventListener('click', () => load(false));
-    source.addEventListener('input', draw);
     const apply = h('button', { onclick: () => load(true) }, 'Apply');
     await load(true);
     return h('div', {}, h('div', { class: 'row' }, kind, from, to, apply, source, note), box, more, inspector);
@@ -1001,7 +1000,30 @@ async function customer360(id) {
       });
       svg.append(c, svgEl('text', { x, y: y + (nd.type === 'profile' ? 32 : 26), 'text-anchor': 'middle', class: 'gl' }, (label[nd.id] || nd.id).slice(0, 28)));
     }
-    return h('div', {}, svg, detail,
+    // Zoom with the buttons or the wheel; drag to pan. The view box is the only thing that moves.
+    let vb = [0, 0, W, H];
+    const setView = () => svg.setAttribute('viewBox', vb.join(' '));
+    const zoom = (f) => {
+      const w = Math.min(W * 4, Math.max(W / 8, vb[2] * f)), hh = (w * H) / W;
+      vb = [vb[0] + (vb[2] - w) / 2, vb[1] + (vb[3] - hh) / 2, w, hh];
+      setView();
+    };
+    svg.addEventListener('wheel', (ev) => { ev.preventDefault(); zoom(ev.deltaY < 0 ? 0.8 : 1.25); }, { passive: false });
+    let drag = null;
+    svg.addEventListener('pointerdown', (ev) => { drag = { x: ev.clientX, y: ev.clientY, vb: vb.slice() }; });
+    svg.addEventListener('pointermove', (ev) => {
+      if (!drag) return;
+      const k = drag.vb[2] / (svg.clientWidth || W);
+      vb = [drag.vb[0] - (ev.clientX - drag.x) * k, drag.vb[1] - (ev.clientY - drag.y) * k, drag.vb[2], drag.vb[3]];
+      setView();
+    });
+    for (const end of ['pointerup', 'pointerleave', 'pointercancel']) svg.addEventListener(end, () => { drag = null; });
+    const zoomBar = h('div', { class: 'row' },
+      h('button', { onclick: () => zoom(0.8), 'aria-label': 'Zoom in' }, '+'),
+      h('button', { onclick: () => zoom(1.25), 'aria-label': 'Zoom out' }, '−'),
+      h('button', { onclick: () => { vb = [0, 0, W, H]; setView(); } }, 'Reset view'),
+      h('span', { class: 'mute' }, 'Scroll to zoom, drag to move.'));
+    return h('div', {}, zoomBar, svg, detail,
       table(['From', 'To', 'Rule', 'Confidence', 'Why'], g.edges.map((e) => ({ edge: e, cells: [label[e.from] || e.from, label[e.to] || e.to, e.rule, String(e.confidence), e.explanation || ''] })), (r) => explain(r.edge)),
       g.refused_merges.length ? h('div', { class: 'pn' }, h('h3', {}, 'Merges refused'), table(['When', 'Reason', 'Other profile'], g.refused_merges.map((r) => ({ cells: [when(r.at), r.reason, r.other || ''] })))) : null);
   };
