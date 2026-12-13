@@ -394,6 +394,19 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
         Some(&json!({ "id_column": "id", "mapping": { "nope": "x" } })),
     );
     assert_eq!(status, 422, "{bad}");
+    // Columns the table does not have are all named at once, with the ones it has.
+    let (status, missing) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/mapping/preview?workspace=acme",
+        Some(&json!({ "id_column": "id", "mapping": { "email": "no_such", "city": "also_no" } })),
+    );
+    assert!(status >= 400, "{missing}");
+    let text = missing.to_string();
+    assert!(
+        text.contains("PLAT-DSRC-104") && text.contains("no_such") && text.contains("also_no"),
+        "{missing}"
+    );
 
     // The mapping is versioned. v1 was used by that plan and never changes.
     let (status, v1) = call(a, "GET", "/v1/sources/crm/mapping?workspace=acme", None);

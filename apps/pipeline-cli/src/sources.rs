@@ -417,6 +417,42 @@ fn read_rows(
         .concat();
     let url = config_text(&source.config, "url", secrets)?;
     let (mut client, _) = connectors::pg::connect(&url, &source.config)?;
+    // Every named column must exist in the table; all the misses are listed at once.
+    let present: Vec<String> = client
+        .query(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2",
+            &[&schema, &name],
+        )
+        .map_err(|e| {
+            failure(
+                "PLAT-DSRC-103",
+                e.as_db_error()
+                    .map_or_else(|| e.to_string(), |d| d.message().to_owned()),
+                "grant the account access to the catalog",
+            )
+        })?
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .collect();
+    if !present.is_empty() {
+        let mut missing: Vec<String> = Vec::new();
+        for c in std::iter::once(id_column).chain(columns.iter().map(|(_, c)| *c)) {
+            if !present.iter().any(|p| p == c) && !missing.iter().any(|m| m == c) {
+                missing.push(c.to_owned());
+            }
+        }
+        if !missing.is_empty() {
+            return Err(failure(
+                "PLAT-DSRC-104",
+                format!(
+                    "{table} has no column {} (it has: {})",
+                    missing.join(", "),
+                    present.join(", ")
+                ),
+                "map to columns the table has, or fix the table name",
+            ));
+        }
+    }
     let outcome = match selection {
         Selection::First(limit) => client.query(
             &format!(
