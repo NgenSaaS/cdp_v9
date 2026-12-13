@@ -140,7 +140,7 @@ fn records_that_share_a_key_become_one_profile_and_the_guards_hold() {
         Some("crm:3")
     );
     // The graph hands the console the merge's id, so it can offer an unmerge.
-    let graph = c.identity_graph(ws, "crm:3").unwrap().unwrap();
+    let graph = c.identity_graph(ws, "crm:3", 1).unwrap().unwrap();
     let merge_edges: Vec<_> = graph["edges"]
         .as_array()
         .unwrap()
@@ -311,7 +311,7 @@ fn survivorship_rules_pick_each_attribute_and_record_where_it_came_from() {
     assert_eq!(city(&mut c)["rule"], "recent");
 
     // The graph explains the links: two records, one profile, no clear key.
-    let graph = c.identity_graph(ws, &id).unwrap().unwrap();
+    let graph = c.identity_graph(ws, &id, 1).unwrap().unwrap();
     let nodes = graph["nodes"].as_array().unwrap();
     assert_eq!(
         nodes.iter().filter(|n| n["type"] == "record").count(),
@@ -329,7 +329,7 @@ fn survivorship_rules_pick_each_attribute_and_record_where_it_came_from() {
         !graph.to_string().contains("ada@example.test"),
         "no clear key: {graph}"
     );
-    assert!(c.identity_graph(ws, "nobody").unwrap().is_none());
+    assert!(c.identity_graph(ws, "nobody", 1).unwrap().is_none());
 
     // Bad rules are refused with a clear code.
     for rules in [
@@ -492,5 +492,86 @@ fn a_merge_can_be_undone_and_stays_undone() {
     drop(c);
     let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
     raw.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn the_graph_follows_merges_back_as_far_as_asked() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_REQUIRE_ALL is set but CDP_IT_PG_URL is not"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_hops_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let ws = "acme";
+    let rec = |c: &mut Control, source: &str, id: &str, emails: &[&str]| {
+        // Records carry one e-mail; extra keys come from the phone and external id.
+        let mut a = serde_json::Map::new();
+        a.insert("email".into(), json!(emails[0]));
+        if let Some(p) = emails.get(1) {
+            a.insert("phone".into(), json!(p));
+        }
+        c.resolve_record(ws, source, id, &a).unwrap().profile_id
+    };
+    // p1 (email e1, phone-less), p2 (e2), p3 (e3); then a record linking p2 and p3 (survivor
+    // p2, the older), then one linking p1 and p2 (survivor p1).
+    let p1 = rec(&mut c, "a", "1", &["e1@example.test"]);
+    let p2 = rec(&mut c, "a", "2", &["e2@example.test", "+442079460001"]);
+    let p3 = rec(&mut c, "a", "3", &["e3@example.test", "+442079460002"]);
+    assert!(p1 != p2 && p2 != p3);
+    // Same phone as p2 and p3 would need two phones: link through a record per key instead.
+    let mut link = serde_json::Map::new();
+    link.insert("email".into(), json!("e3@example.test"));
+    link.insert("phone".into(), json!("+442079460001"));
+    // (e3's e-mail ties it to p3 and the phone to p2.)
+    c.resolve_record(ws, "b", "23", &link).unwrap();
+    let mut top = serde_json::Map::new();
+    top.insert("email".into(), json!("e1@example.test"));
+    top.insert("phone".into(), json!("+442079460001"));
+    let survivor = c.resolve_record(ws, "b", "12", &top).unwrap().profile_id;
+    assert_eq!(survivor, p1, "the oldest profile survives");
+
+    let one = c.identity_graph(ws, &p1, 1).unwrap().unwrap();
+    let labels = |g: &serde_json::Value| -> Vec<String> {
+        g["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["type"] == "merged_profile")
+            .map(|n| n["label"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first = labels(&one);
+    assert!(first.contains(&p2), "p2 merged into p1: {first:?}");
+    assert!(
+        !first.contains(&p3),
+        "p3 merged into p2, one hop further: {first:?}"
+    );
+    let two = c.identity_graph(ws, &p1, 2).unwrap().unwrap();
+    assert!(labels(&two).contains(&p3), "two hops reach p3: {two}");
+    let deeper = two["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["hop"] == 2 && e["from"] == format!("alias:{p3}"))
+        .expect("an edge from p3 on the second hop");
+    assert_eq!(deeper["to"], format!("alias:{p2}"));
+    assert!(
+        one["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["hop"] != 2),
+        "one hop adds no second-hop edge"
+    );
+    drop(c);
+    let (mut raw, _) = connectors::pg::connect(&url, &serde_json::Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
