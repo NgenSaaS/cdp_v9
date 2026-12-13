@@ -62,6 +62,11 @@ fn view(r: &postgres::Row) -> Value {
 
 const COLUMNS: &str = "id, requested_by, format, include_pii, reason, status, approved_by, rows, error, columns, created_at, finished_at, expires_at";
 
+/// A `running` export older than this was lost with its server.
+const STUCK_MINUTES: i64 = 30;
+/// A `queued` export older than this never got its thread.
+const ORPHAN_MINUTES: i64 = 5;
+
 impl Control {
     /// Asks for an export. One that includes personal data waits for approval
     /// (`awaiting_approval`); any other is `queued` and ready to run.
@@ -190,6 +195,54 @@ impl Control {
         }))
     }
 
+    /// Finds exports a restart left behind and runs them again: one `running` for over
+    /// `STUCK_MINUTES`, or one still `queued` after `ORPHAN_MINUTES` (its thread died with the
+    /// server). Only the scheduler calls this, since it reads every workspace's exports.
+    /// Returns the exports it ran.
+    ///
+    /// # Errors
+    /// A database diagnostic while finding them; an export that fails is recorded on itself.
+    pub fn recover_exports(&mut self) -> Result<Vec<(String, i64)>, Diagnostic> {
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("recover exports", &e);
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'on', false)", &[])
+            .map_err(db)?;
+        let found = self.client.query(
+            &format!(
+                "UPDATE {s}.exports SET status = 'queued', started_at = NULL
+                 WHERE status = 'running' AND started_at <= now() - make_interval(mins => {STUCK_MINUTES})
+                 RETURNING workspace, id"
+            ),
+            &[],
+        );
+        let orphaned = self.client.query(
+            &format!(
+                "SELECT workspace, id FROM {s}.exports
+                 WHERE status = 'queued' AND created_at <= now() - make_interval(mins => {ORPHAN_MINUTES})"
+            ),
+            &[],
+        );
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'off', false)", &[])
+            .map_err(db)?;
+        let mut again: Vec<(String, i64)> = Vec::new();
+        for r in found
+            .map_err(db)?
+            .iter()
+            .chain(orphaned.map_err(db)?.iter())
+        {
+            let key = (r.get::<_, String>(0), r.get::<_, i64>(1));
+            if !again.contains(&key) {
+                again.push(key);
+            }
+        }
+        for (workspace, id) in &again {
+            self.run_export(workspace, *id)?;
+        }
+        Ok(again)
+    }
+
     /// One export's record.
     ///
     /// # Errors
@@ -243,7 +296,7 @@ impl Control {
             .client
             .query_opt(
                 &format!(
-                    "UPDATE {s}.exports SET status = 'running' WHERE workspace = $1 AND id = $2 AND status = 'queued'
+                    "UPDATE {s}.exports SET status = 'running', started_at = now() WHERE workspace = $1 AND id = $2 AND status = 'queued'
                      RETURNING filter, columns, format, include_pii"
                 ),
                 &[&workspace, &id],

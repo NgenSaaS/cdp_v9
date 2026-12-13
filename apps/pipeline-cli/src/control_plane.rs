@@ -354,6 +354,14 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             }
         }
         queued += tick.queued.len();
+        match control.recover_exports() {
+            Ok(again) => {
+                for (workspace, id) in again {
+                    eprintln!("export {id} in {workspace} was interrupted and has been run again");
+                }
+            }
+            Err(error) => eprintln!("warning: could not recover exports: {error}"),
+        }
         match control.run_due_refreshes(Utc::now()) {
             Ok(runs) => {
                 for run in runs {
