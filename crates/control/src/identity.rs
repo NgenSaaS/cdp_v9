@@ -130,7 +130,7 @@ pub(crate) fn rebuild_profile(
     s: &str,
     workspace: &str,
     profile: &str,
-) -> Result<(), Vec<Diagnostic>> {
+) -> Result<bool, Vec<Diagnostic>> {
     let fail = |what: &str, e: &postgres::Error| vec![db_error(what, e)];
     let survivor = profile;
     let rule_rows = tx
@@ -168,7 +168,8 @@ pub(crate) fn rebuild_profile(
         .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect();
     let (unified, provenance) = survive(&records, &rules);
-    tx.execute(
+    let changed = tx
+        .execute(
         &format!(
             "INSERT INTO {s}.customer_profiles AS p (workspace, profile_id, attributes, provenance) VALUES ($1, $2, $3, $4)
              ON CONFLICT (workspace, profile_id) DO UPDATE
@@ -180,7 +181,7 @@ pub(crate) fn rebuild_profile(
         &[&workspace, &survivor, &Value::Object(unified), &Value::Object(provenance)],
     )
     .map_err(|e| fail("write profile", &e))?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 impl Control {
@@ -447,7 +448,7 @@ impl Control {
                 problems.push(format!("'{attribute}' is not a customer attribute"));
             }
             match strategy.as_str() {
-                "recent" => {}
+                "recent" | "complete" => {}
                 "trusted" if sources.is_empty() => {
                     problems.push(format!(
                         "'{attribute}': a trusted rule needs sources, in order"
@@ -459,7 +460,7 @@ impl Control {
                     }
                 }
                 other => problems.push(format!(
-                    "'{attribute}': strategy '{other}' is not 'recent' or 'trusted'"
+                    "'{attribute}': strategy '{other}' is not 'recent', 'trusted' or 'complete'"
                 )),
             }
         }
@@ -487,6 +488,64 @@ impl Control {
             .map_err(db)?;
         }
         tx.commit().map_err(db)
+    }
+
+    /// Rebuilds every profile that has source records from them by the current rules, so a
+    /// changed rule reaches profiles that were resolved earlier (E21-4). It goes in batches of
+    /// 500, each in its own transaction under the workspace's identity lock, so resolution
+    /// carries on between batches. Profiles written directly (with no records) are left alone.
+    /// Returns `(profiles looked at, profiles that changed)`.
+    ///
+    /// # Errors
+    /// A bad workspace; a database diagnostic.
+    pub fn apply_survivorship(&mut self, workspace: &str) -> Result<(u64, u64), Vec<Diagnostic>> {
+        if !valid_workspace(workspace) {
+            return Err(vec![invalid(
+                "workspace: use lower-case letters, digits, '-' or '_'",
+            )]);
+        }
+        self.scope(workspace).map_err(|d| vec![d])?;
+        let s = self.s().to_owned();
+        let fail = |what: &str, e: &postgres::Error| vec![db_error(what, e)];
+        let (mut seen, mut changed) = (0_u64, 0_u64);
+        let mut after = String::new();
+        loop {
+            let mut tx = self.client.transaction().map_err(|e| fail("begin", &e))?;
+            tx.execute(
+                "SELECT set_config('cdp.workspace', $1, true)",
+                &[&workspace],
+            )
+            .map_err(|e| fail("scope", &e))?;
+            tx.execute(
+                "SELECT pg_advisory_xact_lock(hashtext($1))",
+                &[&format!("identity:{workspace}")],
+            )
+            .map_err(|e| fail("lock", &e))?;
+            let batch: Vec<String> = tx
+                .query(
+                    &format!(
+                        "SELECT DISTINCT profile_id FROM {s}.customer_records
+                         WHERE workspace = $1 AND profile_id > $2 ORDER BY profile_id LIMIT 500"
+                    ),
+                    &[&workspace, &after],
+                )
+                .map_err(|e| fail("list profiles", &e))?
+                .iter()
+                .map(|r| r.get(0))
+                .collect();
+            for id in &batch {
+                if rebuild_profile(&mut tx, &s, workspace, id)? {
+                    changed += 1;
+                }
+            }
+            tx.commit().map_err(|e| fail("commit", &e))?;
+            seen += batch.len() as u64;
+            match batch.last() {
+                Some(last) if batch.len() == 500 => last.clone_into(&mut after),
+                _ => break,
+            }
+        }
+        Ok((seen, changed))
     }
 
     /// The workspace's survivorship rules, as `{attribute: {strategy, sources}}`.
@@ -829,9 +888,17 @@ impl Control {
     }
 }
 
+/// How many attributes a record fills.
+fn filled(rec: &(String, String, Value)) -> usize {
+    rec.2
+        .as_object()
+        .map_or(0, |m| m.values().filter(|v| !v.is_null()).count())
+}
+
 /// Chooses each attribute's value from a cluster's records, newest first.
 /// A `trusted` rule takes the value from the first listed source that has
-/// one, falling back to the newest record; the default is the newest.
+/// one, falling back to the newest record; a `complete` rule takes it from
+/// the record with the most attributes filled; the default is the newest.
 fn survive(
     records: &[(String, String, Value)],
     rules: &[(String, String, Vec<String>)],
@@ -848,8 +915,21 @@ fn survive(
         };
         let rule = rules.iter().find(|(a, _, _)| a == name);
         let mut chosen = None;
+        if let Some((_, strategy, _)) = rule
+            && strategy == "complete"
+        {
+            // The record that fills the most attributes wins; the newest of equals (the records
+            // arrive newest first, and `max_by_key` keeps the last of equals, so go in reverse).
+            chosen = records
+                .iter()
+                .rev()
+                .filter(|rec| value_of(rec).is_some())
+                .max_by_key(|rec| filled(rec))
+                .and_then(|rec| value_of(rec).map(|v| (rec, v, "complete")));
+        }
         if let Some((_, strategy, sources)) = rule
             && strategy == "trusted"
+            && chosen.is_none()
         {
             'sources: for wanted in sources {
                 for rec in records.iter().filter(|r| &r.0 == wanted) {
