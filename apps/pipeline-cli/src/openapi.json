@@ -7034,6 +7034,99 @@
           }
         ]
       }
+    },
+    "/v1/segments/{name}/snapshots": {
+      "get": {
+        "operationId": "listSegmentSnapshots",
+        "summary": "Snapshots of a segment, newest first, and a reconciliation of the newest against the entry and exit log",
+        "tags": [
+          "segments"
+        ],
+        "description": "Reconciliation: snapshot count plus entries minus exits since must equal the members now; a shortfall no larger than the members erased since is reported as explained by erasure.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          }
+        },
+        "x-required-role": "viewer"
+      },
+      "post": {
+        "operationId": "snapshotSegment",
+        "summary": "Record the segment's size and a digest of its members now (audited)",
+        "tags": [
+          "segments"
+        ],
+        "description": "Keeps no customer ids. The 201 body has the count, the digest and the last history row.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          }
+        },
+        "x-required-role": "engineer"
+      }
     }
   },
   "components": {

@@ -1218,7 +1218,29 @@ async function segmentView(name) {
     h('div', { class: 'pn' }, h('h3', {}, 'The query this runs (read-only)'), h('div', { class: 'pb' }, sqlBox, paramsBox)),
     versions ? h('div', { class: 'pn' }, h('h3', {}, 'Versions'), versions) : null);
   if (seg && seg.published_version) view.append(await schedulePanel('segment', name));
+  if (seg) view.append(await snapshotsPanel(name, engineer));
   paint(); refresh();
+}
+
+// Snapshots of a segment's membership, checked against its entry and exit log (E25-8).
+async function snapshotsPanel(name, engineer) {
+  const body = h('div', { class: 'pb' });
+  const msg = h('span', { class: 'mute' });
+  const base = '/v1/segments/' + encodeURIComponent(name) + '/snapshots';
+  const paint = async () => {
+    const r = await get(ws(base + '?limit=10'));
+    const rec = r.reconciliation;
+    const verdict = !rec ? h('p', { class: 'mute' }, 'No snapshot yet.')
+      : h('p', {}, h('span', { class: 'badge ' + (rec.consistent ? 'healthy' : (rec.explained_by_erasure ? 'warn' : 'failing')) }, rec.consistent ? 'matches the log' : (rec.explained_by_erasure ? 'explained by erasure' : 'drift ' + rec.drift)),
+        ' Snapshot ' + n(rec.snapshot_count) + ' + ' + n(rec.entered_since) + ' entered − ' + n(rec.exited_since) + ' left = ' + n(rec.expected) + ' expected, ' + n(rec.actual) + ' members now.' + (rec.erased_since ? ' ' + n(rec.erased_since) + ' erased since.' : ''));
+    body.replaceChildren(verdict, r.snapshots.length ? table(['Taken', 'By', 'Version', 'Members', 'Digest'], r.snapshots.map((x) => ({ cells: [when(x.taken_at), x.taken_by, 'v' + x.version, n(x.member_count), x.digest.slice(0, 12)] }))) : h('div', { class: 'empty' }, 'Take a snapshot to have something to reconcile against.'));
+  };
+  const take = h('button', { onclick: async () => {
+    msg.textContent = '';
+    try { await post(ws(base), ''); await paint(); } catch (e) { msg.textContent = e.message; }
+  } }, 'Take a snapshot now');
+  await paint();
+  return h('div', { class: 'pn' }, h('h3', {}, 'Snapshots'), engineer ? h('div', { class: 'row' }, take, msg) : null, body);
 }
 
 // --- audiences ------------------------------------------------------------

@@ -311,6 +311,12 @@ def main():
         page.locator("#view tr", has_text="smoke_purpose").first.wait_for(timeout=15000)
         check(True, "consent: a recorded grant is listed with its history")
 
+        # Segment snapshots: one is taken and reconciled against the log.
+        open_page("segment/pune", "h3:text-is('Snapshots')")
+        page.click("button:text-is('Take a snapshot now')")
+        page.get_by_text("matches the log").wait_for(timeout=15000)
+        check(True, "segments: a snapshot is taken and matches the log")
+
         # Reprocess: the button reads the open failed records of a source again from it.
         open_page("quality/crm", "button:has-text('Reprocess from source')")
         page.click("button:has-text('Reprocess from source')")

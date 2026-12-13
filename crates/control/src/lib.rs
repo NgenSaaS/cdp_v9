@@ -61,6 +61,7 @@ pub mod runs;
 pub mod schedule;
 pub mod searches;
 pub mod segments;
+pub mod segsnap;
 pub mod sources;
 pub mod suggest;
 pub mod writekeys;
@@ -1013,6 +1014,23 @@ END
 $$;
 CREATE TRIGGER profile_changes_log AFTER INSERT OR UPDATE ON {s}.customer_profiles
     FOR EACH ROW EXECUTE FUNCTION {s}.log_profile_change();
+",
+    // Segment snapshots (E25-8): a count and a digest of a segment's members at a moment, and
+    // the last history row then, to reconcile the entry and exit log against.
+    r"
+CREATE TABLE {s}.segment_snapshots (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL, segment text NOT NULL,
+    version integer NOT NULL, member_count bigint NOT NULL, digest text NOT NULL,
+    history_id bigint NOT NULL, taken_by text NOT NULL,
+    taken_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX segment_snapshots_segment ON {s}.segment_snapshots (workspace, segment, id DESC);
+ALTER TABLE {s}.segment_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.segment_snapshots FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.segment_snapshots
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 
