@@ -293,6 +293,11 @@ def main():
         page.get_by_text("Applied to").wait_for(timeout=15000)
         check(True, "identity: survivorship rules apply to existing profiles")
 
+        # Fitting weights needs labelled decisions; the smoke seeds few, so a plain answer is enough.
+        page.click("button:has-text('Fit weights from my decisions')")
+        page.wait_for_function("() => /Proposal from \\d+ decisions|need at least/i.test(document.querySelector('#view').innerText)", timeout=15000)
+        check(True, "identity: fitting weights answers with a proposal or says why not")
+
         browser.close()
         if problems:
             raise SystemExit("script errors on the pages:\n" + "\n".join(problems))

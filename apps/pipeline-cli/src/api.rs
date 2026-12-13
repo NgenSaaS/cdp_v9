@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 134] = [
+pub const ROUTES: [Route; 135] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -526,6 +526,12 @@ pub const ROUTES: [Route; 134] = [
         Some("identity.labels"),
     ),
     route("get", "/v1/identity/match/quality", Permission::Read, None),
+    route(
+        "post",
+        "/v1/identity/match/fit",
+        Permission::CustomerWrite,
+        Some("identity.match_fit"),
+    ),
     route("get", "/v1/customer-model", Permission::Read, None),
     route("get", "/v1/customers", Permission::Read, None),
     route("get", "/v1/customers/{id}", Permission::Read, None),
@@ -887,6 +893,7 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/identity/labels", post(put_labels))
         .route("/v1/identity/match/quality", get(match_quality))
+        .route("/v1/identity/match/fit", post(fit_match))
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -3705,6 +3712,29 @@ async fn put_match_config(
         c.put_match_config(&workspace, &me, config.review, config.auto, &weights)
     })
     .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+#[derive(serde::Deserialize)]
+struct FitParams {
+    workspace: Option<String>,
+    apply: Option<bool>,
+}
+
+/// Fits the match weights to the labelled pairs; saves them only with `?apply=true` (E21-5).
+async fn fit_match(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<FitParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let apply = params.apply == Some(true);
+    let me = principal.subject;
+    let detail = format!(
+        "{workspace}: weights fitted{}",
+        if apply { " and applied" } else { "" }
+    );
+    let out = with_control(&state, move |c| c.fit_match_weights(&workspace, &me, apply)).await?;
     Ok(with_detail(ok(out), detail))
 }
 

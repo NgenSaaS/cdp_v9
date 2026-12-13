@@ -17,7 +17,9 @@
 //! the API has nothing to rebuild it from after a merge.
 use crate::customers::{mask_attributes, valid_workspace};
 use crate::identity::rebuild_profile;
-use crate::matching::{Config, FIELDS, Scored, precision_recall, score_pair};
+use crate::matching::{
+    Config, FIELDS, Scored, agreement, best_threshold, fit_weights, precision_recall, score_pair,
+};
 use crate::{Control, db_error};
 use chrono::{DateTime, Utc};
 use platform_core::Diagnostic;
@@ -755,6 +757,118 @@ impl Control {
             "at_auto_threshold": config.auto.map(at),
             "sweep": sweep,
         }))
+    }
+
+    /// Fits the match weights to the workspace's labelled pairs (E21-5) and says how the fitted
+    /// weights score those same pairs against the current ones. With `apply` the weights are
+    /// saved (thresholds are kept) and the labels' stored scores are made again with them.
+    /// Pairs whose profiles no longer exist are skipped.
+    ///
+    /// # Errors
+    /// `PLAT-ID-001` when there are too few labels of either kind or they tell nothing apart;
+    /// a database diagnostic.
+    #[allow(clippy::too_many_lines)] // one fit: read, fit, compare, maybe save
+    pub fn fit_match_weights(
+        &mut self,
+        workspace: &str,
+        actor: &str,
+        apply: bool,
+    ) -> Result<Value, Diagnostic> {
+        let current = self.match_config(workspace)?;
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("fit match weights", &e);
+        let labels: Vec<(String, String, bool)> = self
+            .client
+            .query(
+                &format!(
+                    "SELECT a, b, is_match FROM {s}.match_labels WHERE workspace = $1 ORDER BY a, b"
+                ),
+                &[&workspace],
+            )
+            .map_err(db)?
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect();
+        let ids: Vec<String> = labels
+            .iter()
+            .flat_map(|(a, b, _)| [a.clone(), b.clone()])
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut attributes: HashMap<String, Map<String, Value>> = HashMap::new();
+        for chunk in ids.chunks(2000) {
+            for r in self
+                .client
+                .query(
+                    &format!("SELECT profile_id, attributes FROM {s}.customer_profiles WHERE workspace = $1 AND profile_id = ANY($2)"),
+                    &[&workspace, &chunk],
+                )
+                .map_err(db)?
+            {
+                if let Value::Object(m) = r.get::<_, Value>(1) {
+                    attributes.insert(r.get(0), m);
+                }
+            }
+        }
+        let mut pairs = Vec::new();
+        let mut skipped = 0_usize;
+        for (a, b, is_match) in &labels {
+            match (attributes.get(a), attributes.get(b)) {
+                (Some(x), Some(y)) => pairs.push((a.clone(), b.clone(), x, y, *is_match)),
+                _ => skipped += 1,
+            }
+        }
+        let examples: Vec<(Vec<bool>, bool)> = pairs
+            .iter()
+            .map(|(_, _, x, y, m)| (agreement(x, y), *m))
+            .collect();
+        let fitted_weights = fit_weights(&examples).map_err(invalid)?;
+        let fitted = Config {
+            weights: fitted_weights.clone(),
+            ..current.clone()
+        };
+        fitted.check().map_err(invalid)?;
+        let measure = |config: &Config| {
+            let scored: Vec<(f64, bool)> = pairs
+                .iter()
+                .map(|(_, _, x, y, m)| (score_pair(x, y, config).score, *m))
+                .collect();
+            let best = best_threshold(&scored);
+            json!({
+                "best_threshold": best.map(|b| b.0),
+                "precision": best.map(|b| b.1),
+                "recall": best.map(|b| b.2),
+            })
+        };
+        let report = json!({
+            "labels_used": pairs.len(),
+            "labels_skipped": skipped,
+            "matches": examples.iter().filter(|(_, m)| *m).count(),
+            "weights": FIELDS.iter().map(|(name, _)| {
+                let at = |c: &Config| c.weights.iter().find(|(n, _)| n == name).map_or(0.0, |(_, w)| *w);
+                ((*name).to_owned(), json!({"current": at(&current), "fitted": at(&fitted)}))
+            }).collect::<Map<String, Value>>(),
+            "current": measure(&current),
+            "fitted": measure(&fitted),
+            "measured_on": "the same labelled pairs the weights were fitted on, so it flatters the fit; label more pairs and read /v1/identity/match/quality after applying",
+            "applied": apply,
+        });
+        if apply {
+            let weights: Map<String, Value> = fitted_weights
+                .iter()
+                .map(|(n, w)| (n.clone(), json!(w)))
+                .collect();
+            self.put_match_config(workspace, actor, current.review, current.auto, &weights)?;
+            for (a, b, x, y, _) in &pairs {
+                self.client
+                    .execute(
+                        &format!("UPDATE {s}.match_labels SET score = $4 WHERE workspace = $1 AND a = $2 AND b = $3"),
+                        &[&workspace, a, b, &score_pair(x, y, &fitted).score],
+                    )
+                    .map_err(db)?;
+            }
+        }
+        Ok(report)
     }
 
     /// Counts for the review page.
