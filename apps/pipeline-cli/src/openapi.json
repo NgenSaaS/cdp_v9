@@ -6288,6 +6288,128 @@
           }
         }
       }
+    },
+    "/v1/refresh-schedules": {
+      "get": {
+        "operationId": "listRefreshSchedules",
+        "summary": "The refresh schedules of a workspace",
+        "tags": [
+          "segments"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Schedules with next fire time and the last run's result"
+          }
+        }
+      }
+    },
+    "/v1/refresh-schedules/{kind}/{name}": {
+      "put": {
+        "operationId": "putRefreshSchedule",
+        "summary": "Evaluate a segment or sync an audience on a cron schedule",
+        "tags": [
+          "segments"
+        ],
+        "description": "Body: {cron, timezone (default UTC), enabled (default true)}. At most every 5 minutes. Admin only, because a scheduled audience sync sends data out.",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "segment",
+                "audience"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The schedule"
+          },
+          "404": {
+            "description": "No such segment or audience."
+          },
+          "422": {
+            "description": "Bad cron expression, time zone or interval."
+          }
+        },
+        "x-required-role": "admin"
+      },
+      "delete": {
+        "operationId": "deleteRefreshSchedule",
+        "summary": "Stop refreshing on a schedule",
+        "tags": [
+          "segments"
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "segment",
+                "audience"
+              ]
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed"
+          },
+          "404": {
+            "description": "No such schedule."
+          }
+        },
+        "x-required-role": "admin"
+      }
     }
   },
   "components": {

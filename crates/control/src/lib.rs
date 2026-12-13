@@ -52,6 +52,7 @@ pub mod quality;
 pub mod quarantine;
 pub mod query;
 pub mod queue;
+pub mod refresh;
 pub mod registry;
 pub mod rules;
 pub mod runs;
@@ -825,6 +826,29 @@ BEGIN
     END IF;
     RAISE EXCEPTION 'segment versions and history are append-only';
 END $f$;
+",
+    // Scheduled refresh of segments and audiences. The policy lets the scheduler (which sets
+    // cdp.scheduler) read every workspace's schedules; nothing else.
+    r"
+CREATE TABLE {s}.refresh_schedules (
+    workspace text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('segment', 'audience')),
+    name text NOT NULL,
+    cron text NOT NULL,
+    timezone text NOT NULL DEFAULT 'UTC',
+    enabled boolean NOT NULL DEFAULT true,
+    next_fire_at timestamptz NOT NULL,
+    last_run_at timestamptz,
+    last_status text,
+    last_error text,
+    PRIMARY KEY (workspace, kind, name)
+);
+CREATE INDEX refresh_schedules_due ON {s}.refresh_schedules (next_fire_at) WHERE enabled;
+ALTER TABLE {s}.refresh_schedules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.refresh_schedules FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.refresh_schedules
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
 ",
 ];
 

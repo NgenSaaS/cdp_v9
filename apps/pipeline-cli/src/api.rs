@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 115] = [
+pub const ROUTES: [Route; 118] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -164,6 +164,20 @@ pub const ROUTES: [Route; 115] = [
         "/v1/audiences/{name}/syncs/{id}/ack",
         Permission::Export,
         Some("audience.ack"),
+    ),
+    // A scheduled audience sync sends data out on its own, so scheduling is admin-only (Export).
+    route("get", "/v1/refresh-schedules", Permission::Read, None),
+    route(
+        "put",
+        "/v1/refresh-schedules/{kind}/{name}",
+        Permission::Export,
+        Some("refresh.schedule"),
+    ),
+    route(
+        "delete",
+        "/v1/refresh-schedules/{kind}/{name}",
+        Permission::Export,
+        Some("refresh.unschedule"),
     ),
     route("get", "/v1/searches", Permission::Read, None),
     route("get", "/v1/searches/{name}", Permission::Read, None),
@@ -687,6 +701,11 @@ pub fn router(options: &ApiOptions) -> Router {
             get(audience_changes),
         )
         .route("/v1/audiences/{name}/syncs/{id}/ack", post(ack_audience))
+        .route("/v1/refresh-schedules", get(list_refresh_schedules))
+        .route(
+            "/v1/refresh-schedules/{kind}/{name}",
+            put(put_refresh_schedule).delete(delete_refresh_schedule),
+        )
         .route("/v1/searches", get(list_searches))
         .route(
             "/v1/searches/{name}",
@@ -2272,6 +2291,57 @@ async fn evaluate_segment(
     let detail = format!("{workspace}/{name}");
     let done = with_control(&state, move |c| c.evaluate_segment(&workspace, &name)).await?;
     Ok(with_detail(ok(done), detail))
+}
+
+async fn list_refresh_schedules(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let out = with_control(&state, move |c| c.refresh_schedules(&workspace)).await?;
+    Ok(ok(json!({ "schedules": out })))
+}
+
+/// Sets how often a segment is evaluated or an audience synced (`{"cron", "timezone", "enabled"}`).
+async fn put_refresh_schedule(
+    State(state): State<Shared>,
+    Path((kind, name)): Path<(String, String)>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-SCH-001")?;
+    let cron = d
+        .get("cron")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let timezone = d
+        .get("timezone")
+        .and_then(Value::as_str)
+        .unwrap_or("UTC")
+        .to_owned();
+    let enabled = d.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{kind}/{name}: {cron} {timezone}");
+    let out = with_control(&state, move |c| {
+        c.put_refresh_schedule(&workspace, &kind, &name, &cron, &timezone, enabled)
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn delete_refresh_schedule(
+    State(state): State<Shared>,
+    Path((kind, name)): Path<(String, String)>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{kind}/{name}");
+    with_control(&state, move |c| {
+        c.delete_refresh_schedule(&workspace, &kind, &name)
+    })
+    .await?;
+    Ok(with_detail(ok(json!({ "removed": true })), detail))
 }
 
 async fn segment_members(

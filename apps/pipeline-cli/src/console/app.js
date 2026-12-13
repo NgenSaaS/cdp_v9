@@ -1170,6 +1170,7 @@ async function segmentView(name) {
     editor, estimateBox, buttons, msg, h('div', { class: 'pn' }, h('h3', {}, 'Preview'), h('div', { class: 'pb' }, preview, previewBox)),
     h('div', { class: 'pn' }, h('h3', {}, 'The query this runs (read-only)'), h('div', { class: 'pb' }, sqlBox, paramsBox)),
     versions ? h('div', { class: 'pn' }, h('h3', {}, 'Versions'), versions) : null);
+  if (seg && seg.published_version) view.append(await schedulePanel('segment', name));
   paint(); refresh();
 }
 
@@ -1231,6 +1232,7 @@ async function audienceView(name) {
     msg,
     aud ? h('div', { class: 'pn' }, h('h3', {}, 'Sync history'), syncRows.length ? table(['Sync', 'Result', 'Started', 'Changes', 'No consent', 'Holds', 'Reason or reconciliation'], syncRows) : h('div', { class: 'empty' }, 'Never synced.')) : null,
     aud ? h('div', { class: 'pn' }, h('h3', {}, 'Versions'), table(['Version', 'Segment', 'Purpose', 'By', 'When'], aud.versions.map((v) => ({ cells: ['v' + v.version, v.segment, v.purpose, v.created_by, when(v.created_at)] })))) : null);
+  if (aud) view.append(await schedulePanel('audience', name));
 }
 
 async function overviewView() {
@@ -1661,6 +1663,35 @@ async function profilePanel() {
   };
   view.append(h('div', { class: 'pn' }, h('h3', {}, 'What the attributes hold'), h('div', { class: 'pb' }, box)));
   await draw();
+}
+
+// Refresh a segment, or sync an audience, on a schedule (admin; a scheduled audience sync sends data out).
+async function schedulePanel(kind, name) {
+  const all = (await get(ws('/v1/refresh-schedules'))).schedules;
+  const cur = all.find((x) => x.kind === kind && x.name === name);
+  const admin = can('admin');
+  const msg = h('div', {});
+  const presets = [['Every hour', '0 * * * *'], ['Every 6 hours', '0 */6 * * *'], ['Daily at 02:00', '0 2 * * *'], ['Weekdays at 06:00', '0 6 * * 1-5']];
+  const cron = h('input', { type: 'text', value: cur ? cur.cron : '0 2 * * *', 'aria-label': 'Cron expression', disabled: !admin });
+  const tz = h('input', { type: 'text', value: cur ? cur.timezone : 'UTC', 'aria-label': 'Time zone', disabled: !admin });
+  const base = '/v1/refresh-schedules/' + kind + '/' + encodeURIComponent(name);
+  const save = (enabled) => async () => {
+    try { await call('PUT', ws(base), JSON.stringify({ cron: cron.value.trim(), timezone: tz.value.trim(), enabled })); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  const remove = async () => { try { await call('DELETE', ws(base)); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); } };
+  const what = kind === 'segment' ? 'evaluated' : 'synced';
+  return h('div', { class: 'pn' }, h('h3', {}, 'Schedule'), h('div', { class: 'pb' },
+    cur ? h('p', { class: 'mute' }, (cur.enabled ? 'Next ' + what + ' ' + when(cur.next_fire_at) : 'Paused') + (cur.last_run_at ? ' · last run ' + when(cur.last_run_at) + ': ' + cur.last_status + (cur.last_error ? ' (' + cur.last_error + ')' : '') : ' · has not run yet'))
+      : h('p', { class: 'mute' }, 'Not scheduled: it is only ' + what + ' when someone asks.'),
+    admin ? h('div', {},
+      h('div', { class: 'row' }, presets.map(([label, expr]) => h('button', { onclick: () => { cron.value = expr; } }, label))),
+      h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Cron '), cron, h('label', { class: 'mute' }, ' Time zone '), tz,
+        h('button', { class: 'primary', onclick: save(true) }, cur ? 'Update' : 'Schedule'),
+        cur && cur.enabled ? h('button', { onclick: save(false) }, 'Pause') : null,
+        cur && !cur.enabled ? h('button', { onclick: save(true) }, 'Resume') : null,
+        cur ? h('button', { onclick: remove }, 'Remove') : null))
+      : h('p', { class: 'mute' }, 'Changing the schedule needs the admin role.'),
+    msg));
 }
 
 // The customer model: the built-in attributes, the workspace's own, and which have an index (E20-7, E23-7).
