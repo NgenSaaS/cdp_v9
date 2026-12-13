@@ -889,7 +889,16 @@ async function customer360(id) {
         eraseMsg.textContent = 'Erased (record ' + r.erasure_id + '). Not covered: ' + r.not_covered.join('; ');
       } catch (err) { eraseMsg.textContent = err.message; e.target.disabled = false; }
     } }, 'Erase this customer');
-    return h('div', {}, grid, can('admin')
+    // What changed and when: open values with old and new, personal ones only as changed (E24-1).
+    const history = h('div', {});
+    try {
+      const { changes } = await get(ws(base + '/changes?limit=20'));
+      const show = (c) => Object.entries(c).map(([k, v]) => k + (v === true ? '' : v.changed ? ' changed' : ': ' + (v.from == null ? '' : v.from) + ' → ' + (v.to == null ? '' : v.to))).join('; ');
+      history.replaceChildren(changes.length
+        ? table(['When', 'Version', 'What changed'], changes.map((x) => ({ cells: [when(x.at), x.version, x.changes.created ? 'profile created' : show(x.changes)] })))
+        : h('div', { class: 'empty' }, 'No changes recorded yet.'));
+    } catch (e) { history.replaceChildren(h('div', { class: 'error' }, e.message)); }
+    return h('div', {}, grid, h('div', { class: 'pn' }, h('h3', {}, 'Change history'), h('div', { class: 'pb' }, history)), can('admin')
       ? h('div', {}, h('div', { class: 'pn' }, h('h3', {}, 'Reveal personal data'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Every reveal is written to the audit log with your reason.'), h('div', { class: 'row' }, reason, go, msg))),
         h('div', { class: 'pn' }, h('h3', {}, 'Erase this customer'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Removes the profile, its records, events, consent and memberships, and everyone merged into it. This cannot be undone.'), h('div', { class: 'row' }, confirmId, eraseWhy, erase), eraseMsg)))
       : h('p', { class: 'mute' }, 'Personal data stays masked. Revealing or erasing it needs the admin role.'));

@@ -6938,6 +6938,46 @@
           }
         }
       }
+    },
+    "/v1/customers/{id}/changes": {
+      "get": {
+        "summary": "What changed on a customer and when: open attributes with old and new value, personal ones only as changed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Changes, newest first"
+          },
+          "404": {
+            "description": "No such customer"
+          }
+        }
+      }
     }
   },
   "components": {

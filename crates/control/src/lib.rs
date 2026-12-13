@@ -963,6 +963,57 @@ CREATE POLICY workspace_isolation ON {s}.quality_history
 CREATE POLICY scheduler_lists_sources ON {s}.data_sources FOR SELECT
     USING (current_setting('cdp.scheduler', true) = 'on');
 ",
+    // 39: what changed on a profile, and when (E24-1). A trigger writes one row per change of a
+    // profile's attributes: an open attribute with its old and new value, a personal one only
+    // as 'changed' (no value is kept), so the history holds nothing erasure would have to mask.
+    // It keeps the newest 200 changes per profile, and erasure deletes them.
+    "
+CREATE TABLE {s}.profile_changes (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    profile_id text NOT NULL,
+    version integer NOT NULL,
+    at timestamptz NOT NULL DEFAULT now(),
+    changes jsonb NOT NULL
+);
+CREATE INDEX profile_changes_profile ON {s}.profile_changes (workspace, profile_id, id DESC);
+ALTER TABLE {s}.profile_changes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.profile_changes FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.profile_changes
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+CREATE FUNCTION {s}.log_profile_change() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    k text;
+    diff jsonb := '{}'::jsonb;
+    personal text[] := ARRAY['email','phone','first_name','last_name','birth_date','address_line','postal_code'];
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        diff := jsonb_build_object('created', true);
+    ELSE
+        IF NEW.attributes IS NOT DISTINCT FROM OLD.attributes THEN
+            RETURN NEW;
+        END IF;
+        FOR k IN SELECT jsonb_object_keys(OLD.attributes || NEW.attributes) LOOP
+            IF OLD.attributes -> k IS DISTINCT FROM NEW.attributes -> k THEN
+                IF k = ANY(personal) OR left(k, 3) = 'xp_' THEN
+                    diff := diff || jsonb_build_object(k, jsonb_build_object('changed', true));
+                ELSE
+                    diff := diff || jsonb_build_object(k, jsonb_build_object('from', OLD.attributes -> k, 'to', NEW.attributes -> k));
+                END IF;
+            END IF;
+        END LOOP;
+    END IF;
+    INSERT INTO {s}.profile_changes (workspace, profile_id, version, changes) VALUES (NEW.workspace, NEW.profile_id, NEW.version, diff);
+    DELETE FROM {s}.profile_changes WHERE workspace = NEW.workspace AND profile_id = NEW.profile_id
+        AND id < (SELECT id FROM {s}.profile_changes WHERE workspace = NEW.workspace AND profile_id = NEW.profile_id
+                  ORDER BY id DESC OFFSET 199 LIMIT 1);
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER profile_changes_log AFTER INSERT OR UPDATE ON {s}.customer_profiles
+    FOR EACH ROW EXECUTE FUNCTION {s}.log_profile_change();
+",
 ];
 
 impl Control {
