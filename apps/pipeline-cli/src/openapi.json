@@ -6410,6 +6410,369 @@
         },
         "x-required-role": "admin"
       }
+    },
+    "/v1/identity/match-config": {
+      "get": {
+        "operationId": "getMatchConfig",
+        "summary": "Matching thresholds and field weights",
+        "tags": [
+          "identity"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused (PLAT-ID-001)."
+          }
+        },
+        "description": "review_threshold: pairs scoring at least this are queued for a person. auto_threshold: null (the default) means nothing merges without review; a number merges pairs at or above it without review. weights: how much each compared field counts."
+      },
+      "put": {
+        "operationId": "putMatchConfig",
+        "summary": "Save matching thresholds and weights",
+        "tags": [
+          "identity"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused (PLAT-ID-001)."
+          }
+        },
+        "description": "Body: review_threshold (0.5 to 1), auto_threshold (null or at least the review threshold), weights (field to 0..10). Anything left out keeps its current value. Audited as identity.match_config.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "review_threshold, auto_threshold, weights"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/identity/match/preview": {
+      "post": {
+        "operationId": "previewMatch",
+        "summary": "What a configuration would change, before it is saved",
+        "tags": [
+          "identity"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused (PLAT-ID-001)."
+          }
+        },
+        "description": "Body as for the configuration, plus sample (pairs, default 5000). Returns how many of the sample's pairs fall in each band now and under the proposal. Saves nothing.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "review_threshold, auto_threshold, weights, sample"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/identity/match/scan": {
+      "post": {
+        "operationId": "scanMatches",
+        "summary": "Find look-alike profiles and queue them",
+        "tags": [
+          "identity"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused (PLAT-ID-001)."
+          }
+        },
+        "description": "Body: full (true compares every profile; default compares only profiles changed since the last scan). Candidates are found by blocking on shared coarse keys, scored, and queued; with an auto threshold the surest are merged. Audited as identity.scan.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "full"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/identity/candidates": {
+      "get": {
+        "operationId": "listCandidates",
+        "summary": "The review queue: candidate pairs with evidence",
+        "tags": [
+          "identity"
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "pending"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused (PLAT-ID-001)."
+          }
+        },
+        "description": "status (pending, approved, rejected, merged_auto), limit (1-100), after (the next of the previous page). Best score first. Evidence names fields and how alike they were; the two profiles' values are masked."
+      }
+    },
+    "/v1/identity/candidates/{id}/decision": {
+      "post": {
+        "operationId": "decideCandidate",
+        "summary": "Approve (merge) or reject (keep apart) a candidate pair",
+        "tags": [
+          "identity"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused (PLAT-ID-001)."
+          }
+        },
+        "description": "Body: approve (true or false), note (optional). Approving merges the pair like any identity merge, so it can be unmerged; rejecting records a separation so the pair is never queued or merged again. Either way the decision is kept as a label. Audited as identity.review.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "approve, note"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/identity/labels": {
+      "post": {
+        "operationId": "putMatchLabels",
+        "summary": "Add labelled pairs (same person or not)",
+        "tags": [
+          "identity"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused (PLAT-ID-001)."
+          }
+        },
+        "description": "Body: labels, a list of {a, b, match} with profile ids (up to 1000). Each pair is scored now and the score kept with the label. Audited as identity.labels.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "labels"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/identity/match/quality": {
+      "get": {
+        "operationId": "matchQuality",
+        "summary": "Precision and recall of the labelled pairs",
+        "tags": [
+          "identity"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Refused (PLAT-ID-001)."
+          }
+        },
+        "description": "Precision and recall at the workspace's thresholds and at a sweep from 0.5 to 0.99, from the labels (review decisions and imports). Scores are those kept with each label."
+      }
     }
   },
   "components": {

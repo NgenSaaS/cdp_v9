@@ -44,6 +44,8 @@ pub mod ingest;
 pub mod ingestlog;
 pub mod lifecycle;
 pub mod mappings;
+pub mod matching;
+pub mod matchqueue;
 pub mod metrics;
 pub mod normalise;
 pub mod overview;
@@ -853,6 +855,68 @@ CREATE POLICY workspace_isolation ON {s}.refresh_schedules
     // A claimed refresh records when it started, so one lost to a crash is found.
     r"
 ALTER TABLE {s}.refresh_schedules ADD COLUMN running_since timestamptz;
+",
+    // Scored matching and its review queue (E21-5, E21-6): thresholds and weights per
+    // workspace, candidate pairs awaiting a person, and the labelled pairs that measure
+    // precision and recall. Candidates and labels hold masked views and scores, never
+    // raw personal values.
+    r"
+CREATE TABLE {s}.match_config (
+    workspace text PRIMARY KEY,
+    review double precision NOT NULL,
+    auto double precision,
+    weights jsonb NOT NULL,
+    last_scan_at timestamptz,
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE {s}.match_candidates (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    a text NOT NULL,
+    b text NOT NULL,
+    score double precision NOT NULL,
+    evidence jsonb NOT NULL,
+    a_view jsonb NOT NULL,
+    b_view jsonb NOT NULL,
+    status text NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected', 'merged_auto')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    decided_by text,
+    decided_at timestamptz,
+    note text,
+    merge_id bigint,
+    UNIQUE (workspace, a, b),
+    CHECK (a < b)
+);
+CREATE INDEX match_candidates_queue ON {s}.match_candidates (workspace, status, score DESC, id);
+CREATE TABLE {s}.match_labels (
+    workspace text NOT NULL,
+    a text NOT NULL,
+    b text NOT NULL,
+    is_match boolean NOT NULL,
+    score double precision NOT NULL,
+    source text NOT NULL CHECK (source IN ('review', 'import')),
+    actor text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, a, b),
+    CHECK (a < b)
+);
+ALTER TABLE {s}.match_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.match_config FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.match_config
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.match_candidates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.match_candidates FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.match_candidates
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.match_labels ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.match_labels FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.match_labels
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 

@@ -1757,6 +1757,62 @@ async function identityView() {
   view.append(h('div', { class: 'pn' }, h('h3', {}, 'Which value survives a merge'), h('div', { class: 'pb' },
     table(['Attribute', 'Class', 'Rule', 'Trusted sources'], rows),
     engineer ? h('div', { class: 'row' }, save) : h('p', { class: 'mute' }, 'Changing rules needs the engineer role.'), msg)));
+  view.append(...await matchPanels(engineer));
+}
+
+// Look-alike profiles waiting for a person, and the thresholds that decide which are queued (E21-5, E21-6, E21-8).
+async function matchPanels(engineer) {
+  const [config, quality, queue] = await Promise.all([get(ws('/v1/identity/match-config')), get(ws('/v1/identity/match/quality')), get(ws('/v1/identity/candidates?status=pending&limit=20'))]);
+  const msg = h('div', {});
+  const shown = (v) => Object.entries(v).map(([k, x]) => k.replace('_', ' ') + ': ' + x).join(' · ');
+  const decide = async (id, approve) => {
+    try { await post(ws('/v1/identity/candidates/' + id + '/decision'), JSON.stringify({ approve })); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  const full = h('input', { type: 'checkbox', 'aria-label': 'Compare every profile' });
+  const scan = h('button', { onclick: async () => {
+    try {
+      const r = await post(ws('/v1/identity/match/scan'), JSON.stringify({ full: full.checked }));
+      msg.replaceChildren(h('p', { class: 'mute' }, 'Compared ' + n(r.pairs_compared) + ' pairs: ' + r.queued + ' queued for review' + (r.merged ? ', ' + r.merged + ' merged without review' : '') + '.'));
+      setTimeout(route, 1200);
+    } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  } }, 'Look for duplicates');
+  const c = queue.counts;
+  const review = h('div', { class: 'pn' }, h('h3', {}, 'Possible duplicates'), h('div', { class: 'pb' },
+    h('p', { class: 'mute' }, n(c.pending) + ' waiting · ' + n(c.approved) + ' merged by a person · ' + n(c.rejected) + ' kept apart · ' + n(c.merged_auto) + ' merged without review'),
+    queue.candidates.length ? table(['Score', 'Profile A', 'Profile B', 'Why', ''], queue.candidates.map((x) => ({ cells: [
+      x.score.toFixed(2), h('code', {}, x.a + ' ' + shown(x.a_view)), h('code', {}, x.b + ' ' + shown(x.b_view)),
+      x.evidence.fields.map((f) => f.field.replace('_', ' ') + ' ' + f.verdict).join(', ') + (x.evidence.note ? ' (' + x.evidence.note + ')' : ''),
+      engineer ? h('span', { class: 'row' }, h('button', { class: 'primary', onclick: () => decide(x.id, true) }, 'Merge'), h('button', { onclick: () => decide(x.id, false) }, 'Keep apart')) : '',
+    ] }))) : h('div', { class: 'empty' }, 'Nothing is waiting for review.'),
+    engineer ? h('div', { class: 'row' }, scan, h('label', { class: 'mute' }, full, ' compare every profile, not only the ones changed since the last scan')) : h('p', { class: 'mute' }, 'Deciding needs the engineer role.'), msg));
+  const weights = {};
+  const weightRows = config.fields.map((f) => {
+    const input = h('input', { type: 'number', min: '0', max: '10', step: '0.5', value: String(config.weights[f.field]), 'aria-label': 'Weight of ' + f.field, disabled: !engineer });
+    weights[f.field] = input;
+    return { cells: [f.field.replace('_', ' '), String(f.default_weight), input] };
+  });
+  const rev = h('input', { type: 'number', min: '0.5', max: '1', step: '0.01', value: String(config.review_threshold), 'aria-label': 'Review threshold', disabled: !engineer });
+  const auto = h('input', { type: 'number', min: '0.5', max: '1', step: '0.01', value: config.auto_threshold == null ? '' : String(config.auto_threshold), placeholder: 'never', 'aria-label': 'Merge without review at', disabled: !engineer });
+  const body = () => ({ review_threshold: Number(rev.value), auto_threshold: auto.value === '' ? null : Number(auto.value), weights: Object.fromEntries(Object.entries(weights).map(([k, i]) => [k, Number(i.value)])) });
+  const out = h('div', {});
+  const preview = h('button', { onclick: async () => {
+    try {
+      const r = await post(ws('/v1/identity/match/preview'), JSON.stringify(body()));
+      out.replaceChildren(h('p', {}, 'On ' + n(r.pairs_scored) + ' look-alike pairs: ' + r.current.review + ' would be queued now and ' + r.proposed.review + ' with these settings (' + r.newly_queued + ' newly queued, ' + r.no_longer_queued + ' no longer queued, ' + r.newly_merged_without_review + ' merged without review). Nothing is saved until you save.'));
+    } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  } }, 'Preview the effect');
+  const save = h('button', { class: 'primary', onclick: async () => {
+    try { await call('PUT', ws('/v1/identity/match-config'), JSON.stringify(body())); out.replaceChildren(h('p', { class: 'mute' }, 'Saved. The next scan uses these settings.')); } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  } }, 'Save');
+  const pc = (x) => (x == null ? 'n/a' : Math.round(x * 100) + '%');
+  const rules = h('div', { class: 'pn' }, h('h3', {}, 'Matching rules'), h('div', { class: 'pb' },
+    h('p', { class: 'mute' }, 'Two profiles are compared field by field. A score at or above the review threshold puts the pair in the queue. Leave the second box empty to never merge without a person looking.'),
+    h('div', { class: 'row' }, h('label', {}, 'Queue for review at ', rev), h('label', {}, ' Merge without review at ', auto)),
+    table(['Field', 'Default weight', 'Weight'], weightRows),
+    engineer ? h('div', { class: 'row' }, preview, save) : h('p', { class: 'mute' }, 'Changing rules needs the engineer role.'), out,
+    h('h4', {}, 'How well it matches your own decisions'),
+    quality.labels ? table(['Threshold', 'Precision', 'Recall'], quality.sweep.map((s) => ({ cells: [s.threshold.toFixed(2), pc(s.precision), pc(s.recall)] }))) : h('p', { class: 'mute' }, 'No decisions yet. Every merge or keep-apart you choose above becomes a labelled pair, and this table fills in.')));
+  return [review, rules];
 }
 
 // Export requests, with approve and reject for people who may (E23-5).

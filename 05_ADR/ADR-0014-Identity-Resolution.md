@@ -33,3 +33,7 @@ The labelled-set results show deterministic rules miss more than the client acce
 
 ## Alternatives considered
 A graph database for identities (see ADR-0013). Probabilistic matching first (faster recall, but unexplainable merges and no way to show a client why). Merging on name plus city (cheap and wrong for common names).
+
+## Update, 13 December 2026: scored matching built
+
+Decision 2 of the founder's review: scored matches go to a review queue, and merge automatically only in a workspace that sets an auto threshold (off by default). Built as `crates/control/src/matching.rs` (scoring) and `matchqueue.rs` (blocking, queue, decisions, labels). Every merge is logged and can be unmerged; a rejection is stored as a separation so the pair is not proposed again. Evidence shown to reviewers carries field names, weights and verdicts, never personal values. A labelled-pair quality gate runs in CI. Known limits: hand-set weights, recall bounded by the six blocking schemes, 10M-identity scale not measured (see E21-10 in the plan).

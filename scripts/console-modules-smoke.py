@@ -12,6 +12,7 @@ failed check or any script error on a page.
 """
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -56,6 +57,23 @@ def seed():
         {"confirm": "smoke-erase", "reason": "console smoke erasure"})
 
 
+def seed_matches():
+    """Two source records for one person under different ids, written straight to the control
+    database (there is no API to resolve a single record), so the review queue has a pair."""
+    schema = os.environ.get("SMOKE_SCHEMA", "console_smoke")
+    people = [("m1", "crm", "r1", {"first_name": "Robert", "last_name": "Johnson", "birth_date": "1985-03-02",
+                                  "email": "robert.j@one.example", "postal_code": "N1 9GU", "address_line": "4 Mill Road"}),
+              ("m2", "shop", "s1", {"first_name": "Bob", "last_name": "Jonhson", "birth_date": "1985-03-02",
+                                  "email": "bobj@two.example", "postal_code": "n19gu", "address_line": "4 Mill Rd"})]
+    sql = "SELECT set_config('cdp.workspace', 'default', false);\n"
+    for pid, source, record, attrs in people:
+        a = json.dumps(attrs).replace("'", "''")
+        sql += (f"INSERT INTO {schema}.customer_profiles (workspace, profile_id, attributes) VALUES ('default', '{pid}', '{a}');\n"
+                f"INSERT INTO {schema}.customer_records (workspace, source, record_id, profile_id, attributes) "
+                f"VALUES ('default', '{source}', '{record}', '{pid}', '{a}');\n")
+    subprocess.run(["psql", os.environ["SMOKE_PG_URL"], "-v", "ON_ERROR_STOP=1", "-q", "-c", sql], check=True)
+
+
 def check(condition, what):
     if not condition:
         raise SystemExit(f"FAILED: {what}")
@@ -64,6 +82,7 @@ def check(condition, what):
 
 def main():
     seed()
+    seed_matches()
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox", "--proxy-bypass-list=*"])
         page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -130,6 +149,22 @@ def main():
         page.click("button:has-text('Evaluate now')")
         page.get_by_text("2 entered").wait_for(timeout=15000)
         check(True, "segment builder: saved, published and evaluated to 2 members")
+
+        # Identity: look for duplicates, see the pair with its evidence, preview a rule, keep apart.
+        open_page("identity", "button:has-text('Look for duplicates')")
+        page.click("button:has-text('Look for duplicates')")
+        page.get_by_text("queued for review").wait_for(timeout=15000)
+        open_page("identity", "button:has-text('Keep apart')")
+        row = page.locator("#view tr", has_text="m1")
+        check(row.count() == 1 and "robert.j@one.example" not in row.inner_text(),
+              "identity: the pair is queued and its personal values are masked")
+        page.fill("input[aria-label='Review threshold']", "0.99")
+        page.click("button:has-text('Preview the effect')")
+        page.get_by_text("Nothing is saved until you save").wait_for(timeout=15000)
+        check(True, "identity: a stricter threshold is previewed without saving")
+        page.click("button:has-text('Keep apart')")
+        page.get_by_text("1 kept apart").wait_for(timeout=15000)
+        check(True, "identity: keeping a pair apart is recorded")
 
         # Data Model: add an attribute, then index it.
         open_page("model", "input[aria-label='Attribute name']")
