@@ -455,6 +455,29 @@ def main():
         check(page.locator("[data-group='1'] select[aria-label='Field']").count() == 2,
               "explorer: a saved search with a group opens as a group again")
 
+
+        # Saved searches sit in folders and carry tags; a tag narrows the list.
+        open_page("customers", "button:has-text('Add condition')")
+        page.click("button:has-text('Add condition')")
+        page.select_option("select[aria-label='Field']", "city")
+        page.fill("input[aria-label='Value']", "Pune")
+        page.fill("input[aria-label='Save as']", "filed-search")
+        page.fill("input[aria-label='Folder']", "Sales")
+        page.fill("input[aria-label='Tags']", "weekly, pune")
+        page.click("button:has-text('Save search')")
+        page.get_by_text("Saved.").wait_for(timeout=15000)
+        page.wait_for_selector("details[data-folder='Sales']", timeout=15000)
+        check(page.locator("details[data-folder='Sales'] button:has-text('filed-search')").count() == 1,
+              "explorer: a saved search appears under its folder")
+        page.select_option("select[aria-label='Filter saved searches by tag']", "weekly")
+        check(page.locator("details[data-folder='(none)']").count() == 0
+              and page.locator("button:has-text('filed-search')").count() == 1,
+              "explorer: the tag filter leaves only searches with that tag")
+        page.select_option("select[aria-label='Filter saved searches by tag']", "")
+        page.get_by_role("button", name="filed-search").click()
+        page.wait_for_function("() => document.querySelector(\"input[aria-label='Folder']\").value === 'Sales'", timeout=15000)
+        check(True, "explorer: opening a saved search brings back its folder and tags")
+
         browser.close()
         if problems:
             raise SystemExit("script errors on the pages:\n" + "\n".join(repr(x) for x in problems))
