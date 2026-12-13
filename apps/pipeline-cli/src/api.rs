@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 126] = [
+pub const ROUTES: [Route; 127] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -404,6 +404,7 @@ pub const ROUTES: [Route; 126] = [
         Some("export.create"),
     ),
     route("get", "/v1/exports", Permission::Read, None),
+    route("get", "/v1/approvals", Permission::Approve, None),
     route(
         "post",
         "/v1/backfills",
@@ -802,6 +803,7 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/identity/merges/{id}/unmerge", post(unmerge))
         .route("/v1/exports", get(list_exports).post(create_export))
+        .route("/v1/approvals", get(list_approvals))
         .route("/v1/backfills", get(list_backfills).post(request_backfill))
         .route("/v1/customers/{id}/erase", post(erase_customer))
         .route("/v1/erasures", get(list_erasures))
@@ -3792,6 +3794,13 @@ async fn create_export(
     let id = out["id"].as_i64().unwrap_or_default();
     if out["status"] == "queued" {
         start_export(&state, workspace.clone(), id);
+    } else if out["status"] == "awaiting_approval" {
+        crate::notify::approval_requested(
+            "export",
+            &workspace,
+            id,
+            out["requested_by"].as_str().unwrap_or_default(),
+        );
     }
     let detail = format!(
         "{workspace}: export {id}{}",
@@ -3815,6 +3824,18 @@ async fn list_exports(
     let limit = params.limit.unwrap_or(50);
     let out = with_control(&state, move |c| c.exports(&workspace, limit)).await?;
     Ok(ok(json!({ "exports": out })))
+}
+
+/// What waits for an administrator: exports with personal data and backfill requests.
+async fn list_approvals(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.pending_approvals(&workspace)
+    })
+    .await?))
 }
 
 async fn get_export(
@@ -3964,6 +3985,12 @@ async fn request_backfill(
     })
     .await?
     .map_err(ApiError::from)?;
+    crate::notify::approval_requested(
+        "backfill",
+        "all",
+        out["id"].as_i64().unwrap_or_default(),
+        out["requested_by"].as_str().unwrap_or_default(),
+    );
     let detail = format!("request {} for {}", out["id"], out["pipeline"]);
     Ok(with_detail(
         (StatusCode::ACCEPTED, axum::Json(out)).into_response(),

@@ -490,7 +490,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 // [label, href, icon, least role]. A module a role cannot use is not shown.
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -1815,6 +1815,35 @@ async function matchPanels(engineer) {
   return [review, rules];
 }
 
+// What waits for an administrator, in one place. A badge on the menu shows the count; an
+// optional webhook (CDP_APPROVAL_WEBHOOK) can also tell a chat channel.
+async function approvalsBadge() {
+  if (!role || !can('admin')) return;
+  const link = document.querySelector('#nav a[href="#/approvals"]');
+  if (!link) return;
+  try {
+    const { total } = await get(ws('/v1/approvals'));
+    let b = link.querySelector('.count');
+    if (!total) { if (b) b.remove(); return; }
+    if (!b) { b = h('span', { class: 'badge queued count' }); link.append(b); }
+    b.textContent = String(total);
+  } catch (e) { /* the badge is a convenience */ }
+}
+async function approvalsView() {
+  const out = await get(ws('/v1/approvals'));
+  view.replaceChildren(h('h1', {}, 'Approvals'),
+    h('p', { class: 'lead' }, 'Requests waiting for an administrator. Someone other than the requester decides each one.'));
+  const msg = h('div', {});
+  const decide = async (path, approve) => {
+    try { await post(path, JSON.stringify({ approve })); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  view.append(msg);
+  if (!out.total) { view.append(h('div', { class: 'empty' }, 'Nothing is waiting.')); return; }
+  const buttons = (path) => h('span', { class: 'row' }, h('button', { class: 'primary', onclick: () => decide(path, true) }, 'Approve'), h('button', { onclick: () => decide(path, false) }, 'Reject'));
+  if (out.exports.length) view.append(h('h3', {}, 'Exports with personal data'), table(['#', 'Requested by', 'Format', 'Reason', 'When', ''], out.exports.map((x) => ({ cells: [x.id, x.requested_by, x.format, x.reason, when(x.created_at), buttons(ws('/v1/exports/' + x.id + '/decision'))] }))));
+  if (out.backfills.length) view.append(h('h3', {}, 'Backfills'), table(['#', 'Pipeline', 'From', 'To', 'Requested by', 'Reason', ''], out.backfills.map((x) => ({ cells: [x.id, x.pipeline, x.range_from, x.range_to || 'now', x.requested_by, x.reason, buttons('/v1/backfills/' + x.id + '/decision')] }))));
+}
+
 // Export requests, with approve and reject for people who may (E23-5).
 async function exportsView() {
   const out = await get(ws('/v1/exports?limit=100'));
@@ -1857,8 +1886,9 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
+  approvalsBadge();
   loading();
   try {
     if (parts[0] === 'run' && parts[1]) { crumbs(['Workspace', '#/'], ['Runs', '#/runs'], ['Run #' + parts[1]]); await runView(parts[1]); }
@@ -1878,6 +1908,7 @@ async function route() {
     else if (parts[0] === 'ingestion') { crumbs(['Data management', '#/sources'], ['Data Ingestion']); await ingestionView(parts[1]); }
     else if (parts[0] === 'model') { crumbs(['Data management', '#/sources'], ['Data Model']); await modelView(); }
     else if (parts[0] === 'identity') { crumbs(['Data management', '#/sources'], ['Identity Resolution']); await identityView(); }
+    else if (parts[0] === 'approvals') { crumbs(['Workspace', '#/'], ['Approvals']); await approvalsView(); }
     else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
     else if (parts[0] === 'erasures') { crumbs(['Data management', '#/sources'], ['Erasures']); await erasuresView(); }
     else if (parts[0] === 'quality') { crumbs(['Data management', '#/sources'], ['Data Quality']); await qualityView(parts[1]); }

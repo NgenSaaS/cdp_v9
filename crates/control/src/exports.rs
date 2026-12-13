@@ -164,6 +164,32 @@ impl Control {
         Err(bad(format!("export {id} is not waiting for approval")))
     }
 
+    /// Everything waiting for an administrator in a workspace: exports that include personal
+    /// data and backfill requests (which are not per workspace). Newest last, so the oldest
+    /// wait is first.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad workspace; database failures.
+    pub fn pending_approvals(&mut self, workspace: &str) -> Result<Value, Diagnostic> {
+        let exports: Vec<Value> = self
+            .exports(workspace, 200)?
+            .into_iter()
+            .filter(|e| e["status"] == "awaiting_approval")
+            .rev()
+            .collect();
+        let backfills: Vec<Value> = self
+            .backfill_requests(200)?
+            .into_iter()
+            .filter(|b| b["state"] == "pending")
+            .rev()
+            .collect();
+        Ok(json!({
+            "exports": exports,
+            "backfills": backfills,
+            "total": exports.len() + backfills.len(),
+        }))
+    }
+
     /// One export's record.
     ///
     /// # Errors

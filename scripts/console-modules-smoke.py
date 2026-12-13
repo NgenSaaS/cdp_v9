@@ -212,6 +212,13 @@ def main():
         page.get_by_text("v4 (latest)").wait_for(timeout=15000)
         check(True, "mapping: changes shown and a rollback saved as v4")
 
+        # Approvals: the pending export is listed in one place, with a count on the menu.
+        open_page("approvals", "button:has-text('Approve')")
+        check("console smoke export" in page.inner_text("#view"), "approvals: the pending export is listed")
+        page.wait_for_selector("#nav a[href='#/approvals'] .count", timeout=15000)
+        check(page.inner_text("#nav a[href='#/approvals'] .count").strip() == "1",
+              "approvals: the menu shows how many are waiting")
+
         # Exports: approve the pending one.
         open_page("exports", "button:has-text('Approve')")
         page.click("button:has-text('Approve')")
