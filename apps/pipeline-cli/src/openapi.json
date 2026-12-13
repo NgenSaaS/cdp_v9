@@ -7179,6 +7179,97 @@
         },
         "x-required-role": "viewer"
       }
+    },
+    "/v1/segments/{name}/review": {
+      "post": {
+        "operationId": "reviewSegment",
+        "summary": "Record that you have reviewed a version (the newest by default); the author cannot when review is required (audited)",
+        "tags": [
+          "segments"
+        ],
+        "description": "Body: optional version and note.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The author cannot review their own version."
+          },
+          "404": {
+            "description": "No such segment."
+          }
+        },
+        "x-required-role": "engineer"
+      }
+    },
+    "/v1/segments/{name}/reviews": {
+      "get": {
+        "operationId": "segmentReviews",
+        "summary": "Reviews of a segment's versions, whether the newest has one from someone other than its author, and whether review is required",
+        "tags": [
+          "segments"
+        ],
+        "description": "Review is required when team sign-in is configured or CDP_REQUIRE_SECOND_APPROVER=1.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          }
+        },
+        "x-required-role": "viewer"
+      }
     }
   },
   "components": {

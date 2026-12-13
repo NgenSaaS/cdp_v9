@@ -335,6 +335,13 @@ def main():
         rows.nth(1).drag_to(rows.nth(0))
         check(fields() == ["country", "city"], "segments: dragging a condition reorders it")
 
+        # Review panel: a version can be marked as reviewed (review is not required on this server).
+        open_page("segment/pune", "h3:text-is('Review')")
+        page.fill("input[aria-label='Review note']", "smoke review")
+        page.click("button:has-text('as reviewed')")
+        page.locator("#view tr", has_text="smoke review").first.wait_for(timeout=15000)
+        check(True, "segments: a version can be marked as reviewed")
+
         # Segment snapshots: one is taken and reconciled against the log.
         open_page("segment/pune", "h3:text-is('Snapshots')")
         page.click("button:text-is('Take a snapshot now')")

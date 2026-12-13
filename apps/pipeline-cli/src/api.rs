@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 141] = [
+pub const ROUTES: [Route; 143] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -371,6 +371,13 @@ pub const ROUTES: [Route; 141] = [
         None,
     ),
     route("get", "/v1/segments/{name}/overlap", Permission::Read, None),
+    route(
+        "post",
+        "/v1/segments/{name}/review",
+        Permission::SegmentPublish,
+        Some("segment.review"),
+    ),
+    route("get", "/v1/segments/{name}/reviews", Permission::Read, None),
     route("get", "/v1/segments/{name}/members", Permission::Read, None),
     route("get", "/v1/segments/{name}/history", Permission::Read, None),
     route("get", "/v1/customers/{id}/consent", Permission::Read, None),
@@ -854,6 +861,8 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/segments/{name}/members", get(segment_members))
         .route("/v1/segments/{name}/history", get(segment_history))
         .route("/v1/segments/{name}/overlap", get(segment_overlap))
+        .route("/v1/segments/{name}/review", post(review_segment))
+        .route("/v1/segments/{name}/reviews", get(segment_reviews))
         .route(
             "/v1/segments/{name}/snapshots",
             get(list_segment_snapshots).post(take_segment_snapshot),
@@ -1482,6 +1491,7 @@ async fn bulk_customers(
             ));
         }
     };
+    let review = second_approver_required(&state);
     let workspace = workspace(params.workspace);
     let detail = format!("{workspace}/{segment}");
     let me = principal.subject;
@@ -1494,6 +1504,7 @@ async fn bulk_customers(
             description.as_deref(),
             audience.as_ref().map(|(n, p)| (n.as_str(), p.as_str())),
             add,
+            !review,
         )
     })
     .await?;
@@ -2441,11 +2452,75 @@ async fn publish_segment(
     let workspace = workspace(params.workspace);
     let detail = format!("{workspace}/{name}");
     let me = principal.subject;
+    let review = second_approver_required(&state);
     let saved = with_control(&state, move |c| {
+        if review {
+            let r = c.segment_reviews(&workspace, &name, version)?;
+            if r.is_some_and(|r| r["reviewed"] != true) {
+                return Err(Diagnostic::invalid(
+                    "segment",
+                    "this version needs a review from someone other than its author before it goes live (POST /v1/segments/{name}/review)",
+                )
+                .with_code("PLAT-API-403"));
+            }
+        }
         c.publish_segment(&workspace, &name, &me, version)
     })
     .await?;
     Ok(with_detail(ok(saved), detail))
+}
+
+/// Records a review of a segment version (E25-7).
+async fn review_segment(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-QRY-001")?
+    };
+    let version = document
+        .get("version")
+        .and_then(Value::as_i64)
+        .and_then(|v| i32::try_from(v).ok());
+    let note = document
+        .get("note")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}");
+    let me = principal.subject;
+    let strict = second_approver_required(&state);
+    let done = with_control(&state, move |c| {
+        c.review_segment(&workspace, &name, &me, version, note.as_deref(), strict)
+    })
+    .await?;
+    Ok(with_detail(ok(done), detail))
+}
+
+/// The reviews of a segment, and whether its newest version has one (E25-7).
+async fn segment_reviews(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let review_required = second_approver_required(&state);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.segment_reviews(&workspace, &name, None)
+    })
+    .await?;
+    found
+        .map(|mut v| {
+            v["required"] = json!(review_required);
+            ok(v)
+        })
+        .ok_or_else(|| no_segment(&name))
 }
 
 async fn rollback_segment(
