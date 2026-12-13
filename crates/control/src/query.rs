@@ -686,6 +686,31 @@ pub struct SearchPage {
     pub next: Option<String>,
     /// The exact number of matches, when asked for.
     pub total: Option<i64>,
+    /// Attributes this search filters or sorts on that have no index, when the
+    /// table is big enough for that to be slow ([`SLOW_ABOVE`] profiles).
+    pub unindexed: Vec<String>,
+}
+
+/// Profiles in the table (all workspaces, from the planner's estimate) above
+/// which a filter or sort on an unindexed attribute is worth a warning.
+pub const SLOW_ABOVE: i64 = 100_000;
+
+/// The attributes a filter names, in the order they appear, once each.
+fn filter_fields(filter: &Value, out: &mut Vec<String>) {
+    match filter {
+        Value::Object(map) => {
+            if let Some(f) = map.get("field").and_then(Value::as_str)
+                && !out.iter().any(|x| x == f)
+            {
+                out.push(f.to_owned());
+            }
+            for v in map.values() {
+                filter_fields(v, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| filter_fields(v, out)),
+        _ => {}
+    }
 }
 
 /// How a search is ordered. Ties always break on the profile id, so the
@@ -1022,10 +1047,50 @@ impl Control {
         } else {
             None
         };
+        let unindexed = self.unindexed_in(filter, sort)?;
         Ok(SearchPage {
             profiles,
             next,
             total,
+            unindexed,
+        })
+    }
+
+    /// The attributes of a search that an index could speed up and has not
+    /// been built for; empty while the table is small.
+    fn unindexed_in(
+        &mut self,
+        filter: Option<&Value>,
+        sort: &Sort,
+    ) -> Result<Vec<String>, Diagnostic> {
+        let mut names = Vec::new();
+        if let Some(f) = filter {
+            filter_fields(f, &mut names);
+        }
+        if sort.field != "profile_id" && !names.contains(&sort.field) {
+            names.push(sort.field.clone());
+        }
+        names.retain(|n| {
+            !crate::customers::is_indexed(n)
+                && crate::customers::field_of(n)
+                    .is_some_and(|(k, c)| c != Class::Pii && k != Kind::Date)
+        });
+        if names.is_empty() {
+            return Ok(names);
+        }
+        let s = self.s().to_owned();
+        let estimate: i64 = self
+            .client
+            .query_one(
+                &format!("SELECT reltuples::bigint FROM pg_class WHERE oid = '{s}.customer_profiles'::regclass"),
+                &[],
+            )
+            .map(|r| r.get(0))
+            .map_err(|e| db_error("estimate profiles", &e))?;
+        Ok(if estimate >= SLOW_ABOVE {
+            names
+        } else {
+            Vec::new()
         })
     }
 }

@@ -140,3 +140,61 @@ fn an_indexed_attribute_answers_exactly_as_before() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn a_big_table_warns_about_filters_and_sorts_nobody_indexed() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_warn_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let ws = "acme";
+    c.put_profile(
+        ws,
+        "first",
+        &attrs(json!({"city": "Oslo", "lifetime_value": 1})),
+    )
+    .unwrap();
+    let city = json!({"field": "city", "op": "eq", "value": "Oslo"});
+    let both = json!({"and": [city, {"field": "lifetime_value", "op": "gte", "value": 0}]});
+    let unindexed = |c: &mut Control, f: &Value, sort: &Value| {
+        let s = Sort::parse(Some(sort)).unwrap();
+        c.search_customers(ws, Some(f), &s, 5, None, false)
+            .unwrap()
+            .unindexed
+    };
+    let by_id = json!({"field": "profile_id"});
+
+    // A small table never warns.
+    assert_eq!(unindexed(&mut c, &city, &by_id), Vec::<String>::new());
+
+    // Past the threshold it names what is unindexed, and only that.
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!(
+        "SELECT set_config('cdp.workspace', 'acme', false);
+         INSERT INTO {schema}.customer_profiles (workspace, profile_id, attributes)
+           SELECT 'acme', 'g' || g, jsonb_build_object('city', 'c' || (g % 50), 'lifetime_value', g % 100)
+           FROM generate_series(1, 120000) g;
+         ANALYZE {schema}.customer_profiles"
+    ))
+    .unwrap();
+    assert_eq!(unindexed(&mut c, &city, &by_id), ["city"]);
+    assert_eq!(
+        unindexed(&mut c, &both, &json!({"field": "country"})),
+        ["city", "lifetime_value", "country"]
+    );
+    // Once an attribute is indexed it drops off the list.
+    c.index_attribute(ws, "city").unwrap();
+    assert_eq!(unindexed(&mut c, &both, &by_id), ["lifetime_value"]);
+
+    drop(c);
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

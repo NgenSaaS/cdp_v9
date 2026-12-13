@@ -4940,7 +4940,7 @@
         },
         "responses": {
           "200": {
-            "description": "A page of masked profiles with `next` and, if asked, `total`.",
+            "description": "A page of masked profiles with `next` and, if asked, `total`. `unindexed` names the attributes the search filters or sorts on that have no index, when the table holds 100,000 profiles or more (an administrator can index them with POST /v1/customers/indexes); it is empty otherwise.",
             "content": {
               "application/json": {
                 "schema": {

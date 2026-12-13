@@ -744,7 +744,8 @@ async function customersView() {
     out.replaceChildren(state.rows.length
       ? table(['ID'].concat(cols), state.rows.map((p) => ({ name: p.id, cells: [p.id].concat(cols.map((c) => (p.attributes[c] === undefined ? '' : String(p.attributes[c])))) })), (r) => { location.hash = '#/customer/' + encodeURIComponent(r.name); })
       : h('div', { class: 'empty' }, 'No customers match.'));
-    status.textContent = state.rows.length + ' shown' + (state.total === null ? '' : ' of ' + n(state.total));
+    status.textContent = state.rows.length + ' shown' + (state.total === null ? '' : ' of ' + n(state.total))
+      + (state.slow && state.slow.length ? ' · slow: ' + state.slow.join(', ') + (can('admin') ? ' not indexed (index it on the Data Model page)' : ' not indexed (ask an administrator to index it)') : '');
     more.style.display = state.cursor ? '' : 'none';
   };
 
@@ -757,6 +758,7 @@ async function customersView() {
       state.rows = state.rows.concat(page.profiles);
       state.cursor = page.next;
       if (reset) state.total = page.total;
+      state.slow = page.unindexed || [];
       paintResults();
     } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); status.textContent = ''; more.style.display = 'none'; }
   };
