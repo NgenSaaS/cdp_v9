@@ -4971,6 +4971,20 @@
               "type": "string",
               "default": "default"
             }
+          },
+          {
+            "name": "folder",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6990,6 +7004,27 @@
             "description": "No rows, too many, or a bad source name"
           }
         }
+      }
+    },
+    "/v1/customers/indexes/suggestions": {
+      "get": {
+        "summary": "Attributes worth indexing: used by saved searches or segments, not indexed yet, most used first",
+        "responses": {
+          "200": {
+            "description": "Attribute names"
+          }
+        },
+        "operationId": "suggestIndexes",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ]
       }
     }
   },

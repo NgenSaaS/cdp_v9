@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 137] = [
+pub const ROUTES: [Route; 138] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -451,6 +451,12 @@ pub const ROUTES: [Route; 137] = [
         Some("customer.index"),
     ),
     route("get", "/v1/customers/indexes", Permission::Read, None),
+    route(
+        "get",
+        "/v1/customers/indexes/suggestions",
+        Permission::Read,
+        None,
+    ),
     route("get", "/v1/quality/profile", Permission::Read, None),
     route(
         "post",
@@ -871,6 +877,7 @@ pub fn router(options: &ApiOptions) -> Router {
             "/v1/customers/indexes",
             get(list_indexes).post(create_index),
         )
+        .route("/v1/customers/indexes/suggestions", get(suggest_indexes))
         .route("/v1/quality/profile", get(quality_profile))
         .route("/v1/backfills/{id}/decision", post(decide_backfill))
         .route("/v1/exports/{id}", get(get_export))
@@ -1260,6 +1267,9 @@ struct CustomerParams {
     after: Option<String>,
     /// The reason for seeing personal data unmasked (admin only, audited).
     reveal: Option<String>,
+    /// Saved-search list filters (E23-3).
+    folder: Option<String>,
+    tag: Option<String>,
 }
 
 fn workspace(param: Option<String>) -> String {
@@ -1521,7 +1531,11 @@ async fn list_searches(
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
     let me = principal.subject;
-    let found = with_control(&state, move |c| c.searches(&workspace, &me)).await?;
+    let (folder, tag) = (params.folder, params.tag);
+    let found = with_control(&state, move |c| {
+        c.searches_in(&workspace, &me, folder.as_deref(), tag.as_deref())
+    })
+    .await?;
     Ok(ok(
         json!({ "searches": found.iter().map(control::searches::SavedSearch::view).collect::<Vec<_>>() }),
     ))
@@ -4222,6 +4236,15 @@ async fn create_index(
     let detail = format!("{workspace}/{name}");
     let out = with_control(&state, move |c| c.index_attribute(&workspace, &name)).await?;
     Ok(with_detail(ok(out), detail))
+}
+
+async fn suggest_indexes(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let out = with_control(&state, move |c| c.suggest_indexes(&workspace)).await?;
+    Ok(ok(json!({ "suggestions": out })))
 }
 
 async fn list_indexes(State(state): State<Shared>) -> ApiResult {
