@@ -59,6 +59,7 @@ fn erasing_a_customer_removes_them_everywhere_and_leaves_everyone_else() {
         "SELECT set_config('cdp.workspace', '{ws}', false);
          INSERT INTO {schema}.consent_records (workspace, profile_id, purpose, status) VALUES ('{ws}', 'crm:1', 'email', 'granted'), ('{ws}', 'crm:2', 'email', 'granted');
          INSERT INTO {schema}.consent_history (workspace, profile_id, purpose, status, actor) VALUES ('{ws}', 'crm:1', 'email', 'granted', 'x');
+         INSERT INTO {schema}.segments (workspace, name, owner, version, member_count) VALUES ('{ws}', 's', 'x', 1, 2);
          INSERT INTO {schema}.segment_members (workspace, segment, profile_id) VALUES ('{ws}', 's', 'crm:1'), ('{ws}', 's', 'crm:2');
          INSERT INTO {schema}.audience_members (workspace, audience, profile_id) VALUES ('{ws}', 'a', 'crm:1'), ('{ws}', 'a', 'crm:2');
          INSERT INTO {schema}.customer_rejects (workspace, source, profile_id, reasons, row_data) VALUES ('{ws}', 'crm', '1', '[]', '{{\"email\":\"ada@example.test\"}}');
@@ -96,6 +97,14 @@ fn erasing_a_customer_removes_them_everywhere_and_leaves_everyone_else() {
     assert_eq!(erased["records"], 2, "{out}");
     assert_eq!(erased["consent"], 1, "{out}");
     assert_eq!(erased["segment_members"], 1, "{out}");
+    assert_eq!(
+        count(
+            &mut raw,
+            &format!("SELECT member_count::bigint FROM {schema}.segments WHERE name = 's'")
+        ),
+        1,
+        "the cached member count no longer includes her"
+    );
     assert_eq!(erased["audience_members"], 1, "{out}");
     assert_eq!(erased["rejected_rows"], 1, "{out}");
     assert_eq!(erased["landing_rows"], 1, "{out}");

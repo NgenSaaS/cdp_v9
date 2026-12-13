@@ -148,6 +148,14 @@ impl Control {
             ),
             &[w, i],
         )?;
+        // The member counts shown for segments no longer include the erased customers.
+        run(
+            "segment_counts",
+            format!(
+                "UPDATE {s}.segments g SET member_count = (SELECT count(*) FROM {s}.segment_members m WHERE m.workspace = g.workspace AND m.segment = g.name) WHERE g.workspace = $1 AND g.member_count IS NOT NULL AND $2::text[] IS NOT NULL"
+            ),
+            &[w, i],
+        )?;
         run(
             "segment_history",
             format!(

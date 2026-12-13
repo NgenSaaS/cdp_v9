@@ -158,16 +158,19 @@ impl Control {
     /// # Errors
     /// `PLAT-DSRC-001` for a bad workspace, source or pipeline name; a
     /// database diagnostic.
+    #[allow(clippy::too_many_lines)] // one query, two lists, one trend: read top to bottom
     pub fn quality_results(
         &mut self,
         workspace: &str,
         source: Option<&str>,
         pipeline: Option<&str>,
+        rule: Option<&str>,
         limit: i64,
     ) -> Result<Value, Diagnostic> {
         if !valid_workspace(workspace)
             || source.is_some_and(|x| !valid_name(x))
             || pipeline.is_some_and(|x| !valid_name(x))
+            || rule.is_some_and(|x| !valid_name(x))
         {
             return Err(Diagnostic::invalid(
                 "quality",
@@ -209,22 +212,53 @@ impl Control {
             };
             let rules: Vec<Value> = evidence["quality"]
                 .as_array()
-                .map(|a| a.iter().map(|q| {
+                .map(|a| a.iter().filter(|q| rule.is_none_or(|r| q["name"].as_str() == Some(r))).map(|q| {
                     let (checked, failed) = (q["checked"].as_u64().unwrap_or(0), q["failed"].as_u64().unwrap_or(0));
                     let rate = pass_rate(checked, failed);
-                    if let (Some(rate), Some(rule)) = (rate, q["name"].as_str()) {
-                        trend.entry((name.clone(), rule.to_owned())).or_default().push(rate);
+                    if let (Some(rate), Some(rule_name)) = (rate, q["name"].as_str()) {
+                        trend.entry((name.clone(), rule_name.to_owned())).or_default().push(rate);
                     }
                     json!({"name": q["name"], "on_fail": q["on_fail"], "checked": checked, "failed": failed, "pass_rate": rate})
                 }).collect())
                 .unwrap_or_default();
             runs.push(json!({
+                "state": "succeeded",
                 "job": job, "pipeline": name, "run_id": run_id,
                 "finished_at": finished.map(|t| t.to_rfc3339()),
                 "read": evidence["counts"]["read"], "written": evidence["counts"]["written"],
                 "quarantined_by_rules": evidence["counts"]["quarantined_by_rules"],
                 "rules": rules,
             }));
+        }
+        // Runs that failed kept no evidence, so they are listed with their error instead; a
+        // rule filter hides them, since a failed run has no rule outcome to show.
+        if rule.is_none() {
+            let failed = self
+                .client
+                .query(
+                    &format!(
+                        "SELECT id, pipeline, run_id, finished_at, error FROM {s}.jobs
+                         WHERE state = 'failed'
+                           AND ($1 = '' OR pipeline = $1)
+                           AND ($1 <> '' OR pipeline NOT LIKE 'ingest-%' OR left(pipeline, length($2)) = $2)
+                         ORDER BY finished_at DESC NULLS LAST, id DESC LIMIT $3"
+                    ),
+                    &[&wanted, &prefix, &limit],
+                )
+                .map_err(|e| db_error("failed runs", &e))?;
+            for r in &failed {
+                let at: Option<chrono::DateTime<chrono::Utc>> = r.get(3);
+                let message: Option<String> = r.get(4);
+                runs.push(json!({
+                    "state": "failed", "job": r.get::<_, i64>(0), "pipeline": r.get::<_, String>(1),
+                    "run_id": r.get::<_, Option<String>>(2),
+                    "finished_at": at.map(|t| t.to_rfc3339()),
+                    "error": message.map(|m| m.chars().take(300).collect::<String>()),
+                    "rules": [],
+                }));
+            }
+            runs.sort_by(|a, b| b["finished_at"].as_str().cmp(&a["finished_at"].as_str()));
+            runs.truncate(usize::try_from(limit).unwrap_or(20));
         }
         let trends: Vec<Value> = trend
             .into_iter()

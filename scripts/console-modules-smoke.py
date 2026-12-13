@@ -132,6 +132,16 @@ def main():
         page.get_by_text("Saved.").wait_for(timeout=15000)
         page.get_by_role("button", name="smoke-search").wait_for(timeout=15000)
         check(True, "explorer: search saved")
+        # A second condition that matches nobody: all-of gives nothing, any-of gives the first back.
+        page.click("button:has-text('Add condition')")
+        page.locator("select[aria-label='Field']").nth(1).select_option("city")
+        page.locator("input[aria-label='Value']").nth(1).fill("Nowhere")
+        page.get_by_role("button", name="Search", exact=True).click()
+        page.get_by_text("No customers match.").wait_for(timeout=15000)
+        page.select_option("select[aria-label='Match']", "or")
+        page.get_by_role("button", name="Search", exact=True).click()
+        page.wait_for_function("() => document.querySelectorAll('#view tbody tr').length === 2", timeout=15000)
+        check(True, "explorer: any-of combines conditions with OR")
 
         # Segment builder: define, save, publish, evaluate.
         open_page("segments", "input[aria-label='New segment name']")
