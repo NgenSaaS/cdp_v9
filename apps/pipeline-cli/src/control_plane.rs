@@ -354,6 +354,36 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             }
         }
         queued += tick.queued.len();
+        match control.run_due_refreshes(Utc::now()) {
+            Ok(runs) => {
+                for run in runs {
+                    let resource = format!("{}/{}/{}", run.workspace, run.kind, run.name);
+                    eprintln!(
+                        "refreshed {resource}{}",
+                        run.error
+                            .as_deref()
+                            .map_or(String::new(), |e| format!(": failed: {e}"))
+                    );
+                    let entry = AuditEntry {
+                        actor: "scheduler".to_owned(),
+                        role: None,
+                        action: "refresh.run".to_owned(),
+                        resource: resource.clone(),
+                        outcome: if run.error.is_some() {
+                            AuditOutcome::Failed
+                        } else {
+                            AuditOutcome::Succeeded
+                        },
+                        detail: run.error,
+                        source: "scheduler".to_owned(),
+                    };
+                    if let Err(error) = control.audit(&entry) {
+                        eprintln!("warning: refreshing {resource} was not audited: {error}");
+                    }
+                }
+            }
+            Err(error) => eprintln!("warning: scheduled refreshes did not run: {error}"),
+        }
         if once {
             return Ok(queued);
         }
