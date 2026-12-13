@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 137] = [
+pub const ROUTES: [Route; 138] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -451,6 +451,12 @@ pub const ROUTES: [Route; 137] = [
         Some("customer.index"),
     ),
     route("get", "/v1/customers/indexes", Permission::Read, None),
+    route(
+        "get",
+        "/v1/customers/indexes/suggestions",
+        Permission::Read,
+        None,
+    ),
     route("get", "/v1/quality/profile", Permission::Read, None),
     route(
         "post",
@@ -871,6 +877,7 @@ pub fn router(options: &ApiOptions) -> Router {
             "/v1/customers/indexes",
             get(list_indexes).post(create_index),
         )
+        .route("/v1/customers/indexes/suggestions", get(suggest_indexes))
         .route("/v1/quality/profile", get(quality_profile))
         .route("/v1/backfills/{id}/decision", post(decide_backfill))
         .route("/v1/exports/{id}", get(get_export))
@@ -1260,6 +1267,9 @@ struct CustomerParams {
     after: Option<String>,
     /// The reason for seeing personal data unmasked (admin only, audited).
     reveal: Option<String>,
+    /// Saved-search list filters (E23-3).
+    folder: Option<String>,
+    tag: Option<String>,
 }
 
 fn workspace(param: Option<String>) -> String {
@@ -1521,7 +1531,11 @@ async fn list_searches(
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
     let me = principal.subject;
-    let found = with_control(&state, move |c| c.searches(&workspace, &me)).await?;
+    let (folder, tag) = (params.folder, params.tag);
+    let found = with_control(&state, move |c| {
+        c.searches_in(&workspace, &me, folder.as_deref(), tag.as_deref())
+    })
+    .await?;
     Ok(ok(
         json!({ "searches": found.iter().map(control::searches::SavedSearch::view).collect::<Vec<_>>() }),
     ))
@@ -4227,6 +4241,15 @@ async fn create_index(
     Ok(with_detail(ok(out), detail))
 }
 
+async fn suggest_indexes(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let out = with_control(&state, move |c| c.suggest_indexes(&workspace)).await?;
+    Ok(ok(json!({ "suggestions": out })))
+}
+
 async fn list_indexes(State(state): State<Shared>) -> ApiResult {
     let out = with_control(&state, control::Control::indexed_attributes).await?;
     Ok(ok(json!({ "indexed": out })))
@@ -4243,10 +4266,22 @@ async fn list_erasures(
 }
 
 /// Whether a decision must come from someone other than the requester
-/// (`CDP_REQUIRE_SECOND_APPROVER=1`). Off by default, so a one-person
-/// installation can still approve its own requests.
-fn second_approver_required() -> bool {
-    std::env::var("CDP_REQUIRE_SECOND_APPROVER").is_ok_and(|v| v == "1")
+/// (`CDP_REQUIRE_SECOND_APPROVER`: `1` always, `0` never). Unset, it follows how people sign
+/// in: on when OIDC is configured (a team, so there is a second person), off with a single
+/// shared token (a one-person install must still be able to approve its own requests).
+fn second_approver_required(state: &ApiState) -> bool {
+    second_approver_default(
+        std::env::var("CDP_REQUIRE_SECOND_APPROVER").ok().as_deref(),
+        state.oidc.is_some(),
+    )
+}
+
+fn second_approver_default(setting: Option<&str>, oidc: bool) -> bool {
+    match setting {
+        Some("1") => true,
+        Some("0") => false,
+        _ => oidc,
+    }
 }
 
 fn own_request() -> ApiError {
@@ -4330,7 +4365,7 @@ async fn decide_backfill(
         )
     })?;
     let me = principal.subject;
-    if second_approver_required() {
+    if second_approver_required(&state) {
         let me = me.clone();
         let own = with_control(&state, move |c| {
             Ok(c.backfill_request(id)?["requested_by"] == me.as_str())
@@ -4387,7 +4422,7 @@ async fn decide_export(
         })?;
     let workspace = workspace(params.workspace);
     let me = principal.subject;
-    if second_approver_required() {
+    if second_approver_required(&state) {
         let (ws, me) = (workspace.clone(), me.clone());
         let own = with_control(&state, move |c| {
             Ok(c.export_job(&ws, id)?["requested_by"] == me.as_str())
@@ -5033,6 +5068,15 @@ async fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_second_approver_default_follows_how_people_sign_in() {
+        assert!(!super::second_approver_default(None, false));
+        assert!(super::second_approver_default(None, true));
+        assert!(super::second_approver_default(Some("1"), false));
+        assert!(!super::second_approver_default(Some("0"), true));
+        assert!(super::second_approver_default(Some("yes"), true));
+    }
+
     use super::*;
 
     #[test]
