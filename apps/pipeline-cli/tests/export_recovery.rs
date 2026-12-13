@@ -65,7 +65,7 @@ fn interrupted_exports_are_run_again_and_recent_ones_are_left_alone() {
     assert_eq!(status(&mut raw, &schema, orphan), "done");
     assert_eq!(status(&mut raw, &schema, fresh), "queued");
     // A second pass finds nothing to do.
-    assert!(c.recover_exports().unwrap().is_empty());
+    assert_eq!(c.recover_exports().unwrap(), Vec::<(String, i64)>::new());
 
     drop(c);
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
