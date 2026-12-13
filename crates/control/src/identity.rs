@@ -125,7 +125,7 @@ fn dates(rows: &[postgres::Row]) -> Vec<String> {
 /// that belong to it: each attribute follows its survivorship rule (default:
 /// the most recent record's value), and the winning record is kept as
 /// provenance. The profile is created when it has none yet.
-fn rebuild_profile(
+pub(crate) fn rebuild_profile(
     tx: &mut postgres::Transaction<'_>,
     s: &str,
     workspace: &str,

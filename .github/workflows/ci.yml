@@ -127,7 +127,7 @@ jobs:
       - name: Customer-module pages, driven in Chrome
         run: |
           export CDP_CONTROL_URL=postgres://smoke:smoke@localhost:55432/platform_test
-          export CDP_CONTROL_SCHEMA=console_smoke SMOKE_PG_URL="$CDP_CONTROL_URL"
+          export CDP_CONTROL_SCHEMA=console_smoke SMOKE_SCHEMA=console_smoke SMOKE_PG_URL="$CDP_CONTROL_URL"
           ./target/debug/pipeline-cli serve --listen 127.0.0.1:18080 > server.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:18080/v1/me >/dev/null && break; sleep 1; done
           CDP_CONSOLE_URL=http://127.0.0.1:18080 python3 scripts/console-modules-smoke.py

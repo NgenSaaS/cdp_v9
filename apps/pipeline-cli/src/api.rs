@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 118] = [
+pub const ROUTES: [Route; 126] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -460,6 +460,34 @@ pub const ROUTES: [Route; 118] = [
         Permission::SourceManage,
         Some("identity.survivorship"),
     ),
+    route("get", "/v1/identity/match-config", Permission::Read, None),
+    route(
+        "put",
+        "/v1/identity/match-config",
+        Permission::CustomerWrite,
+        Some("identity.match_config"),
+    ),
+    route("post", "/v1/identity/match/preview", Permission::Read, None),
+    route(
+        "post",
+        "/v1/identity/match/scan",
+        Permission::CustomerWrite,
+        Some("identity.scan"),
+    ),
+    route("get", "/v1/identity/candidates", Permission::Read, None),
+    route(
+        "post",
+        "/v1/identity/candidates/{id}/decision",
+        Permission::CustomerWrite,
+        Some("identity.review"),
+    ),
+    route(
+        "post",
+        "/v1/identity/labels",
+        Permission::CustomerWrite,
+        Some("identity.labels"),
+    ),
+    route("get", "/v1/identity/match/quality", Permission::Read, None),
     route("get", "/v1/customer-model", Permission::Read, None),
     route("get", "/v1/customers", Permission::Read, None),
     route("get", "/v1/customers/{id}", Permission::Read, None),
@@ -793,6 +821,19 @@ pub fn router(options: &ApiOptions) -> Router {
             "/v1/identity/survivorship",
             get(get_survivorship).put(put_survivorship),
         )
+        .route(
+            "/v1/identity/match-config",
+            get(get_match_config).put(put_match_config),
+        )
+        .route("/v1/identity/match/preview", post(preview_match))
+        .route("/v1/identity/match/scan", post(scan_matches))
+        .route("/v1/identity/candidates", get(list_candidates))
+        .route(
+            "/v1/identity/candidates/{id}/decision",
+            post(decide_candidate),
+        )
+        .route("/v1/identity/labels", post(put_labels))
+        .route("/v1/identity/match/quality", get(match_quality))
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -3418,6 +3459,262 @@ struct ResultsParams {
 }
 
 /// Undoes one merge from the decision log (E21-7).
+/// Like [`with_control`], for operations that report several diagnostics.
+async fn with_control_many<R: Send + 'static>(
+    state: &Shared,
+    f: impl FnOnce(&mut Control) -> Result<R, Vec<Diagnostic>> + Send + 'static,
+) -> Result<R, ApiError> {
+    let state = state.clone();
+    blocking(move || {
+        state
+            .pool
+            .with(|c| Ok(f(c)))
+            .map_err(ApiError::from)?
+            .map_err(ApiError::from)
+    })
+    .await
+}
+
+async fn get_match_config(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let config = with_control(&state, move |c| c.match_config_view(&workspace)).await?;
+    Ok(ok(config))
+}
+
+/// The thresholds and weights of a body, over the workspace's current ones.
+fn match_config_of(
+    document: &Value,
+    current: &control::matching::Config,
+) -> Result<control::matching::Config, Diagnostic> {
+    let bad = |m: &str| -> Diagnostic {
+        Diagnostic::invalid("match", m.to_owned()).with_code("PLAT-ID-001")
+    };
+    let mut config = current.clone();
+    if let Some(v) = document.get("review_threshold") {
+        config.review = v
+            .as_f64()
+            .ok_or_else(|| bad("review_threshold: a number"))?;
+    }
+    if let Some(v) = document.get("auto_threshold") {
+        config.auto = if v.is_null() {
+            None
+        } else {
+            Some(
+                v.as_f64()
+                    .ok_or_else(|| bad("auto_threshold: a number or null"))?,
+            )
+        };
+    }
+    if let Some(weights) = document.get("weights") {
+        for (name, w) in weights
+            .as_object()
+            .ok_or_else(|| bad("weights: an object"))?
+        {
+            let w = w.as_f64().ok_or_else(|| bad("weights: numbers"))?;
+            match config.weights.iter_mut().find(|(n, _)| n == name) {
+                Some(slot) => slot.1 = w,
+                None => {
+                    return Err(bad(&format!(
+                        "weights.{name}: not a field that is compared"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(config)
+}
+
+async fn put_match_config(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ID-001")?;
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let detail = format!("{workspace}: thresholds and weights");
+    let out = with_control(&state, move |c| {
+        let current = c.match_config(&workspace)?;
+        let config = match_config_of(&document, &current)?;
+        let weights: serde_json::Map<String, Value> = config
+            .weights
+            .iter()
+            .map(|(n, w)| (n.clone(), json!(w)))
+            .collect();
+        c.put_match_config(&workspace, &me, config.review, config.auto, &weights)
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn preview_match(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-ID-001")?
+    };
+    let sample = document
+        .get("sample")
+        .and_then(Value::as_u64)
+        .map_or(5000, |n| usize::try_from(n).unwrap_or(5000));
+    let workspace = workspace(params.workspace);
+    let out = with_control(&state, move |c| {
+        let current = c.match_config(&workspace)?;
+        let proposed = match_config_of(&document, &current)?;
+        c.match_preview(&workspace, &proposed, sample)
+    })
+    .await?;
+    Ok(ok(out))
+}
+
+async fn scan_matches(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-ID-001")?
+    };
+    let full = document.get("full").and_then(Value::as_bool) == Some(true);
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let detail = format!(
+        "{workspace}: {}",
+        if full {
+            "full scan"
+        } else {
+            "incremental scan"
+        }
+    );
+    let scan = with_control_many(&state, move |c| c.scan_matches(&workspace, &me, full)).await?;
+    Ok(with_detail(
+        ok(json!({
+            "blocks": scan.blocks, "pairs_compared": scan.pairs_compared,
+            "queued": scan.queued, "merged": scan.merged,
+        })),
+        detail,
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct CandidateParams {
+    workspace: Option<String>,
+    status: Option<String>,
+    limit: Option<i64>,
+    after: Option<String>,
+}
+
+async fn list_candidates(
+    State(state): State<Shared>,
+    Query(params): Query<CandidateParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let status = params.status.unwrap_or_else(|| "pending".to_owned());
+    let limit = params.limit.unwrap_or(50);
+    let after = params.after;
+    let (candidates, cursor, counts) = with_control(&state, move |c| {
+        let (list, cursor) = c.match_candidates(&workspace, &status, limit, after.as_deref())?;
+        Ok((list, cursor, c.match_stats(&workspace)?))
+    })
+    .await?;
+    Ok(ok(
+        json!({ "candidates": candidates, "next": cursor, "counts": counts }),
+    ))
+}
+
+async fn decide_candidate(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ID-001")?;
+    let Some(approve) = document.get("approve").and_then(Value::as_bool) else {
+        return Err(Diagnostic::invalid(
+            "decision",
+            "send {\"approve\": true or false, \"note\": optional}",
+        )
+        .with_code("PLAT-ID-001")
+        .into());
+    };
+    let note = document
+        .get("note")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let detail = format!(
+        "{workspace}: candidate {id} {}",
+        if approve { "approved" } else { "rejected" }
+    );
+    let out = with_control_many(&state, move |c| {
+        c.decide_candidate(&workspace, id, approve, &me, note.as_deref())
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn put_labels(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ID-001")?;
+    let bad = || -> ApiError {
+        Diagnostic::invalid(
+            "labels",
+            "send {\"labels\": [{\"a\": id, \"b\": id, \"match\": true or false}]}",
+        )
+        .with_code("PLAT-ID-001")
+        .into()
+    };
+    let mut labels = Vec::new();
+    for l in document
+        .get("labels")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?
+    {
+        match (
+            l.get("a").and_then(Value::as_str),
+            l.get("b").and_then(Value::as_str),
+            l.get("match").and_then(Value::as_bool),
+        ) {
+            (Some(a), Some(b), Some(m)) => labels.push((a.to_owned(), b.to_owned(), m)),
+            _ => return Err(bad()),
+        }
+    }
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let detail = format!("{workspace}: {} labelled pair(s)", labels.len());
+    let saved = with_control_many(&state, move |c| {
+        c.put_match_labels(&workspace, &me, &labels)
+    })
+    .await?;
+    Ok(with_detail(ok(json!({ "saved": saved })), detail))
+}
+
+async fn match_quality(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let out = with_control(&state, move |c| c.match_quality(&workspace)).await?;
+    Ok(ok(out))
+}
+
 async fn unmerge(
     State(state): State<Shared>,
     Extension(principal): Extension<Principal>,
