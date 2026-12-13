@@ -1351,6 +1351,16 @@ async fn customers(State(state): State<Shared>, Query(params): Query<CustomerPar
 
 /// Customer search (E23-2): a filter, a sort and a cursor. Personal data
 /// comes back masked, and personal fields can only be tested for presence.
+/// `"count": true` is an exact total, `"count": "estimate"` an exact one while small and the
+/// planner's estimate once big (E23-2); anything else is none.
+fn count_mode(document: &Value) -> control::query::Count {
+    match document.get("count") {
+        Some(Value::Bool(true)) => control::query::Count::Exact,
+        Some(Value::String(s)) if s == "estimate" => control::query::Count::Estimate,
+        _ => control::query::Count::None,
+    }
+}
+
 async fn search_customers(
     State(state): State<Shared>,
     Query(params): Query<CustomerParams>,
@@ -1368,16 +1378,16 @@ async fn search_customers(
         .get("cursor")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let want_total = document.get("count").and_then(Value::as_bool) == Some(true);
+    let count = count_mode(&document);
     let workspace = workspace(params.workspace);
     let page = with_control(&state, move |c| {
-        c.search_customers(
+        c.search_customers_counting(
             &workspace,
             filter.as_ref(),
             &sort,
             limit,
             cursor.as_deref(),
-            want_total,
+            count,
         )
     })
     .await?;
@@ -1385,6 +1395,7 @@ async fn search_customers(
         "profiles": page.profiles.iter().map(control::customers::Profile::view).collect::<Vec<_>>(),
         "next": page.next,
         "total": page.total,
+        "total_exact": page.total_exact,
         "unindexed": page.unindexed,
     })))
 }

@@ -678,14 +678,31 @@ impl Control {
     }
 }
 
+/// How a search counts its matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Count {
+    /// No total.
+    None,
+    /// The exact number: reads every match, so it is slow on a big table.
+    Exact,
+    /// The exact number while it is small, else the planner's estimate (E23-2).
+    Estimate,
+}
+
+/// Up to this many matches an estimated count is still exact (it counts at most one more).
+pub const EXACT_UP_TO: i64 = 10_000;
+
 /// A page of search results.
 #[derive(Debug)]
 pub struct SearchPage {
     pub profiles: Vec<Profile>,
     /// Pass as `cursor` for the next page; `None` at the end.
     pub next: Option<String>,
-    /// The exact number of matches, when asked for.
+    /// The number of matches, when asked for: exact unless `total_exact` is false.
     pub total: Option<i64>,
+    /// False when `total` is the planner's estimate (only for [`Count::Estimate`], and only
+    /// when more than [`EXACT_UP_TO`] profiles match).
+    pub total_exact: bool,
     /// Attributes this search filters or sorts on that have no index, when the
     /// table is big enough for that to be slow ([`SLOW_ABOVE`] profiles).
     pub unindexed: Vec<String>,
@@ -943,7 +960,6 @@ impl Control {
     ///
     /// # Errors
     /// `PLAT-QRY-001` for a bad filter, sort, cursor or workspace; a database diagnostic.
-    #[allow(clippy::too_many_lines)] // the keyset condition reads best in one piece
     pub fn search_customers(
         &mut self,
         workspace: &str,
@@ -952,6 +968,28 @@ impl Control {
         limit: i64,
         cursor: Option<&str>,
         want_total: bool,
+    ) -> Result<SearchPage, Diagnostic> {
+        let count = if want_total {
+            Count::Exact
+        } else {
+            Count::None
+        };
+        self.search_customers_counting(workspace, filter, sort, limit, cursor, count)
+    }
+
+    /// As [`Control::search_customers`], with a choice of how the total is counted.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad filter, sort, cursor or workspace; a database diagnostic.
+    #[allow(clippy::too_many_lines)] // the keyset condition reads best in one piece
+    pub fn search_customers_counting(
+        &mut self,
+        workspace: &str,
+        filter: Option<&Value>,
+        sort: &Sort,
+        limit: i64,
+        cursor: Option<&str>,
+        count: Count,
     ) -> Result<SearchPage, Diagnostic> {
         if !valid_workspace(workspace) {
             return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
@@ -1031,27 +1069,65 @@ impl Control {
         } else {
             None
         };
-        let total = if want_total {
-            let count_sql = format!(
-                "SELECT count(*) FROM {s}.customer_profiles WHERE workspace = $1 AND {}",
-                compiled.sql.replace("{s}", &s)
-            );
+        let (total, total_exact) = if count == Count::None {
+            (None, true)
+        } else {
+            let condition = compiled.sql.replace("{s}", &s);
             let mut count_args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace];
             count_args.extend(compiled.params.iter().map(Param::as_sql));
-            Some(
-                self.client
-                    .query_one(&count_sql, &count_args)
+            let counted = |this: &mut Self, sql: String| -> Result<i64, Diagnostic> {
+                this.client
+                    .query_one(&sql, &count_args)
                     .map(|r| r.get(0))
-                    .map_err(|e| db_error("count customers", &e))?,
-            )
-        } else {
-            None
+                    .map_err(|e| db_error("count customers", &e))
+            };
+            if count == Count::Exact {
+                let sql = format!(
+                    "SELECT count(*) FROM {s}.customer_profiles WHERE workspace = $1 AND {condition}"
+                );
+                (Some(counted(self, sql)?), true)
+            } else {
+                // Small results are counted exactly (cheap: it stops one past the limit); a
+                // big one takes the planner's row estimate instead of reading every match.
+                let capped = counted(
+                    self,
+                    format!(
+                        "SELECT count(*) FROM (SELECT 1 FROM {s}.customer_profiles WHERE workspace = $1 AND {condition} LIMIT {}) c",
+                        EXACT_UP_TO + 1
+                    ),
+                )?;
+                if capped <= EXACT_UP_TO {
+                    (Some(capped), true)
+                } else {
+                    let plan = self.client.query_one(
+                        &format!(
+                            "EXPLAIN (FORMAT JSON) SELECT 1 FROM {s}.customer_profiles WHERE workspace = $1 AND {condition}"
+                        ),
+                        &count_args,
+                    );
+                    let rows = plan.ok().and_then(|r| {
+                        let doc: Value = r.get(0);
+                        doc[0]["Plan"]["Plan Rows"].as_f64()
+                    });
+                    if let Some(estimate) = rows {
+                        #[allow(clippy::cast_possible_truncation)] // far below 2^63
+                        let estimate = estimate as i64;
+                        (Some(estimate.max(capped)), false)
+                    } else {
+                        let sql = format!(
+                            "SELECT count(*) FROM {s}.customer_profiles WHERE workspace = $1 AND {condition}"
+                        );
+                        (Some(counted(self, sql)?), true)
+                    }
+                }
+            }
         };
         let unindexed = self.unindexed_in(filter, sort)?;
         Ok(SearchPage {
             profiles,
             next,
             total,
+            total_exact,
             unindexed,
         })
     }
