@@ -118,9 +118,15 @@ jobs:
       - run: docker compose up -d --wait postgres
       - run: cargo build -p pipeline-cli --locked
       - run: pip install --quiet playwright && google-chrome --version
+      # The compose user is a superuser, which bypasses row-level security, and the console
+      # says so in an error box. Connect as an ordinary role, as a deployment should.
+      - name: An ordinary database role for the platform
+        run: >
+          docker compose exec -T postgres psql -U platform -d platform_test -v ON_ERROR_STOP=1
+          -c "CREATE ROLE smoke LOGIN PASSWORD 'smoke'" -c "GRANT CREATE ON DATABASE platform_test TO smoke"
       - name: Customer-module pages, driven in Chrome
         run: |
-          export CDP_CONTROL_URL=postgres://platform:platform@localhost:55432/platform_test
+          export CDP_CONTROL_URL=postgres://smoke:smoke@localhost:55432/platform_test
           export CDP_CONTROL_SCHEMA=console_smoke SMOKE_PG_URL="$CDP_CONTROL_URL"
           ./target/debug/pipeline-cli serve --listen 127.0.0.1:18080 > server.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:18080/v1/me >/dev/null && break; sleep 1; done
