@@ -20,7 +20,7 @@ struct Region {
     nsn: std::ops::RangeInclusive<usize>,
 }
 
-const REGIONS: [Region; 14] = [
+const REGIONS: [Region; 56] = [
     Region {
         code: "US",
         calling: "1",
@@ -104,6 +104,258 @@ const REGIONS: [Region; 14] = [
         calling: "55",
         trunk: "0",
         nsn: 10..=11,
+    },
+    Region {
+        code: "BE",
+        calling: "32",
+        trunk: "0",
+        nsn: 8..=9,
+    },
+    Region {
+        code: "CH",
+        calling: "41",
+        trunk: "0",
+        nsn: 9..=9,
+    },
+    Region {
+        code: "AT",
+        calling: "43",
+        trunk: "0",
+        nsn: 6..=13,
+    },
+    Region {
+        code: "SE",
+        calling: "46",
+        trunk: "0",
+        nsn: 7..=13,
+    },
+    Region {
+        code: "NO",
+        calling: "47",
+        trunk: "",
+        nsn: 8..=8,
+    },
+    Region {
+        code: "DK",
+        calling: "45",
+        trunk: "",
+        nsn: 8..=8,
+    },
+    Region {
+        code: "FI",
+        calling: "358",
+        trunk: "0",
+        nsn: 6..=11,
+    },
+    Region {
+        code: "IE",
+        calling: "353",
+        trunk: "0",
+        nsn: 7..=11,
+    },
+    Region {
+        code: "PT",
+        calling: "351",
+        trunk: "",
+        nsn: 9..=9,
+    },
+    Region {
+        code: "PL",
+        calling: "48",
+        trunk: "",
+        nsn: 9..=9,
+    },
+    Region {
+        code: "CZ",
+        calling: "420",
+        trunk: "",
+        nsn: 9..=9,
+    },
+    Region {
+        code: "GR",
+        calling: "30",
+        trunk: "",
+        nsn: 10..=10,
+    },
+    Region {
+        code: "RO",
+        calling: "40",
+        trunk: "0",
+        nsn: 9..=9,
+    },
+    Region {
+        code: "HU",
+        calling: "36",
+        trunk: "06",
+        nsn: 8..=9,
+    },
+    Region {
+        code: "UA",
+        calling: "380",
+        trunk: "0",
+        nsn: 9..=9,
+    },
+    Region {
+        code: "TR",
+        calling: "90",
+        trunk: "0",
+        nsn: 10..=10,
+    },
+    Region {
+        code: "RU",
+        calling: "7",
+        trunk: "8",
+        nsn: 10..=10,
+    },
+    Region {
+        code: "ZA",
+        calling: "27",
+        trunk: "0",
+        nsn: 9..=9,
+    },
+    Region {
+        code: "NG",
+        calling: "234",
+        trunk: "0",
+        nsn: 7..=10,
+    },
+    Region {
+        code: "EG",
+        calling: "20",
+        trunk: "0",
+        nsn: 8..=10,
+    },
+    Region {
+        code: "KE",
+        calling: "254",
+        trunk: "0",
+        nsn: 9..=9,
+    },
+    Region {
+        code: "KR",
+        calling: "82",
+        trunk: "0",
+        nsn: 8..=10,
+    },
+    Region {
+        code: "CN",
+        calling: "86",
+        trunk: "0",
+        nsn: 10..=11,
+    },
+    Region {
+        code: "HK",
+        calling: "852",
+        trunk: "",
+        nsn: 8..=8,
+    },
+    Region {
+        code: "ID",
+        calling: "62",
+        trunk: "0",
+        nsn: 8..=12,
+    },
+    Region {
+        code: "MY",
+        calling: "60",
+        trunk: "0",
+        nsn: 7..=10,
+    },
+    Region {
+        code: "PH",
+        calling: "63",
+        trunk: "0",
+        nsn: 8..=10,
+    },
+    Region {
+        code: "TH",
+        calling: "66",
+        trunk: "0",
+        nsn: 8..=9,
+    },
+    Region {
+        code: "VN",
+        calling: "84",
+        trunk: "0",
+        nsn: 9..=10,
+    },
+    Region {
+        code: "PK",
+        calling: "92",
+        trunk: "0",
+        nsn: 9..=10,
+    },
+    Region {
+        code: "BD",
+        calling: "880",
+        trunk: "0",
+        nsn: 8..=10,
+    },
+    Region {
+        code: "LK",
+        calling: "94",
+        trunk: "0",
+        nsn: 9..=9,
+    },
+    Region {
+        code: "NZ",
+        calling: "64",
+        trunk: "0",
+        nsn: 8..=10,
+    },
+    Region {
+        code: "MX",
+        calling: "52",
+        trunk: "",
+        nsn: 10..=10,
+    },
+    Region {
+        code: "AR",
+        calling: "54",
+        trunk: "0",
+        nsn: 10..=11,
+    },
+    Region {
+        code: "CL",
+        calling: "56",
+        trunk: "",
+        nsn: 8..=9,
+    },
+    Region {
+        code: "CO",
+        calling: "57",
+        trunk: "",
+        nsn: 8..=10,
+    },
+    Region {
+        code: "PE",
+        calling: "51",
+        trunk: "0",
+        nsn: 8..=9,
+    },
+    Region {
+        code: "SA",
+        calling: "966",
+        trunk: "0",
+        nsn: 8..=9,
+    },
+    Region {
+        code: "IL",
+        calling: "972",
+        trunk: "0",
+        nsn: 8..=9,
+    },
+    Region {
+        code: "QA",
+        calling: "974",
+        trunk: "",
+        nsn: 8..=8,
+    },
+    Region {
+        code: "KW",
+        calling: "965",
+        trunk: "",
+        nsn: 8..=8,
     },
 ];
 
@@ -377,6 +629,22 @@ mod tests {
             ("6123 4567", Some("SG"), "+6561234567"),
             ("050 123 4567", Some("AE"), "+971501234567"),
             ("+971 50 123 4567 x12", None, "+971501234567"),
+            // Regions added for E21-2.
+            ("06 12345678", Some("NL"), "+31612345678"),
+            ("912 34 567", Some("NO"), "+4791234567"),
+            ("090-1234-5678", Some("JP"), "+819012345678"),
+            ("010-1234-5678", Some("KR"), "+821012345678"),
+            ("082 123 4567", Some("ZA"), "+27821234567"),
+            ("55 1234 5678", Some("MX"), "+525512345678"),
+            ("021 123 4567", Some("NZ"), "+64211234567"),
+            ("512 345 678", Some("PL"), "+48512345678"),
+            ("079 123 45 67", Some("CH"), "+41791234567"),
+            ("070-123 45 67", Some("SE"), "+46701234567"),
+            ("0151 1234 5678", Some("DE"), "+4915112345678"),
+            ("+66 81 234 5678", None, "+66812345678"),
+            ("+7 912 345 67 89", None, "+79123456789"),
+            ("8 912 345 67 89", Some("RU"), "+79123456789"),
+            ("0412 345 6789", Some("TR"), "+904123456789"),
         ];
         for (input, region, want) in golden {
             assert_eq!(
@@ -384,6 +652,67 @@ mod tests {
                 Ok(want),
                 "{input} {region:?}"
             );
+        }
+    }
+
+    /// Every region of the table behaves as its own row says: a national number of an allowed
+    /// length, written with or without the trunk prefix or with the country code, is one key; a
+    /// number one digit outside the allowed lengths is refused. This checks the table's
+    /// mechanics for all regions; the real numbering plans are covered by the golden numbers above.
+    #[test]
+    fn every_region_accepts_its_lengths_and_refuses_one_digit_outside() {
+        for r in &REGIONS {
+            let make = |len: usize| -> String {
+                // 2 then 3 4 5 6 7 8 9 ... : never a placeholder, never a leading 0 or 1.
+                (0..len)
+                    .map(|i| char::from(b'2' + u8::try_from(i % 8).unwrap()))
+                    .collect()
+            };
+            let (lo, hi) = (*r.nsn.start(), *r.nsn.end());
+            for len in [lo, hi] {
+                let national = make(len);
+                let want = format!("+{}{national}", r.calling);
+                let with_trunk = format!("{}{national}", r.trunk);
+                // North America's trunk is a leading 1 that only an 11-digit number carries.
+                if r.trunk != "1" {
+                    assert_eq!(
+                        phone(&with_trunk, Some(r.code)).as_deref(),
+                        Ok(want.as_str()),
+                        "{} trunk {len}",
+                        r.code
+                    );
+                }
+                assert_eq!(
+                    phone(&national, Some(r.code)).as_deref(),
+                    Ok(want.as_str()),
+                    "{} national {len}",
+                    r.code
+                );
+                assert_eq!(
+                    phone(&want, None).as_deref(),
+                    Ok(want.as_str()),
+                    "{} international {len}",
+                    r.code
+                );
+            }
+            if lo > 1 {
+                let short = format!("+{}{}", r.calling, make(lo - 1));
+                // A short number is refused unless it is long enough overall and fits a longer region
+                // that shares the calling code (the NANP regions).
+                let outcome = phone(&short, None);
+                let total = short.len() - 1;
+                if total >= 8 {
+                    assert!(outcome.is_err(), "{} one digit short: {short}", r.code);
+                }
+            }
+            let long = format!("+{}{}", r.calling, make(hi + 1));
+            if long.len() - 1 <= 15 {
+                assert!(
+                    phone(&long, None).is_err(),
+                    "{} one digit long: {long}",
+                    r.code
+                );
+            }
         }
     }
 
@@ -411,6 +740,13 @@ mod tests {
         assert!(phone("call me", Some("GB")).is_err());
         assert!(phone("+0 123456789", None).is_err());
         assert!(phone("", Some("GB")).is_err());
+        // A known calling code is checked for length now: too short and too long both fail.
+        assert!(phone("+66 81 234 56", None).is_err(), "Thailand too short");
+        assert!(phone("+47 912 34 5678", None).is_err(), "Norway too long");
+        assert!(
+            phone("0123 456 789", Some("PL")).is_err(),
+            "PL has no 0 trunk, so 10 digits is too long"
+        );
         for placeholder in ["+1 555 555 5555", "+44 7777777777", "+1 234 567 8901"] {
             assert!(phone(placeholder, None).is_err(), "{placeholder}");
         }
