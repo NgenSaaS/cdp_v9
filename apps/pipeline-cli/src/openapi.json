@@ -6773,6 +6773,28 @@
         },
         "description": "Precision and recall at the workspace's thresholds and at a sweep from 0.5 to 0.99, from the labels (review decisions and imports). Scores are those kept with each label."
       }
+    },
+    "/v1/approvals": {
+      "get": {
+        "summary": "Exports with personal data and backfill requests waiting for an administrator",
+        "tags": [
+          "Approvals"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pending exports, pending backfills and their total"
+          }
+        }
+      }
     }
   },
   "components": {
