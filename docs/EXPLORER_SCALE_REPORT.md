@@ -81,10 +81,29 @@ index builds before a big load, or accept the slower load. Not tested: many conc
 and the platform's own bulk path (the PostgreSQL sink's upsert), which is slower per row than
 raw SQL either way.
 
+## Deep paging
+
+`benchmarks/deep_paging.py` walks the cursor in pages of 500 over 2M profiles (city, country and
+lifetime_value indexed; release build; the same small machine) and times the page reached:
+
+| Search | Page 1 | 50,000 rows deep | 500,000 deep | 1,000,000 deep |
+|---|---|---|---|---|
+| no filter, by id | 16 ms | 14 ms | 128 ms | 211 ms |
+| no filter, by lifetime_value desc | 8 ms | 22 ms | 195 ms | 307 ms |
+| country = NO, by id | 6 ms | 19 ms | 250k: 104 ms; 400k: 153 ms | n/a |
+| country = NO, by lifetime_value | 9 ms | 85 ms | 250k: 529 ms; 400k: 708 ms | n/a |
+
+Every measured page is under the 2 s target, but a page gets slower the deeper it is, because the
+keyset condition has an `OR ... IS NULL` arm and the planner reads and discards rows on the way.
+A filter combined with a sort on another attribute is the slowest case: about 1.8 ms per thousand
+rows already passed, so it would reach 2 s at roughly 1M rows into a 12.5% filter. Nobody pages
+that deep by hand; an export or a segment evaluation does not page this way. Not fixed: a
+composite index (filter attribute, sort attribute) would flatten it and is the next step if a
+customer pages that far.
+
 ## Not measured
 
-Writes from many clients at once; paging deep into a result (the keyset
-condition has an `OR ... IS NULL` arm the planner may not like); filters on behaviour (event
+Writes from many clients at once; filters on behaviour (event
 counts); a clustered or replicated database; the platform's own API overhead on a release build
 after indexing (the "after" run used a debug build).
 
