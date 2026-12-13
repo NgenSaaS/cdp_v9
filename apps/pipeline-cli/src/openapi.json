@@ -7005,6 +7005,27 @@
           }
         }
       }
+    },
+    "/v1/customers/indexes/suggestions": {
+      "get": {
+        "summary": "Attributes worth indexing: used by saved searches or segments, not indexed yet, most used first",
+        "responses": {
+          "200": {
+            "description": "Attribute names"
+          }
+        },
+        "operationId": "suggestIndexes",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ]
+      }
     }
   },
   "components": {
