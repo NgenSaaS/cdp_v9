@@ -117,7 +117,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: docker compose up -d --wait postgres
       - run: cargo build -p pipeline-cli --locked
-      - run: pip install --quiet playwright && google-chrome --version
+      - run: pip install --quiet playwright cryptography pyjwt && google-chrome --version
       # The compose user is a superuser, which bypasses row-level security, and the console
       # says so in an error box. Connect as an ordinary role, as a deployment should.
       - name: An ordinary database role for the platform
@@ -131,6 +131,8 @@ jobs:
           ./target/debug/pipeline-cli serve --listen 127.0.0.1:18080 > server.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:18080/v1/me >/dev/null && break; sleep 1; done
           CDP_CONSOLE_URL=http://127.0.0.1:18080 python3 scripts/console-modules-smoke.py
+      - name: Browser sign-in through a local identity provider, and what an operator sees
+        run: CDP_IT_PG_URL=postgres://smoke:smoke@localhost:55432/platform_test python3 scripts/oidc-console-smoke.py
       - if: failure()
         run: cat server.log
       - run: docker compose down -v

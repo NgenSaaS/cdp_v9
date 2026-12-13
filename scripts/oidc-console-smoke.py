@@ -103,6 +103,22 @@ try:
         assert page.url.rstrip("/").endswith("/console") or "/console#" in page.url, page.url
         assert "code=" not in page.url, "the code must be removed from the address bar: " + page.url
         shot(page, "oidc-signed-in")
+        # An operator sees the pages but not the controls that need more: no way to add or
+        # index an attribute, no export decisions, and the admin-only list is refused, not shown.
+        page.goto(base + "#/model")
+        page.wait_for_selector("h1:has-text('Data Model')")
+        page.wait_for_selector("table")
+        assert page.locator("button:has-text('Index')").count() == 0, "an operator must not see Index"
+        assert page.locator("input[aria-label='Attribute name']").count() == 0, "an operator must not see Add an attribute"
+        page.goto(base + "#/exports")
+        page.wait_for_selector("h1:has-text('Exports')")
+        assert page.locator("button:has-text('Approve')").count() == 0, "an operator must not see Approve"
+        page.goto(base + "#/erasures")
+        page.wait_for_selector(".error", timeout=10000)
+        assert page.locator("table").count() == 0, "an operator must not be shown the erasure list"
+        page.goto(base + "#/segments")
+        page.wait_for_selector("h1:has-text('Segments')")
+        assert page.locator(".error").count() == 0, "an operator can open Segments"
         page.click("text=sign out")
         page.wait_for_selector('button:has-text("Sign in with your organisation account")')
         # A state that does not match is refused and no token is kept.
@@ -116,5 +132,5 @@ try:
         browser.close()
 finally:
     server.kill()
-print("oidc console sign-in ok" if ok else "FAILED")
+print("oidc console sign-in and operator view ok" if ok else "FAILED")
 sys.exit(0 if ok else 1)
