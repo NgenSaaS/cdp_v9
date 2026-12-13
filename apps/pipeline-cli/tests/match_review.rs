@@ -210,7 +210,7 @@ fn look_alike_profiles_are_queued_reviewed_merged_and_unmerged() {
 
     // Another workspace sees none of it.
     let (other, _) = c.match_candidates("globex", "pending", 10, None).unwrap();
-    assert!(other.is_empty());
+    assert_eq!(other, Vec::<Value>::new());
 
     // With an auto threshold, a new look-alike pair merges without a person, and is logged.
     c.put_match_config(ws, "ana", 0.75, Some(0.9), &Map::new())
