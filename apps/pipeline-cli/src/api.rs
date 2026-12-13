@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 128] = [
+pub const ROUTES: [Route; 129] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -456,6 +456,12 @@ pub const ROUTES: [Route; 128] = [
     route("get", "/v1/quality/failed", Permission::Read, None),
     route(
         "post",
+        "/v1/quality/failed/reprocess",
+        Permission::SourceManage,
+        Some("quality.reprocess"),
+    ),
+    route(
+        "post",
         "/v1/quality/failed/{id}/dismiss",
         Permission::CustomerWrite,
         Some("quality.dismiss"),
@@ -824,6 +830,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/exports/{id}/download", get(download_export))
         .route("/v1/quality/results", get(quality_results))
         .route("/v1/quality/failed", get(failed_records))
+        .route("/v1/quality/failed/reprocess", post(reprocess_failed))
         .route("/v1/quality/failed/{id}/dismiss", post(dismiss_failed))
         .route(
             "/v1/identity/survivorship",
@@ -4188,6 +4195,88 @@ async fn failed_records(
     })
     .await?;
     Ok(ok(out))
+}
+
+/// Reads the open failed records of one source again from that source and runs them through
+/// the checks of a promotion (E22-6). No raw value was ever kept, so a fix is made at the
+/// source (or in a rule) and picked up here.
+async fn reprocess_failed(
+    State(state): State<Shared>,
+    Query(params): Query<ReprocessParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let source_name = params.source.unwrap_or_default();
+    let resolve = params.resolve.unwrap_or(false);
+    let limit = params.limit.unwrap_or(500);
+    let detail = format!("{workspace}/{source_name}");
+    let state2 = state.clone();
+    let out = blocking(move || {
+        let no_mapping = || {
+            ApiError::from(
+                Diagnostic::invalid(
+                    "reprocess",
+                    "the source has no saved mapping to read the rows through",
+                )
+                .with_code("PLAT-ING-001"),
+            )
+        };
+        let source = state2
+            .pool
+            .with(|c| c.source(&workspace, &source_name))
+            .map_err(ApiError::from)?
+            .ok_or_else(|| no_source(&source_name))?;
+        let stored = state2
+            .pool
+            .with(|c| c.mapping(&workspace, &source_name, None))
+            .map_err(ApiError::from)?
+            .ok_or_else(no_mapping)?;
+        let ids = state2
+            .pool
+            .with(|c| c.open_reject_ids(&workspace, &source_name, limit))
+            .map_err(ApiError::from)?;
+        let rows = crate::sources::reread_rows(
+            &source,
+            &stored.id_column,
+            &stored.mapping,
+            &ids,
+            &connectors::secrets::PlatformSecrets::from_env(),
+        )?;
+        let found: std::collections::HashSet<String> =
+            rows.iter().filter_map(|(id, _)| id.clone()).collect();
+        let missing = ids.iter().filter(|i| !found.contains(*i)).count();
+        let rows: Vec<(String, serde_json::Map<String, Value>)> = rows
+            .into_iter()
+            .filter_map(|(id, values)| id.map(|i| (i, values)))
+            .collect();
+        let result = state2
+            .pool
+            .with(|c| {
+                c.ensure_source_active(&workspace, &source_name)?;
+                c.reprocess_rows(&workspace, &source_name, resolve, &rows)
+            })
+            .map_err(ApiError::from)?;
+        let still_failing = result.rejected;
+        let fixed = result.read - still_failing;
+        Ok(json!({
+            "read": result.read,
+            "fixed": fixed,
+            "still_failing": still_failing,
+            "not_found_in_source": missing,
+            "created": result.created,
+            "replaced": result.replaced,
+            "unchanged": result.unchanged,
+        }))
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+#[derive(serde::Deserialize)]
+struct ReprocessParams {
+    workspace: Option<String>,
+    source: Option<String>,
+    resolve: Option<bool>,
+    limit: Option<i64>,
 }
 
 async fn dismiss_failed(

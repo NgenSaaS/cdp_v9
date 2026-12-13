@@ -765,3 +765,113 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
         &format!("DROP TABLE public.{table}; DROP SCHEMA {schema} CASCADE"),
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn failed_records_are_read_again_from_the_source_and_a_fix_there_lands() {
+    let Some(url) = database() else {
+        return;
+    };
+    let pid = std::process::id();
+    let schema = format!("cdp_it_reprocess_{pid}");
+    let table = format!("rep_people_{pid}");
+    sql(
+        &url,
+        &format!(
+            "CREATE TABLE public.{table} (id text, em text);
+             INSERT INTO public.{table} VALUES ('1', 'ada@example.test'), ('2', 'not-an-email'), ('3', 'still bad'), ('4', 'gone away');"
+        ),
+    );
+    let (mut child, address) = serve(&url, &schema);
+    let a = address.as_str();
+    let (status, _) = call(
+        a,
+        "PUT",
+        "/v1/sources/crm?workspace=acme",
+        Some(
+            &json!({ "connector": "postgresql", "config": { "url": "secret://crm", "table": format!("public.{table}") } }),
+        ),
+    );
+    assert_eq!(status, 201);
+    let (status, plan) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/plan?workspace=acme",
+        Some(
+            &json!({ "id_column": "id", "mapping": { "email": "em" }, "landing_secret": "landing" }),
+        ),
+    );
+    assert_eq!(status, 200, "{plan}");
+    // Land the rows as the generated pipeline would, then promote: three are refused.
+    sql(
+        &url,
+        &format!(
+            "INSERT INTO {schema}.customer_landing_acme_crm (profile_id, email) VALUES
+               ('1', 'ada@example.test'), ('2', 'not-an-email'), ('3', 'still bad'), ('4', 'gone away')"
+        ),
+    );
+    let (_, done) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/promote?workspace=acme",
+        None,
+    );
+    assert_eq!(done["rejected"], 3, "{done}");
+
+    // At the source: 2 is corrected, 3 stays wrong, 4 is deleted.
+    sql(
+        &url,
+        &format!(
+            "UPDATE public.{table} SET em = 'bob@example.test' WHERE id = '2'; DELETE FROM public.{table} WHERE id = '4';"
+        ),
+    );
+    let (status, out) = call(
+        a,
+        "POST",
+        "/v1/quality/failed/reprocess?workspace=acme&source=crm",
+        None,
+    );
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["read"], 2, "{out}");
+    assert_eq!(out["fixed"], 1, "{out}");
+    assert_eq!(out["still_failing"], 1, "{out}");
+    assert_eq!(out["not_found_in_source"], 1, "{out}");
+    let (status, bob) = call(a, "GET", "/v1/customers/2?workspace=acme", None);
+    assert_eq!(status, 200, "{bob}");
+    let (_, failed) = call(
+        a,
+        "GET",
+        "/v1/quality/failed?workspace=acme&source=crm",
+        None,
+    );
+    assert_eq!(failed["counts"]["open"], 2, "{failed}");
+    assert_eq!(failed["counts"]["resolved"], 1, "{failed}");
+    let text = failed.to_string();
+    assert!(
+        !text.contains("still bad") && !text.contains("not-an-email"),
+        "{text}"
+    );
+
+    // A source that does not exist is a 404, and a missing source name is refused.
+    let (status, _) = call(
+        a,
+        "POST",
+        "/v1/quality/failed/reprocess?workspace=acme&source=nope",
+        None,
+    );
+    assert_eq!(status, 404);
+    let (status, _) = call(
+        a,
+        "POST",
+        "/v1/quality/failed/reprocess?workspace=acme",
+        None,
+    );
+    assert!(status == 404 || status == 422, "{status}");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    sql(
+        &url,
+        &format!("DROP SCHEMA {schema} CASCADE; DROP TABLE public.{table};"),
+    );
+}
