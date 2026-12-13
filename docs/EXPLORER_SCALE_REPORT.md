@@ -61,9 +61,29 @@ Each index took 15 to 25 s to build here and about 0.4 to 0.5 GB at 10M (two per
 the stored column). Everything measured is under the 2 s target; a filter or sort on an attribute
 that has not been indexed is not, and the Explorer does not warn about it yet.
 
+## Write cost of indexed attributes
+
+Measured on the same two-core, 8 GB machine, with a release build and 2M profiles in the table
+(`benchmarks/profile_write_cost.py`, 1,000 sequential `PUT /v1/customers/{id}` per row below,
+whole request including the API):
+
+| Indexed attributes | Update p50 / p95 | Insert p50 / p95 |
+|---|---|---|
+| 0 | 3.5 / 4.0 ms | 3.4 / 3.9 ms |
+| 2 (city, country) | 3.7 / 4.0 ms | 3.2 / 3.7 ms |
+| 4 (+ lifecycle_stage, lifetime_value) | 4.1 / 4.5 ms | 3.3 / 3.9 ms |
+
+One write at a time, the indexes are not noticeable; an update is about 0.6 ms slower with four.
+Bulk loading is a different story: inserting 500,000 profiles with one SQL statement took 1.9 s
+into a table with only a primary key and 20.6 s with the four attributes indexed (about 11
+times), because every row now maintains eight more index entries and four stored columns. Plan
+index builds before a big load, or accept the slower load. Not tested: many concurrent writers,
+and the platform's own bulk path (the PostgreSQL sink's upsert), which is slower per row than
+raw SQL either way.
+
 ## Not measured
 
-Writes under load with the extra columns and indexes; paging deep into a result (the keyset
+Writes from many clients at once; paging deep into a result (the keyset
 condition has an `OR ... IS NULL` arm the planner may not like); filters on behaviour (event
 counts); a clustered or replicated database; the platform's own API overhead on a release build
 after indexing (the "after" run used a debug build).
