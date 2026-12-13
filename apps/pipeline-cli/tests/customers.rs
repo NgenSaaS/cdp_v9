@@ -469,6 +469,17 @@ async fn search_returns_masked_pages_and_refuses_bad_requests() {
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 2);
     assert_eq!(page["profiles"][0]["id"], "c1");
+    assert_eq!(page["total_exact"], true);
+    // An estimated count is exact while the match set is small.
+    let (_, est, _) = search(json!({
+        "filter": {"field": "city", "op": "eq", "value": "Pune"},
+        "count": "estimate",
+    }))
+    .await;
+    assert_eq!(
+        (est["total"].clone(), est["total_exact"].clone()),
+        (json!(2), json!(true))
+    );
     assert!(!page.to_string().contains("c1@mail.org"), "masked: {page}");
     let (_, second, _) = search(json!({
         "filter": {"field": "city", "op": "eq", "value": "Pune"},
