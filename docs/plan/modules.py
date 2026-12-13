@@ -205,7 +205,7 @@ STATUS = {
     "E16-7": ("done", "control::customers::synthetic; 32k profiles/s load"),
     "E18-1": ("done", "data_sources table (RLS), PUT/GET/DELETE /v1/sources, inline credentials refused (PLAT-SECRET-001/002), source.* audited"),
     "E18-2": ("done", "POST /v1/sources/{name}/test: secrets, connect, read; stable codes PLAT-DSRC-102/103, PLAT-PG-001; PostgreSQL and file sources; other connectors answer PLAT-DSRC-100"),
-    "E18-3": ("partial", "GET /v1/sources/{name}/schema for PostgreSQL; no samples yet; MySQL, SQL Server, CSV/SFTP not yet"),
+    "E18-3": ("partial", "GET /v1/sources/{name}/schema for PostgreSQL (tables, views, columns, types, nullability) and for CSV files (header names, types read from the first 200 rows, nullability, delimiter option; no cell value is returned). CSV discovery reads only files under CDP_SOURCE_FILE_ROOT and is off when it is unset, so the API cannot be used to read other files off the worker (tested, including a path outside the root). No sample values (masked or not) yet; MySQL, SQL Server and SFTP discovery not yet: no such server is available to test against here"),
     "E17-1": ("done", "console navigation filtered by role; Overview, Data Sources routes; jump palette uses the same list"),
     "E17-5": ("done", "GET /v1/overview from real tables (profiles, sources, runs, checklist); platform-wide vs workspace counts labelled"),
     "E17-6": ("done", "Overview page: KPI tiles and setup checklist. The activity feed is E17-7"),

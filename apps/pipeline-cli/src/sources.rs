@@ -181,6 +181,9 @@ pub fn discover(
     schema: Option<&str>,
     secrets: &PlatformSecrets,
 ) -> Result<Value, Diagnostic> {
+    if source.connector == "csv" {
+        return discover_csv(source, secrets);
+    }
     if source.connector != "postgresql" {
         return Err(failure(
             "PLAT-DSRC-100",
@@ -242,6 +245,121 @@ pub fn discover(
         }
     }
     Ok(json!({ "tables": tables, "truncated": truncated }))
+}
+
+/// The most rows read to infer a CSV column's type.
+const CSV_SAMPLE_ROWS: usize = 200;
+
+/// Environment variable naming the one directory file sources may be read
+/// from by discovery. Unset, file discovery is off: an API that returned the
+/// header of any readable path would be a way to read files off the worker.
+pub const FILE_ROOT_ENV: &str = "CDP_SOURCE_FILE_ROOT";
+
+fn infer_type(values: &[&str]) -> &'static str {
+    let seen: Vec<&str> = values.iter().copied().filter(|v| !v.is_empty()).collect();
+    if seen.is_empty() {
+        "text"
+    } else if seen.iter().all(|v| v.parse::<i64>().is_ok()) {
+        "integer"
+    } else if seen.iter().all(|v| v.parse::<f64>().is_ok()) {
+        "number"
+    } else if seen
+        .iter()
+        .all(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "false"))
+    {
+        "boolean"
+    } else if seen
+        .iter()
+        .all(|v| chrono::DateTime::parse_from_rfc3339(v).is_ok())
+    {
+        "timestamp"
+    } else if seen
+        .iter()
+        .all(|v| chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").is_ok())
+    {
+        "date"
+    } else {
+        "text"
+    }
+}
+
+/// The columns of a CSV source's file: names from the header, types read
+/// from its first rows. No cell value is returned. Only files under
+/// `CDP_SOURCE_FILE_ROOT` are read.
+fn discover_csv(source: &Source, secrets: &PlatformSecrets) -> Result<Value, Diagnostic> {
+    let root = std::env::var(FILE_ROOT_ENV)
+        .ok()
+        .and_then(|r| std::fs::canonicalize(r).ok())
+        .ok_or_else(|| {
+            failure(
+                "PLAT-DSRC-100",
+                format!("file discovery is off: {FILE_ROOT_ENV} is not set to a directory"),
+                "set it to the directory that holds the files sources may read",
+            )
+        })?;
+    let path = config_text(&source.config, "path", secrets)?;
+    let file = std::fs::canonicalize(&path)
+        .ok()
+        .filter(|f| f.starts_with(&root))
+        .ok_or_else(|| {
+            failure(
+                "PLAT-DSRC-103",
+                "the file is not readable or is outside the allowed directory",
+                "put the file under the directory named by the file root setting",
+            )
+        })?;
+    let delimiter = source
+        .config
+        .get("delimiter")
+        .and_then(Value::as_str)
+        .and_then(|d| u8::try_from(d.chars().next()?).ok())
+        .unwrap_or(b',');
+    let bad = |e: &csv::Error| {
+        failure(
+            "PLAT-DSRC-103",
+            format!("not readable as CSV: {e}"),
+            "check the file's delimiter and quoting",
+        )
+    };
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .flexible(true)
+        .from_path(&file)
+        .map_err(|e| bad(&e))?;
+    let names: Vec<String> = reader
+        .headers()
+        .map_err(|e| bad(&e))?
+        .iter()
+        .map(str::to_owned)
+        .collect();
+    let mut cells: Vec<Vec<String>> = vec![Vec::new(); names.len()];
+    let mut rows = 0_usize;
+    for record in reader.records().take(CSV_SAMPLE_ROWS) {
+        let record = record.map_err(|e| bad(&e))?;
+        for (i, column) in cells.iter_mut().enumerate() {
+            column.push(record.get(i).unwrap_or("").to_owned());
+        }
+        rows += 1;
+    }
+    let columns: Vec<Value> = names
+        .iter()
+        .zip(&cells)
+        .map(|(name, values)| {
+            let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+            json!({
+                "name": name,
+                "type": infer_type(&refs),
+                "nullable": values.iter().any(String::is_empty),
+            })
+        })
+        .collect();
+    let table = file
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    Ok(json!({
+        "tables": [{ "schema": "file", "table": table, "type": "file", "columns": columns, "rows_read": rows }],
+        "truncated": false,
+    }))
 }
 
 /// The most values read from each column for suggestions.

@@ -99,3 +99,7 @@ Then install with Compose or Helm as above. With `--registry`, the installer pri
 - **Upgrade:** [UPGRADE.md](../runbooks/UPGRADE.md).
 - **Secret managers:** [SECRETS.md](SECRETS.md).
 - **Promote between environments:** [PROMOTION.md](PROMOTION.md).
+
+## File source discovery
+
+`GET /v1/sources/{name}/schema` for a CSV source reads the file's header and first rows. It only reads files under the directory named by `CDP_SOURCE_FILE_ROOT`; when the variable is unset the endpoint refuses (`PLAT-DSRC-100`). Mount the files you want discovered there.
