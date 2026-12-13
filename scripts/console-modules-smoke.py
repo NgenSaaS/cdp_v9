@@ -92,6 +92,45 @@ def main():
             check(heading.lower() in page.locator("#crumbs").inner_text().lower()
                   or heading.lower() in view.inner_text().lower(), f"{route}: shows {heading}")
 
+        # Customer Explorer: filter, sort, save the search.
+        open_page("customers", "button:has-text('Add condition')")
+        page.click("button:has-text('Add condition')")
+        page.select_option("select[aria-label='Field']", "city")
+        page.select_option("select[aria-label='Operator']", "eq")
+        page.fill("input[aria-label='Value']", "Pune")
+        page.select_option("select[aria-label='Sort by']", "lifetime_value")
+        page.select_option("select[aria-label='Direction']", "desc")
+        page.get_by_role("button", name="Search", exact=True).click()
+        # Changing the sort searches again, so wait for the final order, not the first answer.
+        page.wait_for_function(
+            "() => { const r = document.querySelector('#view tbody tr'); return r && r.innerText.startsWith('smoke2'); }",
+            timeout=15000)
+        rows = page.locator("#view tbody tr").all_inner_texts()
+        check(len(rows) == 2 and "smoke2" in rows[0] and "smoke1" in rows[1],
+              f"explorer: city = Pune, highest lifetime value first (rows: {rows})")
+        page.fill("input[aria-label='Save as']", "smoke-search")
+        page.click("button:has-text('Save search')")
+        page.get_by_text("Saved.").wait_for(timeout=15000)
+        page.get_by_role("button", name="smoke-search").wait_for(timeout=15000)
+        check(True, "explorer: search saved")
+
+        # Segment builder: define, save, publish, evaluate.
+        open_page("segments", "input[aria-label='New segment name']")
+        page.fill("input[aria-label='New segment name']", "ui-seg")
+        page.click("button:has-text('New segment')")
+        page.wait_for_selector("button:has-text('Add attribute')")
+        page.click("button:has-text('Add attribute')")
+        page.select_option("select[aria-label='Field']", "city")
+        page.select_option("select[aria-label='Operator']", "eq")
+        page.fill("input[aria-label='Value']", "Pune")
+        page.click("button:has-text('Save as new version')")
+        page.get_by_role("button", name="Publish latest").wait_for(timeout=15000)
+        page.click("button:has-text('Publish latest')")
+        page.get_by_role("button", name="Evaluate now").wait_for(timeout=15000)
+        page.click("button:has-text('Evaluate now')")
+        page.get_by_text("2 entered").wait_for(timeout=15000)
+        check(True, "segment builder: saved, published and evaluated to 2 members")
+
         # Data Model: add an attribute, then index it.
         open_page("model", "input[aria-label='Attribute name']")
         page.fill("input[aria-label='Attribute name']", "x_smoke")
