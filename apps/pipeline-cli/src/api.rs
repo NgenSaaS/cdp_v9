@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 129] = [
+pub const ROUTES: [Route; 131] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -473,6 +473,13 @@ pub const ROUTES: [Route; 129] = [
         Permission::SourceManage,
         Some("identity.survivorship"),
     ),
+    route("get", "/v1/identity/settings", Permission::Read, None),
+    route(
+        "put",
+        "/v1/identity/settings",
+        Permission::CustomerWrite,
+        Some("identity.settings"),
+    ),
     route("get", "/v1/identity/match-config", Permission::Read, None),
     route(
         "put",
@@ -843,6 +850,10 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/identity/match/preview", post(preview_match))
         .route("/v1/identity/match/scan", post(scan_matches))
         .route("/v1/identity/candidates", get(list_candidates))
+        .route(
+            "/v1/identity/settings",
+            get(get_identity_settings).put(put_identity_settings),
+        )
         .route(
             "/v1/identity/candidates/{id}/decision",
             post(decide_candidate),
@@ -3206,13 +3217,18 @@ async fn promote_ingestion(
     let workspace = workspace(params.workspace);
     let detail = format!("{workspace}/{name}");
     let state2 = state.clone();
-    let resolve = params.resolve.unwrap_or(false);
-    let result = blocking(move || {
+    let asked = params.resolve;
+    // The call can still say so either way; without it the workspace's setting decides.
+    let (resolve, result) = blocking(move || {
         state2
             .pool
             .with(|c| {
                 c.ensure_source_active(&workspace, &name)?;
-                c.promote_landing(&workspace, &name, resolve)
+                let resolve = match asked {
+                    Some(r) => r,
+                    None => c.resolve_on_promote(&workspace)?,
+                };
+                Ok((resolve, c.promote_landing(&workspace, &name, resolve)?))
             })
             .map_err(ApiError::from)
     })
@@ -3647,6 +3663,41 @@ struct CandidateParams {
     status: Option<String>,
     limit: Option<i64>,
     after: Option<String>,
+}
+
+async fn get_identity_settings(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let on = with_control(&state, move |c| c.resolve_on_promote(&workspace)).await?;
+    Ok(ok(json!({ "resolve_on_promote": on })))
+}
+
+async fn put_identity_settings(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ID-001")?;
+    let on = document
+        .get("resolve_on_promote")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            ApiError::from(
+                Diagnostic::invalid("settings", "resolve_on_promote: true or false")
+                    .with_code("PLAT-ID-001"),
+            )
+        })?;
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: resolve_on_promote {on}");
+    let me = principal.subject;
+    with_control(&state, move |c| {
+        c.set_resolve_on_promote(&workspace, &me, on)
+    })
+    .await?;
+    Ok(with_detail(ok(json!({ "resolve_on_promote": on })), detail))
 }
 
 async fn list_candidates(

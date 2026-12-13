@@ -223,7 +223,9 @@ impl Control {
         })
     }
 
-    /// A profile's events, newest first, a page at a time.
+    /// A profile's events, newest first, a page at a time. Events recorded under an id that
+    /// was merged into this profile are included: they are read through the alias, never
+    /// rewritten, so an unmerge gives each profile its own events back (E21-3).
     ///
     /// The order is `(ts, id)` descending, so a page boundary never skips or
     /// repeats an event even when several share a time. `query.before` is the
@@ -262,7 +264,9 @@ impl Control {
                 &format!(
                     "SELECT event_id, profile_id, kind, ts, properties, source
                      FROM {s}.customer_events
-                     WHERE workspace = $1 AND profile_id = $2
+                     WHERE workspace = $1
+                       AND (profile_id = $2 OR profile_id IN (
+                             SELECT alias_id FROM {s}.profile_aliases WHERE workspace = $1 AND profile_id = $2))
                        AND ($3 OR (ts, event_id) < ($4, $5)) AND ($6::timestamptz IS NULL OR ts >= $6)
                        AND ($7::text IS NULL OR kind = $7)
                      ORDER BY ts DESC, event_id DESC LIMIT $8"

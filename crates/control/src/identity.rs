@@ -1005,6 +1005,60 @@ impl Control {
     }
 }
 
+impl Control {
+    /// Whether this workspace resolves rows into identity clusters when a source is promoted.
+    /// Off until someone turns it on.
+    ///
+    /// # Errors
+    /// A bad workspace name; a database diagnostic.
+    pub fn resolve_on_promote(&mut self, workspace: &str) -> Result<bool, Diagnostic> {
+        if !crate::customers::valid_workspace(workspace) {
+            return Err(
+                Diagnostic::invalid("workspace", "lower-case letters, digits, '-' or '_'")
+                    .with_code("PLAT-ID-001"),
+            );
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        self.client
+            .query_opt(
+                &format!(
+                    "SELECT resolve_on_promote FROM {s}.identity_settings WHERE workspace = $1"
+                ),
+                &[&workspace],
+            )
+            .map(|r| r.is_some_and(|r| r.get(0)))
+            .map_err(|e| crate::db_error("read identity settings", &e))
+    }
+
+    /// Turns resolution on promotion on or off for the workspace.
+    ///
+    /// # Errors
+    /// A bad workspace name; a database diagnostic.
+    pub fn set_resolve_on_promote(
+        &mut self,
+        workspace: &str,
+        actor: &str,
+        on: bool,
+    ) -> Result<(), Diagnostic> {
+        self.resolve_on_promote(workspace)?;
+        let s = self.s().to_owned();
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {s}.identity_settings (workspace, resolve_on_promote, updated_by)
+                     VALUES ($1, $2, $3)
+                     ON CONFLICT (workspace) DO UPDATE
+                       SET resolve_on_promote = EXCLUDED.resolve_on_promote,
+                           updated_by = EXCLUDED.updated_by, updated_at = now()"
+                ),
+                &[&workspace, &on, &actor],
+            )
+            .map(|_| ())
+            .map_err(|e| crate::db_error("save identity settings", &e))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

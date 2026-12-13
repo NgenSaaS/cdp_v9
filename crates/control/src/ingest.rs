@@ -216,7 +216,27 @@ pub fn check_row(
             Err(diagnostics) => reasons.extend(diagnostics.into_iter().map(|d| d.message)),
         }
     }
+    if reasons.is_empty() {
+        canonical_phone(&mut attributes);
+    }
     (attributes, reasons)
+}
+
+/// A phone that can be read with certainty is stored in E.164 so the same number written two
+/// ways is one value (E21-2). One that cannot is left as given; the rule library decides
+/// whether that is a failure.
+fn canonical_phone(attributes: &mut Map<String, Value>) {
+    let country = attributes
+        .get("country")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Some(Ok(e164)) = attributes
+        .get("phone")
+        .and_then(Value::as_str)
+        .map(|p| crate::normalise::phone(p, country.as_deref()))
+    {
+        attributes.insert("phone".to_owned(), Value::String(e164));
+    }
 }
 
 impl Control {
@@ -649,5 +669,28 @@ mod tests {
         assert_eq!(typed(Kind::Bool, "T"), Ok(json!(true)));
         assert!(typed(Kind::Bool, "maybe").is_err());
         assert_eq!(landing_table("a-b", "c-d"), "customer_landing_a_b_c_d");
+    }
+}
+
+#[cfg(test)]
+mod normalise_tests {
+    use super::*;
+
+    #[test]
+    fn the_same_phone_written_two_ways_is_one_stored_value() {
+        let row = |phone: &'static str| {
+            check_row(&[], move |n| match n {
+                "phone" => Some(phone.to_owned()),
+                "country" => Some("GB".to_owned()),
+                _ => None,
+            })
+            .0
+        };
+        let a = row("020 7946 0958");
+        let b = row("+44 20 7946 0958");
+        assert_eq!(a["phone"], b["phone"]);
+        assert_eq!(a["phone"], "+442079460958");
+        // A number that cannot be read is kept as given, not guessed.
+        assert_eq!(row("12345")["phone"], "12345");
     }
 }
