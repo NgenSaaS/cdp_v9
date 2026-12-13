@@ -87,7 +87,7 @@ fn due_schedules_refresh_segments_and_audiences_once() {
     // The scheduler runs scoped to no workspace in particular: start from another one.
     c.refresh_schedules("globex").unwrap();
     // Nothing is due yet.
-    assert!(c.run_due_refreshes(Utc::now()).unwrap().is_empty());
+    assert_eq!(c.run_due_refreshes(Utc::now()).unwrap(), Vec::new());
 
     // An hour on, all three are due: one run each, and the next fire moves past that time.
     let later = Utc::now() + Duration::hours(2);
@@ -109,7 +109,7 @@ fn due_schedules_refresh_segments_and_audiences_once() {
     );
     assert!(runs[0].error.as_deref().unwrap().contains("draft"));
     // Again at the same time: nothing is due, so nothing runs twice.
-    assert!(c.run_due_refreshes(later).unwrap().is_empty());
+    assert_eq!(c.run_due_refreshes(later).unwrap(), Vec::new());
 
     assert_eq!(
         schedule(&mut c, "acme", "segment", "pune")["last_status"],
@@ -144,7 +144,7 @@ fn due_schedules_refresh_segments_and_audiences_once() {
             .iter()
             .all(|r| r.name != "pune")
     );
-    assert!(c.refresh_schedules("globex").unwrap().is_empty());
+    assert_eq!(c.refresh_schedules("globex").unwrap(), Vec::<Value>::new());
     assert_eq!(c.refresh_schedules("acme").unwrap().len(), 3);
 
     // Deleting removes it; deleting again is a not-found.
