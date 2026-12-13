@@ -3135,6 +3135,11 @@ async fn plan_ingestion(
         .get("mapping_version")
         .and_then(Value::as_i64)
         .and_then(|v| i32::try_from(v).ok());
+    // `{"incremental": {"column": "updated_at"}}` loads only rows past the stored watermark.
+    let incremental = document
+        .pointer("/incremental/column")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let landing_secret = document
         .get("landing_secret")
         .and_then(Value::as_str)
@@ -3181,6 +3186,12 @@ async fn plan_ingestion(
                 .pool
                 .with(|c| c.ensure_landing(&workspace, &name))
                 .map_err(ApiError::from)?;
+            if incremental.is_some() {
+                state2
+                    .pool
+                    .with(|c| c.key_landing(&workspace, &name))
+                    .map_err(ApiError::from)?;
+            }
             let doc = control::ingest::ingest_pipeline(
                 &workspace,
                 &name,
@@ -3190,6 +3201,7 @@ async fn plan_ingestion(
                 &custom,
                 &landing_secret,
                 &table,
+                incremental.as_deref(),
             )
             .map_err(ApiError::from)?;
             state2

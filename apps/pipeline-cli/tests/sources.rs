@@ -914,3 +914,131 @@ fn failed_records_are_read_again_from_the_source_and_a_fix_there_lands() {
         &format!("DROP SCHEMA {schema} CASCADE; DROP TABLE public.{table};"),
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story: two runs, one watermark
+fn an_incremental_load_reads_only_what_changed_and_keeps_one_row_per_id() {
+    let Some(url) = database() else {
+        return;
+    };
+    let pid = std::process::id();
+    let schema = format!("cdp_it_inc_{pid}");
+    let table = format!("inc_people_{pid}");
+    sql(
+        &url,
+        &format!(
+            "CREATE TABLE public.{table} (id text, em text, town text, updated_at timestamptz);
+             INSERT INTO public.{table} VALUES
+               ('1', 'ada@example.test', 'London', '2026-01-01'),
+               ('2', 'bob@example.test', 'Oslo', '2026-01-02');"
+        ),
+    );
+    let (mut child, address) = serve(&url, &schema);
+    let a = address.as_str();
+    let (status, _) = call(
+        a,
+        "PUT",
+        "/v1/sources/crm?workspace=acme",
+        Some(
+            &json!({ "connector": "postgresql", "config": { "url": "secret://crm", "table": format!("public.{table}") } }),
+        ),
+    );
+    assert_eq!(status, 201);
+    let plan_body = json!({
+        "id_column": "id", "mapping": { "email": "em", "city": "town" },
+        "landing_secret": "landing", "incremental": { "column": "updated_at" },
+    });
+    let (status, bad) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/plan?workspace=acme",
+        Some(
+            &json!({ "id_column": "id", "mapping": { "city": "town" }, "incremental": { "column": "x; drop" } }),
+        ),
+    );
+    assert_eq!(status, 422, "{bad}");
+    let (status, plan) = call(
+        a,
+        "POST",
+        "/v1/sources/crm/ingestion/plan?workspace=acme",
+        Some(&plan_body),
+    );
+    assert_eq!(status, 200, "{plan}");
+    let yaml = plan["pipeline"].as_str().unwrap();
+    assert!(
+        yaml.contains("updated_at") && yaml.contains("upsert"),
+        "{yaml}"
+    );
+
+    let dir = std::env::temp_dir().join(format!("cdp-incremental-{pid}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("ingest.yaml");
+    std::fs::write(&file, yaml).unwrap();
+    let run = || {
+        let out = Command::new(CLI)
+            .arg("run")
+            .arg(&file)
+            .current_dir(&dir)
+            .env("CDP_SECRET_CRM", &url)
+            .env("CDP_SECRET_LANDING", &url)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(
+            out.status.success(),
+            "{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    };
+    assert!(
+        run().contains("rows_read=2"),
+        "the first run reads everything"
+    );
+    let promote = || {
+        let (status, body) = call(
+            a,
+            "POST",
+            "/v1/sources/crm/ingestion/promote?workspace=acme",
+            None,
+        );
+        assert_eq!(status, 200, "{body}");
+        body
+    };
+    let first = promote();
+    assert_eq!(
+        (first["read"].clone(), first["created"].clone()),
+        (json!(2), json!(2)),
+        "{first}"
+    );
+
+    // One new row and one changed row; a second run reads only those two.
+    sql(
+        &url,
+        &format!(
+            "INSERT INTO public.{table} VALUES ('3', 'cy@example.test', 'Rome', '2026-02-01');
+             UPDATE public.{table} SET town = 'Bergen', updated_at = '2026-02-02' WHERE id = '2';"
+        ),
+    );
+    assert!(
+        run().contains("rows_read=2"),
+        "only the new and changed rows"
+    );
+    let second = promote();
+    assert_eq!(
+        (
+            second["read"].clone(),
+            second["created"].clone(),
+            second["replaced"].clone(),
+            second["unchanged"].clone()
+        ),
+        (json!(2), json!(1), json!(1), json!(0)),
+        "a promotion empties the landing table, so only the new and the changed row arrive, and the changed one replaces its profile: {second}"
+    );
+    child.kill().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    sql(
+        &url,
+        &format!("DROP TABLE public.{table}; DROP SCHEMA {schema} CASCADE"),
+    );
+}
