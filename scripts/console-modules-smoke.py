@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Browser test of the customer-module pages of the console, in a real Chrome.
+
+    CDP_CONSOLE_URL=http://127.0.0.1:8080 scripts/console-modules-smoke.py
+
+Needs `pip install playwright` and Chrome (CHROME=/path to override). Point it
+at a server in the open loopback mode (no CDP_API_TOKEN, so the caller is an
+administrator) on a scratch control schema: it writes a few customers, a
+segment, a source with mappings, an export and an erasure to the `default`
+workspace, and changes the identity rules. It exits non-zero on the first
+failed check or any script error on a page.
+"""
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+BASE = os.environ.get("CDP_CONSOLE_URL", "http://127.0.0.1:8080").rstrip("/")
+CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
+WS = "default"
+
+
+def api(method, path, body=None):
+    data = None if body is None else (body if isinstance(body, str) else json.dumps(body)).encode()
+    request = urllib.request.Request(BASE + path, data=data, method=method)
+    try:
+        with urllib.request.urlopen(request) as response:
+            text = response.read().decode()
+    except urllib.error.HTTPError as e:
+        text = e.read().decode()
+        raise SystemExit(f"{method} {path}: {e.code} {text}")
+    return json.loads(text) if text else None
+
+
+def seed():
+    api("POST", f"/v1/customers/batch?workspace={WS}", {"profiles": [
+        {"id": "smoke1", "attributes": {"city": "Pune", "lifetime_value": 5}},
+        {"id": "smoke2", "attributes": {"city": "Pune", "lifetime_value": 9}},
+        {"id": "smoke-erase", "attributes": {"city": "Oslo"}},
+    ]})
+    api("PUT", f"/v1/segments/pune?workspace={WS}",
+        {"definition": {"filter": {"field": "city", "op": "eq", "value": "Pune"}}})
+    api("POST", f"/v1/segments/pune/publish?workspace={WS}", {})
+    api("PUT", "/v1/sources/crm", {"connector": "postgresql",
+        "config": {"url": "secret://env/SMOKE_PG_URL", "table": "t"}})
+    for mapping in ({"id_column": "id", "mapping": {"email": "em"}},
+                    {"id_column": "id", "mapping": {"email": "em", "phone": "ph"}},
+                    {"id_column": "cid", "mapping": {"email": "mail"}}):
+        api("PUT", "/v1/sources/crm/mapping", mapping)
+    api("POST", f"/v1/exports?workspace={WS}", {"format": "csv", "columns": ["city", "email"],
+        "include_pii": True, "reason": "console smoke export"})
+    api("POST", f"/v1/customers/smoke-erase/erase?workspace={WS}",
+        {"confirm": "smoke-erase", "reason": "console smoke erasure"})
+
+
+def check(condition, what):
+    if not condition:
+        raise SystemExit(f"FAILED: {what}")
+    print("ok  ", what)
+
+
+def main():
+    seed()
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox", "--proxy-bypass-list=*"])
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        problems = []
+        page.on("pageerror", lambda e: problems.append(str(e)))
+        view = page.locator("#view")
+
+        def open_page(route, wait_for):
+            page.goto(f"{BASE}/console#/{route}")
+            page.reload()
+            page.wait_for_selector(wait_for, timeout=15000)
+
+        # Every page renders without an error box or a script error.
+        for route, heading in [("overview", "Overview"), ("customers", "Customer Explorer"),
+                               ("segments", "Segments"), ("audiences", "Audiences"),
+                               ("sources", "Data Sources"), ("ingestion", "Data Ingestion"),
+                               ("quality", "Data Quality"), ("identity", "Identity Resolution"),
+                               ("model", "Data Model"), ("exports", "Exports"),
+                               ("erasures", "Erasures"), ("pipelines", "Pipelines"),
+                               ("datasets", "Datasets"), ("runs", "Runs")]:
+            open_page(route, "#view h1, #view .error")
+            page.wait_for_timeout(600)
+            check(view.locator(".error").count() == 0, f"{route}: no error box")
+            check(heading.lower() in page.locator("#crumbs").inner_text().lower()
+                  or heading.lower() in view.inner_text().lower(), f"{route}: shows {heading}")
+
+        # Data Model: add an attribute, then index it.
+        open_page("model", "input[aria-label='Attribute name']")
+        page.fill("input[aria-label='Attribute name']", "x_smoke")
+        page.click("button:has-text('Add')")
+        row = page.locator("tr", has_text="x_smoke")
+        row.wait_for(timeout=15000)
+        row.get_by_role("button", name="Index").click()
+        page.locator("tr", has_text="x_smoke").get_by_text("yes").wait_for(timeout=30000)
+        check(True, "model: attribute added and indexed")
+
+        # Identity Resolution: save a rule, see it after a reload, then clear it.
+        open_page("identity", "select[aria-label='Rule for city']")
+        page.select_option("select[aria-label='Rule for city']", "trusted")
+        page.fill("input[aria-label='Trusted sources for city']", "crm, web")
+        page.click("button:has-text('Save rules')")
+        page.get_by_text("Saved.").wait_for(timeout=15000)
+        page.reload()
+        page.wait_for_selector("input[aria-label='Trusted sources for city']")
+        check(page.input_value("input[aria-label='Trusted sources for city']") == "crm, web",
+              "identity: rule kept after a reload")
+        page.select_option("select[aria-label='Rule for city']", "recent")
+        page.click("button:has-text('Save rules')")
+        page.get_by_text("Saved.").wait_for(timeout=15000)
+
+        # Segment schedule: set, pause, remove.
+        open_page("segment/pune", "h3:text-is('Schedule')")
+        panel = page.locator(".pn", has=page.locator("h3:text-is('Schedule')"))
+        panel.get_by_role("button", name="Every 6 hours").click()
+        panel.get_by_role("button", name="Schedule", exact=True).click()
+        panel.get_by_text("Next evaluated").wait_for(timeout=15000)
+        panel.get_by_role("button", name="Pause").click()
+        panel.get_by_text("Paused").wait_for(timeout=15000)
+        panel.get_by_role("button", name="Remove").click()
+        panel.get_by_text("Not scheduled").wait_for(timeout=15000)
+        check(True, "segment: schedule set, paused and removed")
+
+        # Mapping history: see the changes, roll back, a new version appears.
+        open_page("sources/crm", "h3:text-is('Mapping history')")
+        history = page.locator(".pn", has=page.locator("h3:text-is('Mapping history')"))
+        history.get_by_role("button", name="Changes").first.click()
+        history.get_by_text("v2 → v3").wait_for(timeout=15000)
+        history.get_by_role("button", name="Roll back…").last.click()
+        history.get_by_role("button", name="Roll back: save as v4").click()
+        page.get_by_text("v4 (latest)").wait_for(timeout=15000)
+        check(True, "mapping: changes shown and a rollback saved as v4")
+
+        # Exports: approve the pending one.
+        open_page("exports", "button:has-text('Approve')")
+        page.click("button:has-text('Approve')")
+        page.wait_for_function("() => !document.querySelector('#view').innerText.includes('awaiting approval')",
+                               timeout=15000)
+        check(True, "exports: pending export approved")
+
+        # Erasures: the record is listed with a hash, never the id.
+        open_page("erasures", "td[data-l='Reason']")
+        text = view.inner_text()
+        check("console smoke erasure" in text and "smoke-erase" not in text,
+              "erasures: record listed, customer id not shown")
+
+        # Data Quality: the profile panel names the attributes.
+        open_page("quality", "h3:text-is('What the attributes hold')")
+        page.get_by_text("Sampled").wait_for(timeout=15000)
+        check("city" in view.inner_text(), "quality: attribute profile shown")
+
+        browser.close()
+        if problems:
+            raise SystemExit("script errors on the pages:\n" + "\n".join(problems))
+    print("console modules smoke: all checks passed")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
