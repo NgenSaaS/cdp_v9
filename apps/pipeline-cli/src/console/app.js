@@ -1000,7 +1000,30 @@ async function customer360(id) {
       });
       svg.append(c, svgEl('text', { x, y: y + (nd.type === 'profile' ? 32 : 26), 'text-anchor': 'middle', class: 'gl' }, (label[nd.id] || nd.id).slice(0, 28)));
     }
-    return h('div', {}, svg, detail,
+    // Zoom with the buttons or the wheel; drag to pan. The view box is the only thing that moves.
+    let vb = [0, 0, W, H];
+    const setView = () => svg.setAttribute('viewBox', vb.join(' '));
+    const zoom = (f) => {
+      const w = Math.min(W * 4, Math.max(W / 8, vb[2] * f)), hh = (w * H) / W;
+      vb = [vb[0] + (vb[2] - w) / 2, vb[1] + (vb[3] - hh) / 2, w, hh];
+      setView();
+    };
+    svg.addEventListener('wheel', (ev) => { ev.preventDefault(); zoom(ev.deltaY < 0 ? 0.8 : 1.25); }, { passive: false });
+    let drag = null;
+    svg.addEventListener('pointerdown', (ev) => { drag = { x: ev.clientX, y: ev.clientY, vb: vb.slice() }; });
+    svg.addEventListener('pointermove', (ev) => {
+      if (!drag) return;
+      const k = drag.vb[2] / (svg.clientWidth || W);
+      vb = [drag.vb[0] - (ev.clientX - drag.x) * k, drag.vb[1] - (ev.clientY - drag.y) * k, drag.vb[2], drag.vb[3]];
+      setView();
+    });
+    for (const end of ['pointerup', 'pointerleave', 'pointercancel']) svg.addEventListener(end, () => { drag = null; });
+    const zoomBar = h('div', { class: 'row' },
+      h('button', { onclick: () => zoom(0.8), 'aria-label': 'Zoom in' }, '+'),
+      h('button', { onclick: () => zoom(1.25), 'aria-label': 'Zoom out' }, '−'),
+      h('button', { onclick: () => { vb = [0, 0, W, H]; setView(); } }, 'Reset view'),
+      h('span', { class: 'mute' }, 'Scroll to zoom, drag to move.'));
+    return h('div', {}, zoomBar, svg, detail,
       table(['From', 'To', 'Rule', 'Confidence', 'Why'], g.edges.map((e) => ({ edge: e, cells: [label[e.from] || e.from, label[e.to] || e.to, e.rule, String(e.confidence), e.explanation || ''] })), (r) => explain(r.edge)),
       g.refused_merges.length ? h('div', { class: 'pn' }, h('h3', {}, 'Merges refused'), table(['When', 'Reason', 'Other profile'], g.refused_merges.map((r) => ({ cells: [when(r.at), r.reason, r.other || ''] })))) : null);
   };

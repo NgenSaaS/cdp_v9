@@ -294,6 +294,23 @@ def main():
         page.wait_for_function("() => !/shop/.test(document.querySelector('#view').innerText) && /app/.test(document.querySelector('#view').innerText)", timeout=15000)
         check(True, "timeline: the source filter is applied by the server")
 
+        # Identity graph: it draws, zooms and resets; Consent: a grant is recorded and listed.
+        open_page("customer/m1", "button[role=tab]:text-is('Identity')")
+        page.click("button[role=tab]:text-is('Identity')")
+        page.wait_for_selector("svg[aria-label='Identity graph of this customer']", timeout=15000)
+        before = page.get_attribute("svg[aria-label='Identity graph of this customer']", "viewBox")
+        page.click("button[aria-label='Zoom in']")
+        zoomed = page.get_attribute("svg[aria-label='Identity graph of this customer']", "viewBox")
+        page.click("button:text-is('Reset view')")
+        reset = page.get_attribute("svg[aria-label='Identity graph of this customer']", "viewBox")
+        check(before == reset and before != zoomed, "identity: the graph zooms in and resets")
+        open_page("customer/smoke1", "button[role=tab]:text-is('Consent')")
+        page.click("button[role=tab]:text-is('Consent')")
+        page.fill("input[aria-label='Purpose']", "smoke_purpose")
+        page.click("button:text-is('Record a grant')")
+        page.locator("#view tr", has_text="smoke_purpose").first.wait_for(timeout=15000)
+        check(True, "consent: a recorded grant is listed with its history")
+
         # Reprocess: the button reads the open failed records of a source again from it.
         open_page("quality/crm", "button:has-text('Reprocess from source')")
         page.click("button:has-text('Reprocess from source')")
