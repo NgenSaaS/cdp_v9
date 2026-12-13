@@ -148,10 +148,41 @@ fn look_alike_profiles_are_queued_reviewed_merged_and_unmerged() {
     let johnson = queue.iter().find(|q| pair_is(q, &crm, &shop)).unwrap()["id"]
         .as_i64()
         .unwrap();
+    // A segment that holds everyone: the profile merged away leaves it with the merge (E25-2).
+    c.put_segment(ws, "everyone", "ana", None, &json!({}))
+        .unwrap();
+    c.publish_segment(ws, "everyone", "ana", None).unwrap();
+    let everyone = c.evaluate_segment(ws, "everyone").unwrap()["members"]
+        .as_i64()
+        .unwrap();
     let done = c
         .decide_candidate(ws, johnson, true, "ana", Some("same address and birthday"))
         .unwrap();
     let merge_id = done["merge_id"].as_i64().unwrap();
+    let seg = c.segment(ws, "everyone").unwrap().unwrap();
+    assert_eq!(seg["member_count"].as_i64(), Some(everyone - 1), "{seg}");
+    let again = c.evaluate_segment(ws, "everyone").unwrap();
+    assert_eq!(
+        (
+            again["mode"].clone(),
+            again["exited"].clone(),
+            again["members"].as_i64()
+        ),
+        (json!("incremental"), json!(0), Some(everyone - 1)),
+        "{again}"
+    );
+    let log = c
+        .segment_history(ws, "everyone", 10, None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        log["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["change"] == "exited"),
+        "{log}"
+    );
     // The graph shows the merge at the score the pair was queued with, not as a certainty.
     let queued_score = queue.iter().find(|q| pair_is(q, &crm, &shop)).unwrap()["score"]
         .as_f64()

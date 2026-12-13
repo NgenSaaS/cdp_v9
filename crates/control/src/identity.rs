@@ -385,6 +385,8 @@ impl Control {
                     &[&workspace, absorbed],
                 )
                 .map_err(|e| fail("remove absorbed profile", &e))?;
+            crate::segments::forget_memberships(&mut tx, &s, workspace, absorbed)
+                .map_err(|e| fail("remove absorbed profile from segments", &e))?;
             if had_profile > 0 {
                 tx.execute(
                     &format!(

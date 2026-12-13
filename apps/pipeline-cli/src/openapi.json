@@ -5605,7 +5605,7 @@
         "tags": [
           "segments"
         ],
-        "description": "Returns how many entered and exited. Each change is logged with the version that caused it. A draft is refused.",
+        "description": "Returns how many entered and exited, and mode: incremental (only profiles written since the last pass, for a definition that depends on attributes alone) or full. Each change is logged with the version that caused it. A draft is refused.",
         "parameters": [
           {
             "name": "name",
@@ -5621,6 +5621,14 @@
             "schema": {
               "type": "string",
               "default": "default"
+            }
+          },
+          {
+            "name": "full",
+            "in": "query",
+            "description": "Evaluate every profile, not only those written since the last pass",
+            "schema": {
+              "type": "boolean"
             }
           }
         ],

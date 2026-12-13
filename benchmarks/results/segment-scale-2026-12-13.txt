@@ -1,0 +1,6 @@
+1,000,000 profiles loaded in 25 s
+first evaluation (full)                             1959 ms per segment  (  19.6 s for 10; mode full; 1,280,000 members; +1,280,000 -0)
+10,000 profiles changed (1%)
+after 1% changed, incremental                         71 ms per segment  (   0.7 s for 10; mode incremental; 1,280,000 members; +4,800 -4,800)
+same data again, incremental                          53 ms per segment  (   0.5 s for 10; mode incremental; 1,280,000 members; +0 -0)
+forced full pass                                    1023 ms per segment  (  10.2 s for 10; mode full; 1,280,000 members; +0 -0)
