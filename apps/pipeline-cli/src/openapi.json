@@ -5780,7 +5780,7 @@
         "tags": [
           "customers"
         ],
-        "description": "Reads a random sample (default 20,000 profiles) and returns the estimate with a 95% interval. A workspace no larger than the sample is counted exactly (`exact: true`). Body: `filter`, optional `sample_size` (100 to 100000) and `seed` (repeatable sample). Rare audiences have wide relative intervals; the interval says how wide.",
+        "description": "Estimates a count from a random sample. By default the sample grows (starting at 20,000 profiles, 4 times larger each round, up to 1,000,000) until the 95% interval is within 5% of the estimate (`precision`: 0.005 to 0.5; null reads one sample of `sample_size`, 100 to 100000, only). A workspace no larger than the sample is counted exactly (`exact: true`). Body: `filter`, optional `sample_size`, `precision`, `seed` (repeatable sample). Returns `relative_half_width` and `precision_met`; a rare audience can reach the cap with `precision_met: false`, and the interval then says how wide the estimate really is.",
         "parameters": [
           {
             "name": "workspace",
