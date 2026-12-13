@@ -371,6 +371,20 @@ def main():
         page.wait_for_function("() => /Proposal from \\d+ decisions|need at least/i.test(document.querySelector('#view').innerText)", timeout=15000)
         check(True, "identity: fitting weights answers with a proposal or says why not")
 
+
+        # Audiences: a sync refused because its segment is still a draft shows as a failed run with its reason.
+        api("PUT", f"/v1/segments/draft-seg?workspace={WS}",
+            {"definition": {"filter": {"field": "city", "op": "eq", "value": "Pune"}}})
+        api("PUT", f"/v1/audiences/draft-aud?workspace={WS}",
+            {"segment": "draft-seg", "purpose": "marketing_email", "destination": {"kind": "pull"}})
+        open_page("audience/draft-aud", "button:has-text('Sync now')")
+        page.click("button:has-text('Sync now')")
+        page.wait_for_function(
+            "() => { const t = document.querySelector('#view').innerText; return /failed/i.test(t) && /draft/i.test(t) && document.querySelector('#view tbody tr'); }",
+            timeout=15000)
+        check("draft" in view.locator("tbody tr").first.inner_text().lower(),
+              "audiences: a refused sync shows as a failed run with its reason")
+
         browser.close()
         if problems:
             raise SystemExit("script errors on the pages:\n" + "\n".join(problems))

@@ -1340,7 +1340,16 @@ async function audienceView(name) {
   const act = async (label, fn) => {
     msg.textContent = '';
     let note;
-    try { note = await fn(); } catch (e) { msg.textContent = label + ': ' + e.message; return; }
+    try { note = await fn(); } catch (e) {
+      // A refused sync is kept as a failed run with its reason: redraw so the history shows it.
+      msg.textContent = label + ': ' + e.message;
+      if (label === 'Sync') {
+        await audienceView(name);
+        const p = document.getElementById('aud-status');
+        if (p) p.textContent = label + ': ' + e.message;
+      }
+      return;
+    }
     await audienceView(name);
     const p = document.getElementById('aud-status');
     if (p && typeof note === 'string') p.textContent = note;
