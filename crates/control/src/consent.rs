@@ -30,6 +30,12 @@ pub fn valid_purpose(purpose: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// What an import did: rows changed, rows already so, and each refused row with its number.
+pub type ImportOutcome = (usize, usize, Vec<(usize, String)>);
+
+/// The most rows one consent import takes.
+pub const MAX_IMPORT: usize = 1000;
+
 impl Control {
     /// Sets one purpose for a customer. Returns whether anything changed: the
     /// same status again writes nothing, not even history.
@@ -92,6 +98,41 @@ impl Control {
         .map_err(|e| db_error("consent", &e))?;
         tx.commit().map_err(|e| db_error("consent", &e))?;
         Ok(true)
+    }
+
+    /// Applies consent decisions that came from another system, one by one, so a bad row never
+    /// stops the others (E24-4). Each row is `(customer id, purpose, status)`; the reason kept
+    /// with each change names the source. Returns `(changed, unchanged, errors)`, each error
+    /// with its row number (from 1).
+    ///
+    /// # Errors
+    /// `PLAT-CUST-001` for a bad workspace or source name, or more than 1,000 rows.
+    pub fn import_consent(
+        &mut self,
+        workspace: &str,
+        actor: &str,
+        source: &str,
+        rows: &[(String, String, String)],
+    ) -> Result<ImportOutcome, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(bad("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        if !crate::sources::valid_name(source) {
+            return Err(bad("source: lower-case letters, digits, '-' or '_'"));
+        }
+        if rows.is_empty() || rows.len() > MAX_IMPORT {
+            return Err(bad(format!("records: 1 to {MAX_IMPORT} rows")));
+        }
+        let reason = format!("imported from {source}");
+        let (mut changed, mut unchanged, mut errors) = (0, 0, Vec::new());
+        for (i, (id, purpose, status)) in rows.iter().enumerate() {
+            match self.set_consent(workspace, id, purpose, status, actor, Some(&reason)) {
+                Ok(true) => changed += 1,
+                Ok(false) => unchanged += 1,
+                Err(e) => errors.push((i + 1, e.message)),
+            }
+        }
+        Ok((changed, unchanged, errors))
     }
 
     /// A customer's consent: the current state per purpose and the history,
