@@ -204,6 +204,23 @@ fn the_activity_feed_shows_changes_and_names_no_one() {
     let (_, _, one) = admin("GET", "/v1/activity?limit=1", None);
     assert_eq!(one["items"].as_array().unwrap().len(), 1);
 
+    // Only this workspace's entries show; another workspace sees none of them.
+    let (_, _, other) = admin("GET", "/v1/activity?workspace=other", None);
+    assert_eq!(other["items"], json!([]), "{other}");
+    // Everything is unread until the caller marks the feed seen; then only newer items are.
+    assert!(feed["unread"].as_i64().unwrap() >= 1, "{feed}");
+    assert_eq!(feed["items"][0]["unread"], true, "{feed}");
+    let (status, _, seen) = admin("POST", "/v1/activity/seen", None);
+    assert_eq!(status, 200, "{seen}");
+    let (_, _, after) = admin("GET", "/v1/activity", None);
+    assert_eq!(after["unread"], 0, "{after}");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    admin("POST", "/v1/sources/crm/resume", None);
+    let (_, _, later) = admin("GET", "/v1/activity", None);
+    assert_eq!(later["unread"], 1, "{later}");
+    assert_eq!(later["items"][0]["unread"], true, "{later}");
+    assert_eq!(later["items"][1]["unread"], false, "{later}");
+
     let _ = child.kill();
     let _ = child.wait();
     let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();

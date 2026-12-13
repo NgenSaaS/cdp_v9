@@ -1098,6 +1098,20 @@ CREATE POLICY workspace_isolation ON {s}.ingest_stats
     r"
 ALTER TABLE {s}.write_keys ADD COLUMN kinds text[] NOT NULL DEFAULT '{}';
 ",
+    // Which activity each person has seen (E17-7): one marker per person and workspace.
+    r"
+CREATE TABLE {s}.activity_seen (
+    workspace text NOT NULL,
+    subject text NOT NULL,
+    seen_at timestamptz NOT NULL,
+    PRIMARY KEY (workspace, subject)
+);
+ALTER TABLE {s}.activity_seen ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.activity_seen FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.activity_seen
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {

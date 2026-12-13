@@ -4884,7 +4884,7 @@
         "tags": [
           "overview"
         ],
-        "description": "Newest first. Names no people. Quarantine items count open failed records from the last 24 hours.",
+        "description": "Newest first. Names no people. Only audit entries that name the workspace. Each item has unread (newer than what the caller last marked seen); the answer has an unread count and seen_at.",
         "parameters": [
           {
             "name": "workspace",
@@ -7314,6 +7314,37 @@
           }
         },
         "description": "Takes a profile snapshot on request (audited as quality.profile_snapshot). Query: `limit` is the sample size (default 100000)."
+      }
+    },
+    "/v1/activity/seen": {
+      "post": {
+        "operationId": "activity_seen",
+        "summary": "Mark the activity feed as seen by the caller",
+        "tags": [
+          "overview"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },

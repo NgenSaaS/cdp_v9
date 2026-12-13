@@ -674,9 +674,13 @@ const ws = (path) => path + (path.includes('?') ? '&' : '?') + 'workspace=' + en
 const FEED_BADGE = { error: 'failed', warning: 'queued', info: 'succeeded' };
 
 async function activityPanel() {
-  const feed = (await get(ws('/v1/activity?limit=15'))).items;
-  return h('div', { class: 'pn', style: 'margin-top:12px' }, h('h3', {}, 'Recent activity'),
-    h('div', { class: 'pb' }, feed.length ? feed.map((i) => h('div', { class: 'row' },
+  const data = await get(ws('/v1/activity?limit=15'));
+  const feed = data.items;
+  const mark = h('button', { class: 'btn', type: 'button', id: 'feed-seen' }, 'Mark all seen');
+  mark.addEventListener('click', async () => { await call('POST', ws('/v1/activity/seen')); route(); });
+  return h('div', { class: 'pn', style: 'margin-top:12px' },
+    h('h3', {}, 'Recent activity', data.unread ? h('span', { class: 'badge failed', id: 'feed-unread', style: 'margin-left:8px' }, data.unread + ' new') : null),
+    h('div', { class: 'pb' }, data.unread ? mark : null, feed.length ? feed.map((i) => h('div', { class: 'row' + (i.unread ? ' unread' : '') },
       h('span', { class: 'badge ' + (FEED_BADGE[i.level] || 'queued') }, i.level),
       h('b', {}, i.text), i.reason ? h('span', { class: 'mute' }, i.reason) : null,
       h('span', { class: 'mute' }, when(i.at)))) : h('p', { class: 'mute' }, 'Nothing has happened yet.')));

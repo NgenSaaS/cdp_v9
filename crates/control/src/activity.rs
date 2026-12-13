@@ -63,9 +63,10 @@ impl Control {
                 &format!(
                     "SELECT at, action, resource, outcome FROM {s}.audit_log
                      WHERE outcome IN ('succeeded', 'failed', 'denied') AND action <> 'audit.read'
+                       AND detail ~ ('(^|[^a-z0-9_-])' || $2 || '([^a-z0-9_-]|$)')
                      ORDER BY id DESC LIMIT $1"
                 ),
-                &[&take],
+                &[&take, &workspace],
             )
             .map_err(|e| db_error("activity", &e))?;
         for r in &rows {
@@ -146,6 +147,80 @@ impl Control {
         items.sort_by_key(|i| std::cmp::Reverse(i.0));
         items.truncate(limit);
         Ok(items.into_iter().map(|i| i.1).collect())
+    }
+
+    /// The feed with what `subject` has not seen marked (`unread`), and the time they last
+    /// marked the feed as seen.
+    ///
+    /// # Errors
+    /// As for [`Control::activity`].
+    pub fn activity_for(
+        &mut self,
+        workspace: &str,
+        subject: &str,
+        limit: usize,
+    ) -> Result<Value, Diagnostic> {
+        let items = self.activity(workspace, limit)?;
+        let s = self.s().to_owned();
+        let seen: Option<DateTime<Utc>> = self
+            .client
+            .query_opt(
+                &format!(
+                    "SELECT seen_at FROM {s}.activity_seen WHERE workspace = $1 AND subject = $2"
+                ),
+                &[&workspace, &subject],
+            )
+            .map_err(|e| db_error("read activity seen", &e))?
+            .map(|r| r.get(0));
+        let mut unread = 0;
+        let marked: Vec<Value> = items
+            .into_iter()
+            .map(|mut i| {
+                let at = i["at"]
+                    .as_str()
+                    .and_then(|t| t.parse::<DateTime<Utc>>().ok());
+                let new = seen.is_none_or(|s| at.is_some_and(|a| a > s));
+                if new {
+                    unread += 1;
+                }
+                i["unread"] = json!(new);
+                i
+            })
+            .collect();
+        Ok(json!({
+            "items": marked,
+            "unread": unread,
+            "seen_at": seen.map(|t| t.to_rfc3339()),
+        }))
+    }
+
+    /// Marks everything up to now as seen by `subject`.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad workspace; a database diagnostic.
+    pub fn mark_activity_seen(
+        &mut self,
+        workspace: &str,
+        subject: &str,
+    ) -> Result<DateTime<Utc>, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(
+                Diagnostic::invalid("workspace", "lower-case letters, digits, '-' or '_'")
+                    .with_code("PLAT-DSRC-001"),
+            );
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        self.client
+            .query_one(
+                &format!(
+                    "INSERT INTO {s}.activity_seen (workspace, subject, seen_at) VALUES ($1, $2, now())
+                     ON CONFLICT (workspace, subject) DO UPDATE SET seen_at = now() RETURNING seen_at"
+                ),
+                &[&workspace, &subject],
+            )
+            .map(|r| r.get(0))
+            .map_err(|e| db_error("mark activity seen", &e))
     }
 
     /// One feed item for each source that has gone quiet for longer than its
