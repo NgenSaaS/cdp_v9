@@ -81,6 +81,96 @@ impl Control {
             .map_err(|e| db_error("record ingestion", &e))
     }
 
+    /// All-time collection totals per workspace and channel, rolled-up history included, so the
+    /// numbers only ever grow (they are Prometheus counters).
+    ///
+    /// # Errors
+    /// A database diagnostic.
+    pub fn ingest_totals(&mut self) -> Result<Vec<crate::metrics::IngestTotals>, Diagnostic> {
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("ingestion totals", &e);
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'on', false)", &[])
+            .map_err(db)?;
+        let rows = self.client.query(
+            &format!(
+                "SELECT workspace, channel, sum(accepted)::int8, sum(duplicates)::int8,
+                        sum(invalid_batches)::int8, sum(rate_limited)::int8
+                 FROM {s}.ingest_stats GROUP BY workspace, channel ORDER BY 1, 2"
+            ),
+            &[],
+        );
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'off', false)", &[])
+            .map_err(db)?;
+        Ok(rows
+            .map_err(db)?
+            .iter()
+            .map(|r| crate::metrics::IngestTotals {
+                workspace: r.get(0),
+                channel: r.get(1),
+                accepted: r.get(2),
+                duplicates: r.get(3),
+                invalid_batches: r.get(4),
+                rate_limited: r.get(5),
+            })
+            .collect())
+    }
+
+    /// Folds per-minute rows older than `keep_days` into one row per workspace, channel and
+    /// sender (at the epoch, outside every monitor window), then deletes them. Totals do not
+    /// change; the table stops growing. Returns the minute rows folded.
+    ///
+    /// # Errors
+    /// `PLAT-ING-001` for fewer than 1 day; a database diagnostic.
+    pub fn prune_ingest_stats(&mut self, keep_days: i64) -> Result<u64, Diagnostic> {
+        if keep_days < 1 {
+            return Err(bad("keep_days: at least 1"));
+        }
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("prune ingestion stats", &e);
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'on', false)", &[])
+            .map_err(db)?;
+        let outcome = (|| -> Result<u64, postgres::Error> {
+            let mut tx = self.client.transaction()?;
+            let cutoff =
+                format!("date_trunc('minute', now()) - make_interval(days => {keep_days})");
+            tx.execute(
+                &format!(
+                    "INSERT INTO {s}.ingest_stats AS t (workspace, minute, channel, actor, batches, accepted,
+                            duplicates, invalid_batches, rate_limited, refused_events, last_at)
+                     SELECT workspace, 'epoch'::timestamptz, channel, actor, sum(batches), sum(accepted),
+                            sum(duplicates), sum(invalid_batches), sum(rate_limited), sum(refused_events), max(last_at)
+                     FROM {s}.ingest_stats
+                     WHERE minute > 'epoch'::timestamptz AND minute < {cutoff}
+                     GROUP BY workspace, channel, actor
+                     ON CONFLICT (workspace, minute, channel, actor) DO UPDATE SET
+                       batches = t.batches + EXCLUDED.batches,
+                       accepted = t.accepted + EXCLUDED.accepted,
+                       duplicates = t.duplicates + EXCLUDED.duplicates,
+                       invalid_batches = t.invalid_batches + EXCLUDED.invalid_batches,
+                       rate_limited = t.rate_limited + EXCLUDED.rate_limited,
+                       refused_events = t.refused_events + EXCLUDED.refused_events,
+                       last_at = greatest(t.last_at, EXCLUDED.last_at)"
+                ),
+                &[],
+            )?;
+            let n = tx.execute(
+                &format!(
+                    "DELETE FROM {s}.ingest_stats WHERE minute > 'epoch'::timestamptz AND minute < {cutoff}"
+                ),
+                &[],
+            )?;
+            tx.commit()?;
+            Ok(n)
+        })();
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'off', false)", &[])
+            .map_err(db)?;
+        outcome.map_err(db)
+    }
+
     /// The last `minutes` minutes of ingestion, one entry per minute (empty
     /// minutes are zero), totals, the senders, and the lag since the last
     /// stored event.

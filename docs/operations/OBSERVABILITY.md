@@ -52,6 +52,10 @@ export OTEL_EXPORTER_OTLP_HEADERS=x-api-key=…                 # if the collect
 | `cdp_queue_lag_seconds` | | Wait of the oldest runnable job |
 | `cdp_checkpoint_age_seconds` | pipeline | Age of the last checkpoint. Needs a PostgreSQL state store (`CDP_STATE_URL`). |
 | `cdp_audit_denied_total` | | Refused API requests |
+| `cdp_ingest_accepted_total` | workspace, channel | Events collection stored (all time; the per-minute table is folded into totals after `CDP_INGEST_STATS_DAYS`, default 30) |
+| `cdp_ingest_duplicates_total` | workspace, channel | Events skipped as already stored |
+| `cdp_ingest_invalid_batches_total` | workspace, channel | Batches refused as invalid |
+| `cdp_ingest_rate_limited_total` | workspace, channel | Batches refused by the rate limit |
 
 `deploy/monitoring/prometheus.yml` is an example scrape configuration.
 
