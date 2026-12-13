@@ -247,6 +247,24 @@ def main():
         page.get_by_text("Sampled").wait_for(timeout=15000)
         check("city" in view.inner_text(), "quality: attribute profile shown")
 
+        # Sources: the list can be filtered by name; nothing matching says so.
+        open_page("sources", "input[aria-label='Search sources']")
+        page.fill("input[aria-label='Search sources']", "no-such-source-zz")
+        page.get_by_text("No source matches.").wait_for(timeout=15000)
+        page.fill("input[aria-label='Search sources']", "crm")
+        page.locator("#view tr", has_text="crm").first.wait_for(timeout=15000)
+        check(True, "sources: list filtered by name")
+
+        # Customer 360: a revealed value is masked again on its own.
+        page.clock.install()
+        open_page("customer/smoke1", "button:has-text('Reveal personal data')")
+        page.fill("input[aria-label='Reason']", "console smoke check")
+        page.click("button:has-text('Reveal personal data')")
+        page.get_by_text("Masked again in").wait_for(timeout=15000)
+        page.clock.fast_forward(61000)
+        page.get_by_text("Masked again.").wait_for(timeout=15000)
+        check(True, "customer: revealed data is masked again after the timer")
+
         # Reprocess: the button reads the open failed records of a source again from it.
         open_page("quality/crm", "button:has-text('Reprocess from source')")
         page.click("button:has-text('Reprocess from source')")
