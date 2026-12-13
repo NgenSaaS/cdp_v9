@@ -144,3 +144,100 @@ spec:
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn a_segment_needs_a_review_by_someone_else_before_it_goes_live_when_required() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_review_{}", std::process::id());
+    let (mut strict, strict_at) = serve(&url, &schema, true);
+    let (mut lax, lax_at) = serve(&url, &schema, false);
+    let def = r#"{"definition": {"filter": {"field": "city", "op": "eq", "value": "Pune"}}}"#;
+
+    // Required: the author's version cannot go live, and cannot be reviewed by the author.
+    assert_eq!(
+        call(&strict_at, "PUT", "/v1/segments/rv?workspace=acme", def).0,
+        201
+    );
+    let (status, refused) = call(
+        &strict_at,
+        "POST",
+        "/v1/segments/rv/publish?workspace=acme",
+        "{}",
+    );
+    assert_eq!(status, 403, "{refused}");
+    let (status, refused) = call(
+        &strict_at,
+        "POST",
+        "/v1/segments/rv/review?workspace=acme",
+        "{}",
+    );
+    assert_eq!(status, 403, "{refused}");
+    let (_, state) = call(
+        &strict_at,
+        "GET",
+        "/v1/segments/rv/reviews?workspace=acme",
+        "",
+    );
+    assert_eq!(
+        (state["required"].clone(), state["reviewed"].clone()),
+        (json!(true), json!(false)),
+        "{state}"
+    );
+    // A selection saved from the explorer waits for review too, instead of going live.
+    let bulk =
+        r#"{"filter": {"field": "city", "op": "eq", "value": "Pune"}, "segment": "rv-bulk"}"#;
+    let (status, out) = call(
+        &strict_at,
+        "POST",
+        "/v1/customers/bulk?workspace=acme",
+        bulk,
+    );
+    assert_eq!(
+        (status, out["needs_review"].clone()),
+        (200, json!(true)),
+        "{out}"
+    );
+    let (_, seg) = call(&strict_at, "GET", "/v1/segments/rv-bulk?workspace=acme", "");
+    assert!(seg["published_version"].is_null(), "{seg}");
+
+    // Not required: the author reviews and publishes alone, as before.
+    let (status, done) = call(
+        &lax_at,
+        "POST",
+        "/v1/segments/rv/publish?workspace=acme",
+        "{}",
+    );
+    assert_eq!(status, 200, "{done}");
+    let (status, done) = call(
+        &lax_at,
+        "POST",
+        "/v1/segments/rv/review?workspace=acme",
+        r#"{"note": "looks right"}"#,
+    );
+    assert_eq!(status, 200, "{done}");
+    let (_, state) = call(&lax_at, "GET", "/v1/segments/rv/reviews?workspace=acme", "");
+    assert_eq!(state["required"], false);
+    assert_eq!(state["reviews"][0]["note"], "looks right", "{state}");
+    assert_eq!(
+        call(
+            &lax_at,
+            "POST",
+            "/v1/segments/nope/review?workspace=acme",
+            "{}"
+        )
+        .0,
+        422
+    );
+
+    let _ = strict.kill();
+    let _ = lax.kill();
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

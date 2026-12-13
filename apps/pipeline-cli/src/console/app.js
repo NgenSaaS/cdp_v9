@@ -1247,9 +1247,28 @@ async function segmentView(name) {
     h('div', { class: 'pn' }, h('h3', {}, 'The query this runs (read-only)'), h('div', { class: 'pb' }, sqlBox, paramsBox)),
     versions ? h('div', { class: 'pn' }, h('h3', {}, 'Versions'), versions) : null);
   if (seg && seg.published_version) view.append(await schedulePanel('segment', name));
+  if (seg) view.append(await reviewPanel(name, engineer));
   if (seg) view.append(await overlapPanel(name));
   if (seg) view.append(await snapshotsPanel(name, engineer));
   paint(); refresh();
+}
+
+// A second person looks at the newest version before it can go live (E25-7).
+async function reviewPanel(name, engineer) {
+  const base = '/v1/segments/' + encodeURIComponent(name) + '/reviews';
+  const r = await get(ws(base));
+  const msg = h('span', { class: 'mute' });
+  const note = h('input', { type: 'text', maxlength: '512', placeholder: 'note (optional)', 'aria-label': 'Review note' });
+  const approve = h('button', { onclick: async () => {
+    msg.textContent = '';
+    try { await post(ws('/v1/segments/' + encodeURIComponent(name) + '/review'), JSON.stringify({ note: note.value.trim() || undefined })); await segmentView(name); } catch (e) { msg.textContent = e.message; }
+  } }, 'Mark version v' + r.version + ' as reviewed');
+  return h('div', { class: 'pn' }, h('h3', {}, 'Review'),
+    h('div', { class: 'pb' },
+      h('p', {}, h('span', { class: 'badge ' + (r.reviewed ? 'healthy' : (r.required ? 'failing' : 'warn')) }, r.reviewed ? 'reviewed' : (r.required ? 'needs a review before it can be published' : 'no review yet (not required here)')),
+        ' Version v' + r.version + ' was written by ' + r.author + '.'),
+      engineer ? h('div', { class: 'row' }, note, approve, msg) : null,
+      r.reviews.length ? table(['Version', 'Reviewer', 'Note', 'When'], r.reviews.map((x) => ({ cells: ['v' + x.version, x.reviewer, x.note || '', when(x.at)] }))) : null));
 }
 
 // How many members this segment shares with another one (E25-5).

@@ -1032,6 +1032,20 @@ CREATE POLICY workspace_isolation ON {s}.segment_snapshots
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // Segment review (E25-7): a second person looks at a version before it goes live.
+    r"
+CREATE TABLE {s}.segment_reviews (
+    workspace text NOT NULL, segment text NOT NULL, version integer NOT NULL,
+    reviewer text NOT NULL, note text,
+    reviewed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, segment, version, reviewer)
+);
+ALTER TABLE {s}.segment_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.segment_reviews FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.segment_reviews
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {

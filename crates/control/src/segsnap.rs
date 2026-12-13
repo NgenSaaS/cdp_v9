@@ -62,6 +62,108 @@ impl Control {
             "either": either, "jaccard": jaccard,
         })))
     }
+
+    /// Records that `reviewer` has looked at a version (the newest when `version` is `None`).
+    /// With `strict`, the person who wrote the version cannot review it.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for an unknown segment or version, or a strict review by the author;
+    /// `PLAT-API-403` for the author's own version when `strict`.
+    pub fn review_segment(
+        &mut self,
+        workspace: &str,
+        name: &str,
+        reviewer: &str,
+        version: Option<i32>,
+        note: Option<&str>,
+        strict: bool,
+    ) -> Result<Value, Diagnostic> {
+        if note.is_some_and(|n| n.chars().count() > 512) {
+            return Err(bad("note: at most 512 characters"));
+        }
+        let found = self
+            .segment(workspace, name)?
+            .ok_or_else(|| bad(format!("no segment '{name}'")))?;
+        let head = found["version"].as_i64().unwrap_or(0);
+        let target = version.map_or(head, i64::from);
+        let author = found["versions"]
+            .as_array()
+            .and_then(|vs| vs.iter().find(|v| v["version"] == target))
+            .and_then(|v| v["created_by"].as_str())
+            .ok_or_else(|| bad(format!("version {target}: no such version")))?
+            .to_owned();
+        if strict && author == reviewer {
+            return Err(Diagnostic::invalid(
+                "segment",
+                "a second person must review this version: the person who wrote it cannot (CDP_REQUIRE_SECOND_APPROVER)",
+            )
+            .with_code("PLAT-API-403"));
+        }
+        let s = self.s().to_owned();
+        let target32 = i32::try_from(target).unwrap_or(0);
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {s}.segment_reviews (workspace, segment, version, reviewer, note)
+                     VALUES ($1, $2, $3, $4, $5)
+                     ON CONFLICT (workspace, segment, version, reviewer) DO UPDATE SET note = $5, reviewed_at = now()"
+                ),
+                &[&workspace, &name, &target32, &reviewer, &note],
+            )
+            .map_err(|e| db_error("review segment", &e))?;
+        Ok(json!({"segment": name, "version": target, "reviewer": reviewer, "author": author}))
+    }
+
+    /// The reviews of a segment's versions, newest first, and whether the version that would be
+    /// published (the newest when `version` is `None`) has one from someone other than its author.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for an unknown version; a database diagnostic.
+    pub fn segment_reviews(
+        &mut self,
+        workspace: &str,
+        name: &str,
+        version: Option<i32>,
+    ) -> Result<Option<Value>, Diagnostic> {
+        let Some(found) = self.segment(workspace, name)? else {
+            return Ok(None);
+        };
+        let target = version.map_or_else(|| found["version"].as_i64().unwrap_or(0), i64::from);
+        let author = found["versions"]
+            .as_array()
+            .and_then(|vs| vs.iter().find(|v| v["version"] == target))
+            .and_then(|v| v["created_by"].as_str())
+            .ok_or_else(|| bad(format!("version {target}: no such version")))?
+            .to_owned();
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT version, reviewer, note, reviewed_at FROM {s}.segment_reviews
+                     WHERE workspace = $1 AND segment = $2 ORDER BY reviewed_at DESC LIMIT 50"
+                ),
+                &[&workspace, &name],
+            )
+            .map_err(|e| db_error("read reviews", &e))?;
+        let reviews: Vec<Value> = rows
+            .iter()
+            .map(|r| {
+                json!({
+                    "version": r.get::<_, i32>(0), "reviewer": r.get::<_, String>(1),
+                    "note": r.get::<_, Option<String>>(2),
+                    "at": r.get::<_, DateTime<Utc>>(3).to_rfc3339(),
+                })
+            })
+            .collect();
+        let reviewed = reviews
+            .iter()
+            .any(|r| r["version"] == target && r["reviewer"] != author.as_str());
+        Ok(Some(json!({
+            "version": target, "author": author, "reviewed": reviewed, "reviews": reviews,
+        })))
+    }
+
     /// Records the segment as it is now.
     ///
     /// # Errors

@@ -48,6 +48,7 @@ impl Control {
         description: Option<&str>,
         audience: Option<(&str, &str)>,
         add: bool,
+        publish: bool,
     ) -> Result<Value, Diagnostic> {
         // Adding to an existing segment widens it: the new selection is OR-ed into what it
         // already holds (E23-6). A selection already inside it changes nothing.
@@ -76,6 +77,14 @@ impl Control {
             self.put_segment(workspace, segment, actor, description, &definition)?
                 .1
         };
+        // Where a second person must review a version first, the selection is saved and left for
+        // review: nothing goes live and no audience is made from a segment that is not live.
+        if !publish {
+            return Ok(json!({
+                "matched": matched, "segment": segment, "segment_created": created,
+                "evaluated": null, "audience": null, "needs_review": true,
+            }));
+        }
         self.publish_segment(workspace, segment, actor, None)?;
         let evaluated = self.evaluate_segment(workspace, segment)?;
         let audience = match audience {
