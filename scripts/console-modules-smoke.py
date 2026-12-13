@@ -275,6 +275,11 @@ def main():
         page.get_by_text("Masked again.").wait_for(timeout=15000)
         check(True, "customer: revealed data is masked again after the timer")
 
+        # Change history: the profile tab lists what changed, with no personal value.
+        open_page("customer/smoke1", "h3:text-is('Change history')")
+        page.get_by_text("profile created").first.wait_for(timeout=15000)
+        check(True, "customer: the profile tab lists its change history")
+
         # Reprocess: the button reads the open failed records of a source again from it.
         open_page("quality/crm", "button:has-text('Reprocess from source')")
         page.click("button:has-text('Reprocess from source')")

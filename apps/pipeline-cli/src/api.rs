@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 135] = [
+pub const ROUTES: [Route; 136] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -367,6 +367,7 @@ pub const ROUTES: [Route; 135] = [
         Permission::CustomerWrite,
         Some("consent.change"),
     ),
+    route("get", "/v1/customers/{id}/changes", Permission::Read, None),
     route(
         "get",
         "/v1/customers/{id}/aggregate",
@@ -818,6 +819,7 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/customers/{id}/identity", get(customer_identity))
         .route("/v1/customers/{id}/aggregate", get(customer_aggregate))
+        .route("/v1/customers/{id}/changes", get(customer_changes))
         .route("/v1/customers/{id}/identity/graph", get(customer_graph))
         .route("/v1/segments", get(list_segments))
         .route("/v1/segments/{name}", get(get_segment).put(put_segment))
@@ -2716,6 +2718,28 @@ async fn set_consent(
 }
 
 /// One customer with where each attribute came from (E24-1).
+/// What changed on a customer and when (E24-1). Personal attributes show only that they changed.
+async fn customer_changes(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(50);
+    let found = with_control(&state, {
+        let id = id.clone();
+        move |c| c.profile_changes(&workspace, &id, limit)
+    })
+    .await?;
+    found
+        .map(|changes| ok(json!({ "changes": changes })))
+        .ok_or_else(|| {
+            Diagnostic::invalid("customer", format!("no customer '{id}'"))
+                .with_code("PLAT-CTL-003")
+                .into()
+        })
+}
+
 async fn customer_aggregate(
     State(state): State<Shared>,
     Path(id): Path<String>,

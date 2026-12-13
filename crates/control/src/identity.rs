@@ -658,6 +658,49 @@ impl Control {
         })))
     }
 
+    /// What changed on a profile and when, newest first: an open attribute with its old and new
+    /// value, a personal one only as changed (E24-1). Follows merged ids, so the history of a
+    /// profile that was absorbed stays with the one that absorbed it.
+    ///
+    /// # Errors
+    /// A bad workspace; a database diagnostic.
+    pub fn profile_changes(
+        &mut self,
+        workspace: &str,
+        id: &str,
+        limit: i64,
+    ) -> Result<Option<Vec<Value>>, Diagnostic> {
+        let Some(profile) = self.profile(workspace, id)? else {
+            return Ok(None);
+        };
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT id, profile_id, version, at, changes FROM {s}.profile_changes
+                     WHERE workspace = $1
+                       AND (profile_id = $2 OR profile_id IN (SELECT alias_id FROM {s}.profile_aliases WHERE workspace = $1 AND profile_id = $2))
+                     ORDER BY at DESC, id DESC LIMIT $3"
+                ),
+                &[&workspace, &profile.id, &limit.clamp(1, 200)],
+            )
+            .map_err(|e| db_error("read profile changes", &e))?;
+        Ok(Some(
+            rows.iter()
+                .map(|r| {
+                    let at: chrono::DateTime<chrono::Utc> = r.get(3);
+                    json!({
+                        "profile_id": r.get::<_, String>(1),
+                        "version": r.get::<_, i32>(2),
+                        "at": at.to_rfc3339(),
+                        "changes": r.get::<_, Value>(4),
+                    })
+                })
+                .collect(),
+        ))
+    }
+
     /// The run that last loaded each of a profile's source records, where one is known.
     fn record_runs(
         &mut self,
