@@ -3514,6 +3514,7 @@ async fn suggest_mapping(
     Ok(with_detail(ok(out), format!("{detail}: {links} suggested")))
 }
 
+#[allow(clippy::too_many_lines)] // one request, read top to bottom
 async fn plan_ingestion(
     State(state): State<Shared>,
     Path(name): Path<String>,
