@@ -712,49 +712,114 @@ async function customersView() {
   const status = h('p', { class: 'mute', id: 'result-status' });
   const savedBox = h('div', {});
 
-  const filterOf = () => {
-    const parts = state.conditions.filter((c) => c.field && (c.op === 'is_null' || c.value !== '')).map((c) => ({ field: c.field, op: c.op, value: explorerValue(kinds[c.field].type, c.op, c.value) }));
-    return parts.length === 0 ? null : parts.length === 1 ? parts[0] : { [state.mode]: parts };
+  // A condition is {field, op, value}; a group is {group: true, mode, items} and can hold both (E23-4).
+  const buildFilter = (mode, items) => {
+    const parts = items.map((c) => (c.group ? buildFilter(c.mode, c.items)
+      : (c.field && (c.op === 'is_null' || c.value !== '') ? { field: c.field, op: c.op, value: explorerValue(kinds[c.field].type, c.op, c.value) } : null))).filter((x) => x);
+    return parts.length === 0 ? null : parts.length === 1 ? parts[0] : { [mode]: parts };
+  };
+  const filterOf = () => buildFilter(state.mode, state.conditions);
+  // The other way: a saved filter back into builder items.
+  const parseFilter = (f) => {
+    if (!f) return [];
+    const list = f.and || f.or;
+    if (!list) return kinds[f.field] ? [{ field: f.field, op: f.op, value: Array.isArray(f.value) ? f.value.join(', ') : String(f.value) }] : [];
+    return list.map((c) => (c.and || c.or ? { group: true, mode: c.or ? 'or' : 'and', items: parseFilter(c) } : parseFilter(c)[0])).filter((x) => x);
   };
   const definition = () => ({ filter: filterOf(), sort: state.sort.field === 'profile_id' && state.sort.direction === 'asc' ? null : state.sort });
 
+  const conditionRow = (c, list, i) => {
+    const kind = kinds[c.field].type;
+    const field = h('select', { 'aria-label': 'Field' }, model.map((a) => h('option', { value: a.name, selected: a.name === c.field }, a.name + (a.classification === 'pii' ? ' (personal)' : ''))));
+    field.addEventListener('change', () => { c.field = field.value; c.op = EXPLORER_OPS[kinds[c.field].type][0][0]; c.value = ''; paintConditions(); });
+    const piiOnly = kinds[c.field].classification === 'pii';
+    const ops = EXPLORER_OPS[kind].filter(([o]) => !piiOnly || o === 'is_null');
+    if (!ops.some(([o]) => o === c.op)) c.op = ops[0][0];
+    const op = h('select', { 'aria-label': 'Operator' }, ops.map(([o, label]) => h('option', { value: o, selected: o === c.op }, label)));
+    op.addEventListener('change', () => { c.op = op.value; if (c.op === 'is_null') c.value = 'true'; paintConditions(); });
+    const value = c.op === 'is_null'
+      ? h('select', { 'aria-label': 'Value' }, [['true', 'yes'], ['false', 'no']].map(([v, l]) => h('option', { value: v, selected: v === (c.value || 'true') }, l)))
+      : kind === 'bool'
+        ? h('select', { 'aria-label': 'Value' }, [['true', 'true'], ['false', 'false']].map(([v, l]) => h('option', { value: v, selected: v === (c.value || 'true') }, l)))
+        : h('input', { type: kind === 'number' ? 'number' : 'text', value: c.value, placeholder: c.op === 'in' ? 'a, b, c' : 'value', 'aria-label': 'Value' });
+    if (c.op === 'is_null' && !c.value) c.value = 'true';
+    if (kind === 'bool' && c.op !== 'is_null' && !c.value) c.value = 'true';
+    value.addEventListener('input', () => { c.value = value.value; });
+    value.addEventListener('change', () => { c.value = value.value; });
+    return h('div', { class: 'row' }, field, op, value, h('button', { onclick: () => { list.splice(i, 1); paintConditions(); } }, 'Remove'));
+  };
+  // A group nests up to three levels deep: all of / any of its conditions and groups.
+  const groupBox = (g, list, i, depth) => {
+    const mode = h('select', { 'aria-label': 'Group match' }, [['and', 'All of these'], ['or', 'Any of these']].map(([v, l]) => h('option', { value: v, selected: v === g.mode }, l)));
+    mode.addEventListener('change', () => { g.mode = mode.value; });
+    return h('div', { class: 'pn', 'data-group': depth }, h('div', { class: 'pb' },
+      h('div', { class: 'row' }, h('b', {}, 'Group'), mode,
+        h('button', { onclick: () => { g.items.push({ field: 'country', op: 'eq', value: '' }); paintConditions(); } }, 'Add to group'),
+        depth < 3 ? h('button', { onclick: () => { g.items.push({ group: true, mode: 'or', items: [] }); paintConditions(); } }, 'Add a group inside') : null,
+        h('button', { onclick: () => { list.splice(i, 1); paintConditions(); } }, 'Remove group')),
+      ...g.items.map((c, k) => (c.group ? groupBox(c, g.items, k, depth + 1) : conditionRow(c, g.items, k)))));
+  };
   const paintConditions = () => {
-    condBox.replaceChildren(...state.conditions.map((c, i) => {
-      const kind = kinds[c.field].type;
-      const field = h('select', { 'aria-label': 'Field' }, model.map((a) => h('option', { value: a.name, selected: a.name === c.field }, a.name + (a.classification === 'pii' ? ' (personal)' : ''))));
-      field.addEventListener('change', () => { c.field = field.value; c.op = EXPLORER_OPS[kinds[c.field].type][0][0]; c.value = ''; paintConditions(); });
-      const piiOnly = kinds[c.field].classification === 'pii';
-      const ops = EXPLORER_OPS[kind].filter(([o]) => !piiOnly || o === 'is_null');
-      if (!ops.some(([o]) => o === c.op)) c.op = ops[0][0];
-      const op = h('select', { 'aria-label': 'Operator' }, ops.map(([o, label]) => h('option', { value: o, selected: o === c.op }, label)));
-      op.addEventListener('change', () => { c.op = op.value; if (c.op === 'is_null') c.value = 'true'; paintConditions(); });
-      const value = c.op === 'is_null'
-        ? h('select', { 'aria-label': 'Value' }, [['true', 'yes'], ['false', 'no']].map(([v, l]) => h('option', { value: v, selected: v === (c.value || 'true') }, l)))
-        : kind === 'bool'
-          ? h('select', { 'aria-label': 'Value' }, [['true', 'true'], ['false', 'false']].map(([v, l]) => h('option', { value: v, selected: v === (c.value || 'true') }, l)))
-          : h('input', { type: kind === 'number' ? 'number' : 'text', value: c.value, placeholder: c.op === 'in' ? 'a, b, c' : 'value', 'aria-label': 'Value' });
-      if (c.op === 'is_null' && !c.value) c.value = 'true';
-      if (kind === 'bool' && c.op !== 'is_null' && !c.value) c.value = 'true';
-      value.addEventListener('input', () => { c.value = value.value; });
-      value.addEventListener('change', () => { c.value = value.value; });
-      return h('div', { class: 'row' }, field, op, value, h('button', { onclick: () => { state.conditions.splice(i, 1); paintConditions(); } }, 'Remove'));
-    }));
+    condBox.replaceChildren(...state.conditions.map((c, i) => (c.group ? groupBox(c, state.conditions, i, 1) : conditionRow(c, state.conditions, i))));
   };
 
+  // Only the rows in view are in the page (E23-4): a fixed row height, a scroll box, and a spacer
+  // above and below stand in for the rest. A short list is drawn whole. The next page loads
+  // by itself when the end is near; "Load more" stays for keyboard use.
+  const ROW = 34;
+  const BOX = 440;
+  let scroller = null;
+  const drawWindow = () => {
+    const cols = state.columns;
+    const total = state.rows.length;
+    const top = scroller.scrollTop;
+    const first = Math.max(0, Math.floor(top / ROW) - 8);
+    const last = Math.min(total, Math.ceil((top + BOX) / ROW) + 8);
+    const body = scroller.querySelector('tbody');
+    const rows = state.rows.slice(first, last).map((p) => {
+      const cells = [p.id].concat(cols.map((c) => (p.attributes[c] === undefined ? '' : String(p.attributes[c]))));
+      const tr = h('tr', { class: 'click', style: 'height:' + ROW + 'px' }, cells.map((c, i) => h('td', { 'data-l': i === 0 ? 'ID' : cols[i - 1] }, c)));
+      tr.tabIndex = 0;
+      tr.addEventListener('click', () => { location.hash = '#/customer/' + encodeURIComponent(p.id); });
+      tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') location.hash = '#/customer/' + encodeURIComponent(p.id); });
+      return tr;
+    });
+    const spacer = (px) => (px > 0 ? [h('tr', { class: 'vspace', 'aria-hidden': 'true', style: 'height:' + px + 'px' })] : []);
+    body.replaceChildren(...spacer(first * ROW), ...rows, ...spacer((total - last) * ROW));
+    if (state.cursor && !state.loading && last >= total - 20) fetchPage(false);
+  };
   const paintResults = () => {
     const cols = state.columns;
-    out.replaceChildren(state.rows.length
-      ? table(['ID'].concat(cols), state.rows.map((p) => ({ name: p.id, cells: [p.id].concat(cols.map((c) => (p.attributes[c] === undefined ? '' : String(p.attributes[c])))) })), (r) => { location.hash = '#/customer/' + encodeURIComponent(r.name); })
-      : h('div', { class: 'empty' }, 'No customers match.'));
-    status.textContent = state.rows.length + ' shown' + (state.total === null ? '' : ' of ' + n(state.total))
+    if (!state.rows.length) {
+      scroller = null;
+      out.replaceChildren(h('div', { class: 'empty' }, 'No customers match.'));
+    } else if (!state.cursor && state.rows.length <= 100) {
+      scroller = null;
+      out.replaceChildren(table(['ID'].concat(cols), state.rows.map((p) => ({ name: p.id, cells: [p.id].concat(cols.map((c) => (p.attributes[c] === undefined ? '' : String(p.attributes[c])))) })), (r) => { location.hash = '#/customer/' + encodeURIComponent(r.name); }));
+    } else {
+      const keep = scroller ? scroller.scrollTop : 0;
+      if (scroller && scroller.isConnected && scroller.dataset.cols === cols.join(',')) { drawWindow(); statusLine(); return; }
+      scroller = h('div', { class: 'twrap', style: 'max-height:' + BOX + 'px;overflow-y:auto', 'data-virtual': 'true', 'data-cols': cols.join(',') },
+        h('table', { class: 'rt' }, h('thead', {}, h('tr', {}, ['ID'].concat(cols).map((x) => h('th', {}, x)))), h('tbody', {})));
+      scroller.addEventListener('scroll', drawWindow);
+      out.replaceChildren(h('div', { class: 'pn' }, scroller));
+      scroller.scrollTop = keep;
+      drawWindow();
+    }
+    statusLine();
+  };
+  const statusLine = () => {
+    status.textContent = n(state.rows.length) + ' loaded' + (state.total === null ? '' : ' of ' + n(state.total))
       + (state.slow && state.slow.length ? ' · slow: ' + state.slow.join(', ') + (can('admin') ? ' not indexed (index it on the Data Model page)' : ' not indexed (ask an administrator to index it)') : '');
     more.style.display = state.cursor ? '' : 'none';
   };
 
   const fetchPage = async (reset) => {
-    if (reset) { state.cursor = null; state.rows = []; }
+    if (reset) { state.cursor = null; state.rows = []; scroller = null; }
+    if (state.loading) return;
+    state.loading = true;
     try {
-      const body = { filter: filterOf(), sort: state.sort, limit: 50, count: reset };
+      const body = { filter: filterOf(), sort: state.sort, limit: reset ? 50 : 200, count: reset };
       if (!reset) body.cursor = state.cursor;
       const page = await post(ws('/v1/customers/search'), JSON.stringify(body));
       state.rows = state.rows.concat(page.profiles);
@@ -763,6 +828,7 @@ async function customersView() {
       state.slow = page.unindexed || [];
       paintResults();
     } catch (e) { out.replaceChildren(h('div', { class: 'error' }, e.message)); status.textContent = ''; more.style.display = 'none'; }
+    state.loading = false;
   };
 
   const more = h('button', { onclick: () => fetchPage(false) }, 'Load more');
@@ -779,6 +845,7 @@ async function customersView() {
   const modePick = h('select', { 'aria-label': 'Match' }, [['and', 'Match all conditions'], ['or', 'Match any condition']].map(([v, l]) => h('option', { value: v }, l)));
   modePick.addEventListener('change', () => { state.mode = modePick.value; });
   const addCondition = h('button', { onclick: () => { state.conditions.push({ field: 'country', op: 'eq', value: '' }); paintConditions(); } }, 'Add condition');
+  const addGroup = h('button', { onclick: () => { state.conditions.push({ group: true, mode: 'or', items: [{ field: 'country', op: 'eq', value: '' }] }); paintConditions(); } }, 'Add a group');
   const run = h('button', { class: 'primary', onclick: () => fetchPage(true) }, 'Search');
 
   const nameBox = h('input', { type: 'text', maxlength: '64', placeholder: 'search-name', 'aria-label': 'Save as' });
@@ -790,8 +857,7 @@ async function customersView() {
       const d = s.definition;
       state.mode = d.filter && d.filter.or ? 'or' : 'and';
       modePick.value = state.mode;
-      const f = d.filter ? (d.filter.and || d.filter.or || [d.filter]) : [];
-      state.conditions = f.filter((c) => kinds[c.field]).map((c) => ({ field: c.field, op: c.op, value: Array.isArray(c.value) ? c.value.join(', ') : String(c.value) }));
+      state.conditions = parseFilter(d.filter);
       state.sort = d.sort || { field: 'profile_id', direction: 'asc' };
       sortField.value = state.sort.field; sortDir.value = state.sort.direction;
       paintConditions(); fetchPage(true);
@@ -829,7 +895,7 @@ async function customersView() {
 
   view.replaceChildren(h('h1', {}, 'Customer Explorer'),
     h('p', { class: 'lead' }, 'Find customers by what you know about them. Personal data stays masked, and personal fields can only be tested for being empty.'),
-    h('div', { class: 'pn' }, h('h3', {}, 'Filter'), h('div', { class: 'pb' }, condBox, h('div', { class: 'row' }, addCondition, modePick))),
+    h('div', { class: 'pn' }, h('h3', {}, 'Filter'), h('div', { class: 'pb' }, condBox, h('div', { class: 'row' }, addCondition, addGroup, modePick))),
     h('div', { class: 'pn' }, h('h3', {}, 'Sort and columns'), h('div', { class: 'pb' }, h('div', { class: 'row' }, sortField, sortDir, run), colBox)),
     h('div', { class: 'pn' }, h('h3', {}, 'Saved searches'), h('div', { class: 'pb' }, savedBox,
       engineer ? h('div', { class: 'row' }, nameBox, h('label', { class: 'mute' }, shareBox, ' share'), save, saveMsg) : h('p', { class: 'mute' }, 'Saving a search needs the engineer role.'))),

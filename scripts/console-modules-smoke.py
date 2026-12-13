@@ -385,6 +385,62 @@ def main():
         check("draft" in view.locator("tbody tr").first.inner_text().lower(),
               "audiences: a refused sync shows as a failed run with its reason")
 
+
+        # Customer Explorer: 10,000 rows scroll without 10,000 rows in the page, and groups nest.
+        schema = os.environ["SMOKE_SCHEMA"]
+        subprocess.run(["psql", os.environ["SMOKE_PG_URL"], "-v", "ON_ERROR_STOP=1", "-q", "-c",
+            "SELECT set_config('cdp.workspace', 'default', false);\n"
+            f"INSERT INTO {schema}.customer_profiles (workspace, profile_id, attributes) "
+            "SELECT 'default', 'vbulk' || lpad(g::text, 5, '0'), jsonb_build_object('city', 'Vbulk', 'country', 'IN', 'lifetime_value', g) "
+            "FROM generate_series(1, 10000) g;"], check=True)
+        open_page("customers", "button:has-text('Add condition')")
+        page.click("button:has-text('Add condition')")
+        page.select_option("select[aria-label='Field']", "city")
+        page.fill("input[aria-label='Value']", "Vbulk")
+        page.get_by_role("button", name="Search", exact=True).click()
+        page.wait_for_selector("[data-virtual='true']", timeout=15000)
+        in_page = page.locator("[data-virtual='true'] tbody tr:not(.vspace)").count()
+        check(0 < in_page < 150, f"explorer: a 10,000-row result draws only the rows in view ({in_page})")
+        # Scrolling to the end pulls the later pages in on its own.
+        for _ in range(60):
+            page.evaluate("() => { const b = document.querySelector('[data-virtual=true]'); b.scrollTop = b.scrollHeight; }")
+            page.wait_for_timeout(250)
+            if "10,000 loaded" in page.locator("#result-status").inner_text():
+                break
+        check("10,000 loaded" in page.locator("#result-status").inner_text(),
+              "explorer: scrolling loads all 10,000 rows (" + page.locator("#result-status").inner_text() + ")")
+        page.evaluate("() => { const b = document.querySelector('[data-virtual=true]'); b.scrollTop = b.scrollHeight; }")
+        page.wait_for_timeout(400)
+        last = page.locator("[data-virtual='true'] tbody tr:not(.vspace)").last.inner_text()
+        check("vbulk10000" in last, f"explorer: the last row is reachable ({last[:20]!r})")
+        check(page.locator("[data-virtual='true'] tbody tr:not(.vspace)").count() < 150,
+              "explorer: still only the rows in view at the end")
+
+        # A nested group: city = Pune AND (loyalty... any of two countries) is built, searched and saved.
+        open_page("customers", "button:has-text('Add condition')")
+        page.click("button:has-text('Add condition')")
+        page.select_option("select[aria-label='Field']", "city")
+        page.fill("input[aria-label='Value']", "Vbulk")
+        page.click("button:has-text('Add a group')")
+        page.wait_for_selector("[data-group='1']", timeout=5000)
+        group = page.locator("[data-group='1']")
+        group.locator("select[aria-label='Field']").first.select_option("country")
+        group.locator("input[aria-label='Value']").first.fill("NO")
+        group.get_by_role("button", name="Add to group").click()
+        group.locator("select[aria-label='Field']").nth(1).select_option("country")
+        group.locator("input[aria-label='Value']").nth(1).fill("IN")
+        page.get_by_role("button", name="Search", exact=True).click()
+        page.wait_for_function("() => /of 10,000/.test(document.querySelector('#result-status').innerText)", timeout=15000)
+        check(True, "explorer: city = Vbulk AND (country = NO OR country = IN) finds all 10,000")
+        page.fill("input[aria-label='Save as']", "nested-search")
+        page.click("button:has-text('Save search')")
+        page.get_by_text("Saved.").wait_for(timeout=15000)
+        open_page("customers", "button:has-text('Add condition')")
+        page.get_by_role("button", name="nested-search").click()
+        page.wait_for_selector("[data-group='1']", timeout=15000)
+        check(page.locator("[data-group='1'] select[aria-label='Field']").count() == 2,
+              "explorer: a saved search with a group opens as a group again")
+
         browser.close()
         if problems:
             raise SystemExit("script errors on the pages:\n" + "\n".join(problems))
