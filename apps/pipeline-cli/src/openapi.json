@@ -3242,7 +3242,7 @@
           "sources"
         ],
         "x-required-role": "engineer",
-        "description": "Requires the engineer role. Creates the landing table and returns a platform/v2 pipeline (YAML) to register and run like any other. Only PostgreSQL sources with a configured table so far. Uses the body's mapping (saved as a version) or a stored one, and records that the version was used.",
+        "description": "Requires the engineer role. Creates the landing table and returns a platform/v2 pipeline (YAML) to register and run like any other. Only PostgreSQL sources with a configured table so far. Uses the body's mapping (saved as a version) or a stored one, and records that the version was used. Body may add register (true) to register the generated pipeline and schedule ({cron, timezone}, needs register) to make it scheduled.",
         "parameters": [
           {
             "name": "name",

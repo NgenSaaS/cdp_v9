@@ -3514,6 +3514,7 @@ async fn suggest_mapping(
     Ok(with_detail(ok(out), format!("{detail}: {links} suggested")))
 }
 
+#[allow(clippy::too_many_lines)] // one request, read top to bottom
 async fn plan_ingestion(
     State(state): State<Shared>,
     Path(name): Path<String>,
@@ -3543,10 +3544,25 @@ async fn plan_ingestion(
         .and_then(Value::as_str)
         .unwrap_or("cdp-control")
         .to_owned();
+    // `{"register": true}` also puts the pipeline in the registry; `{"schedule": {"cron": ...}}`
+    // makes it a scheduled pipeline (E19-1), so the scheduler runs it with no CLI step.
+    let register_it = document
+        .get("register")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let schedule = document.get("schedule").filter(|v| !v.is_null()).cloned();
+    if schedule.is_some() && !register_it {
+        return Err(Diagnostic::invalid(
+            "schedule",
+            "a schedule needs \"register\": true: only a registered pipeline is scheduled",
+        )
+        .with_code("PLAT-ING-001")
+        .into());
+    }
     let workspace = workspace(params.workspace);
     let state2 = state.clone();
     let ws_name = workspace.clone();
-    let (pipeline, table, version) = blocking({
+    let (mut pipeline, table, version) = blocking({
         let name = name.clone();
         move || {
             let source = state2
@@ -3610,13 +3626,40 @@ async fn plan_ingestion(
         }
     })
     .await?;
+    if let Some(schedule) = schedule {
+        pipeline["spec"]["lifecycle"] = json!("scheduled");
+        pipeline["spec"]["schedule"] = schedule;
+    }
     let yaml = serde_yaml_ng::to_string(&pipeline).map_err(|e| {
         ApiError::from(Diagnostic::invalid("ingestion", e.to_string()).with_code("PLAT-ING-001"))
     })?;
-    Ok(with_detail(
-        ok(json!({ "pipeline": yaml, "landing_table": table, "mapping_version": version })),
-        format!("{ws_name}/{name} mapping v{version}"),
-    ))
+    let mut answer =
+        json!({ "pipeline": yaml, "landing_table": table, "mapping_version": version });
+    let mut detail = format!("{ws_name}/{name} mapping v{version}");
+    if register_it {
+        let parsed = blocking({
+            let yaml = yaml.clone();
+            move || crate::validate_yaml(&yaml).map_err(ApiError::from)
+        })
+        .await?;
+        let registered = with_control(&state, move |c| {
+            c.register(&parsed, &yaml, chrono::Utc::now())
+        })
+        .await?;
+        let _ = write!(
+            detail,
+            ", registered {} v{}{}",
+            registered.name,
+            registered.version,
+            if registered.changed {
+                ""
+            } else {
+                " (unchanged)"
+            }
+        );
+        answer["registered"] = views::registered(&registered);
+    }
+    Ok(with_detail(ok(answer), detail))
 }
 
 async fn promote_ingestion(
