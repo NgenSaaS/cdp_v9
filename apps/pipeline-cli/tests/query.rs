@@ -276,6 +276,35 @@ fn search_pages_in_a_stable_order_with_nulls_and_ties() {
     assert_eq!((page.profiles.len(), page.total), (2, Some(8)));
     assert_eq!(sorted_ids(&mut c, &asc, Some(&f), 3).len(), 8);
 
+    // The start of an id finds profiles; % and _ are literal; nothing else rides along.
+    let by_prefix = |c: &mut Control, text: &str| {
+        c.search_customers(
+            "acme",
+            Some(&json!({"id_starts_with": text})),
+            &by_id,
+            50,
+            None,
+            true,
+        )
+    };
+    let two = by_prefix(&mut c, "p00").unwrap();
+    assert_eq!(two.total, Some(1));
+    assert!(by_prefix(&mut c, "p").unwrap().total.unwrap() >= 20);
+    assert_eq!(by_prefix(&mut c, "p%").unwrap().total, Some(0));
+    assert_eq!(by_prefix(&mut c, "nobody").unwrap().total, Some(0));
+    assert!(by_prefix(&mut c, "").is_err());
+    assert!(
+        c.search_customers(
+            "acme",
+            Some(&json!({"id_starts_with": "p", "field": "city"})),
+            &by_id,
+            5,
+            None,
+            false
+        )
+        .is_err()
+    );
+
     // A cursor belongs to its sort; nonsense is refused; PII cannot be sorted on.
     let first = c
         .search_customers("acme", None, &asc, 2, None, false)

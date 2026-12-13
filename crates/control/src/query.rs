@@ -277,6 +277,15 @@ fn leaf(obj: &serde_json::Map<String, Value>, ctx: &mut Ctx) -> Result<String, D
             Err(invalid("a behaviour condition has only an 'event' key"))
         };
     }
+    if let Some(spec) = obj.get("id_starts_with") {
+        // The start of a profile id (the jump palette): an id is not personal data.
+        let prefix = spec
+            .as_str()
+            .filter(|t| !t.is_empty() && t.len() <= 128 && obj.len() == 1)
+            .ok_or_else(|| invalid("id_starts_with takes a non-empty text and nothing else"))?;
+        let p = ctx.bind(Param::Text(format!("{}%", like_escape(prefix))), "text");
+        return Ok(format!("profile_id LIKE {p} ESCAPE '\\'"));
+    }
     if let Some(spec) = obj.get("consent") {
         return if obj.len() == 1 {
             consent_leaf(spec, ctx)
