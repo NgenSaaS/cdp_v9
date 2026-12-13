@@ -70,7 +70,7 @@ impl Event {
     }
 }
 
-pub(crate) fn valid_kind(kind: &str) -> bool {
+pub fn valid_kind(kind: &str) -> bool {
     !kind.is_empty()
         && kind.len() <= 64
         && kind.bytes().all(|b| {

@@ -25,6 +25,17 @@ pub struct WriteKey {
     pub id: String,
     pub workspace: String,
     pub rate_per_sec: i32,
+    /// The event types this key may send; empty means any.
+    pub kinds: Vec<String>,
+}
+
+/// What a new key may do.
+#[derive(Clone, Debug)]
+pub struct KeyScope<'a> {
+    pub name: &'a str,
+    pub rate_per_sec: i32,
+    /// Event types it may send; empty means any.
+    pub kinds: &'a [String],
 }
 
 impl Control {
@@ -37,10 +48,13 @@ impl Control {
         workspace: &str,
         id: &str,
         key_hash: &str,
-        name: &str,
-        rate_per_sec: i32,
+        scope: &KeyScope<'_>,
         created_by: &str,
     ) -> Result<(), Diagnostic> {
+        let (name, rate_per_sec) = (scope.name, scope.rate_per_sec);
+        if scope.kinds.len() > 50 || scope.kinds.iter().any(|k| !crate::events::valid_kind(k)) {
+            return Err(bad("kinds: up to 50 valid event types"));
+        }
         if !valid_workspace(workspace) {
             return Err(bad("workspace: use lower-case letters, digits, '-' or '_'"));
         }
@@ -53,8 +67,8 @@ impl Control {
         let s = self.s().to_owned();
         self.client
             .execute(
-                &format!("INSERT INTO {s}.write_keys (id, workspace, key_hash, name, rate_per_sec, created_by) VALUES ($1, $2, $3, $4, $5, $6)"),
-                &[&id, &workspace, &key_hash, &name, &rate_per_sec, &created_by],
+                &format!("INSERT INTO {s}.write_keys (id, workspace, key_hash, name, rate_per_sec, created_by, kinds) VALUES ($1, $2, $3, $4, $5, $6, $7)"),
+                &[&id, &workspace, &key_hash, &name, &rate_per_sec, &created_by, &scope.kinds],
             )
             .map(|_| ())
             .map_err(|e| db_error("create write key", &e))
@@ -69,7 +83,7 @@ impl Control {
         let row = self
             .client
             .query_opt(
-                &format!("SELECT id, workspace, rate_per_sec FROM {s}.write_keys WHERE key_hash = $1 AND revoked_at IS NULL"),
+                &format!("SELECT id, workspace, rate_per_sec, kinds FROM {s}.write_keys WHERE key_hash = $1 AND revoked_at IS NULL"),
                 &[&key_hash],
             )
             .map_err(|e| db_error("look up write key", &e))?;
@@ -77,6 +91,7 @@ impl Control {
             id: r.get(0),
             workspace: r.get(1),
             rate_per_sec: r.get(2),
+            kinds: r.get(3),
         }))
     }
 
@@ -92,7 +107,7 @@ impl Control {
         let rows = self
             .client
             .query(
-                &format!("SELECT id, name, rate_per_sec, created_at, created_by, revoked_at FROM {s}.write_keys WHERE workspace = $1 ORDER BY created_at DESC, id"),
+                &format!("SELECT id, name, rate_per_sec, created_at, created_by, revoked_at, kinds FROM {s}.write_keys WHERE workspace = $1 ORDER BY created_at DESC, id"),
                 &[&workspace],
             )
             .map_err(|e| db_error("list write keys", &e))?;
@@ -106,6 +121,7 @@ impl Control {
                     "created_at": r.get::<_, chrono::DateTime<chrono::Utc>>(3).to_rfc3339(),
                     "created_by": r.get::<_, String>(4),
                     "revoked_at": r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(5).map(|t| t.to_rfc3339()),
+                    "kinds": r.get::<_, Vec<String>>(6),
                 })
             })
             .collect())

@@ -993,6 +993,7 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
             subject: "local".into(),
             role: Role::Admin,
             workspace: None,
+            kinds: Vec::new(),
         });
     }
     let presented = headers
@@ -1013,6 +1014,7 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
             subject: "token".into(),
             role: Role::Admin,
             workspace: None,
+            kinds: Vec::new(),
         });
     }
     if let Some(token) = &state.metrics_token
@@ -1022,6 +1024,7 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
             subject: "metrics".into(),
             role: Role::Scraper,
             workspace: None,
+            kinds: Vec::new(),
         });
     }
     if presented.starts_with(WRITE_KEY_PREFIX) {
@@ -1103,6 +1106,7 @@ async fn write_key_principal(state: &Shared, presented: &str) -> Result<Principa
         subject: format!("writekey:{}", key.id),
         role: Role::Collector,
         workspace: Some(key.workspace),
+        kinds: key.kinds,
     })
 }
 
@@ -2237,6 +2241,22 @@ async fn append_events(
         }
         workspace.clone_from(only);
         let key_id = principal.subject.trim_start_matches("writekey:").to_owned();
+        let allowed = &principal.kinds;
+        if let Some(bad_kind) = events
+            .iter()
+            .find(|e| !allowed.is_empty() && !allowed.contains(&e.kind))
+        {
+            return Err(Diagnostic::invalid(
+                "type",
+                format!(
+                    "this write key may not send '{}' events (allowed: {})",
+                    bad_kind.kind,
+                    allowed.join(", ")
+                ),
+            )
+            .with_code("PLAT-API-403")
+            .into());
+        }
         let rate = state
             .keys
             .lock()
@@ -3820,6 +3840,13 @@ async fn create_write_key(
         .get("rate_per_sec")
         .and_then(Value::as_i64)
         .map_or(1000, |r| i32::try_from(r).unwrap_or(i32::MAX));
+    let kinds: Vec<String> = document
+        .get("kinds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
     let mut random = [0_u8; 24];
     getrandom::fill(&mut random).map_err(|e| {
         Diagnostic::invalid("write_key", format!("no source of randomness: {e}"))
@@ -3833,11 +3860,26 @@ async fn create_write_key(
     let key = format!("{WRITE_KEY_PREFIX}{id}_{}", &secret[8..]);
     let hash = hash_key(&key);
     let workspace = workspace(params.workspace);
-    let detail = format!("{workspace}: key {id} ({name}), {rate}/s");
+    let detail = format!(
+        "{workspace}: key {id} ({name}), {rate}/s, {}",
+        if kinds.is_empty() {
+            "any event type".to_owned()
+        } else {
+            format!("only {}", kinds.join(", "))
+        }
+    );
     let by = principal.subject;
     with_control(&state, {
-        let (workspace, id, name) = (workspace.clone(), id.clone(), name.clone());
-        move |c| c.create_write_key(&workspace, &id, &hash, &name, rate, &by)
+        let (workspace, id, name, kinds) =
+            (workspace.clone(), id.clone(), name.clone(), kinds.clone());
+        move |c| {
+            let scope = control::writekeys::KeyScope {
+                name: &name,
+                rate_per_sec: rate,
+                kinds: &kinds,
+            };
+            c.create_write_key(&workspace, &id, &hash, &scope, &by)
+        }
     })
     .await?;
     // The key is shown here, once: only its hash is stored.
@@ -3846,6 +3888,7 @@ async fn create_write_key(
             StatusCode::CREATED,
             axum::Json(json!({
                 "id": id, "key": key, "workspace": workspace, "name": name, "rate_per_sec": rate,
+                "kinds": kinds,
                 "note": "Keep this key now: it cannot be shown again.",
             })),
         )
