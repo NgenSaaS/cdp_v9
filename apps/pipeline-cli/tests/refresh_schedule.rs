@@ -198,7 +198,7 @@ fn a_refresh_lost_to_a_crash_is_run_again_after_the_grace_period() {
     );
 
     // Simulate a crash after the claim: the run started but never recorded an end.
-    let mut raw = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let mut raw = connectors::pg::connect(&url, &Value::Null).unwrap().0;
     raw.batch_execute(&format!(
         "SELECT set_config('cdp.workspace', 'acme', false);
          UPDATE {schema}.refresh_schedules SET running_since = '{}' WHERE name = 'pune'",
