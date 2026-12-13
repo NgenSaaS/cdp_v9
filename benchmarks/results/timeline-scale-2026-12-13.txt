@@ -1,0 +1,17 @@
+1,000,000 events for one customer over 30 days
+all events                         page     1 (event ~     100)    153.7 ms
+all events                         page    10 (event ~   1,000)    110.3 ms
+all events                         page   100 (event ~  10,000)    111.3 ms
+all events                         page  1000 (event ~ 100,000)     98.8 ms
+all events                         page  3000 (event ~ 300,000)     82.9 ms
+type=order                         page     1 (event ~     100)     60.0 ms
+type=order                         page    10 (event ~   1,000)     58.6 ms
+type=order                         page   100 (event ~  10,000)     57.1 ms
+type=order                         page   500 (event ~  50,000)     53.1 ms
+source=app                         page     1 (event ~     100)    106.0 ms
+source=app                         page    10 (event ~   1,000)    112.1 ms
+source=app                         page   100 (event ~  10,000)    113.3 ms
+source=app                         page   500 (event ~  50,000)    102.4 ms
+type=order and source=app          page     1 (event ~     100)     57.7 ms
+type=order and source=app          page    10 (event ~   1,000)     59.8 ms
+type=order and source=app          page   100 (event ~  10,000)     57.7 ms
