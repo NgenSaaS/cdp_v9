@@ -69,6 +69,12 @@ fn scan_time_at_scale() {
     let t = Instant::now();
     let few = c.scan_matches(ws, "scale", false).unwrap();
     println!("incremental, 300 new: {:?}  {few:?}", t.elapsed());
+    // Peak resident memory of this process (the scan runs in it); Linux only.
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines().filter(|l| l.starts_with("VmHWM")) {
+            println!("peak memory of the scanning process: {line}");
+        }
+    }
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
