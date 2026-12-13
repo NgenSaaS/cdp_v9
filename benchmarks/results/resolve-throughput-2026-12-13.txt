@@ -1,0 +1,6 @@
+resolve_record throughput, release build, 2-core 8 GB box, local PostgreSQL
+Test: apps/pipeline-cli/tests/resolve_scale.rs (cargo test --release -p pipeline-cli --features it --test resolve_scale -- --ignored --nocapture)
+20000 new people:          302 records/s (66.2 s)
+10000 joining a cluster:   208 records/s (48.1 s, 0 merges)
+10000 unchanged again:     306 records/s (32.7 s)
+Not run at 10M identities (infeasible here; extrapolation only).
