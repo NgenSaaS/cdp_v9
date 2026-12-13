@@ -23,6 +23,7 @@ fn database() -> Option<String> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
 fn results_match_the_evidence_of_each_run() {
     let Some(url) = database() else {
         return;
