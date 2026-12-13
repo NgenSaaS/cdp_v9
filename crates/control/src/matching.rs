@@ -329,6 +329,83 @@ pub fn score_pair(a: &Map<String, Value>, b: &Map<String, Value>, config: &Confi
     }
 }
 
+/// Which fields agree for a pair, in the order of [`FIELDS`]: comparable and alike (0.8 or
+/// more). A field one side lacks, or one that proves nothing (different e-mails), does not
+/// agree.
+#[must_use]
+pub fn agreement(a: &Map<String, Value>, b: &Map<String, Value>) -> Vec<bool> {
+    FIELDS
+        .iter()
+        .map(|(name, _)| compare(name, a, b).is_some_and(|s| s >= 0.8))
+        .collect()
+}
+
+/// The fewest labelled matches, and labelled non-matches, a fit needs.
+pub const MIN_LABELS_PER_CLASS: usize = 10;
+
+/// The weights that best tell the labelled matches from the labelled non-matches.
+///
+/// Fellegi-Sunter: a field's weight is the log of how much likelier it is to agree in a match
+/// than in a non-match (counts smoothed by one), nothing for a field that agrees no more often
+/// in matches, scaled so the strongest field weighs 3 (the scale of the hand-set weights) and
+/// rounded to a tenth.
+///
+/// `examples` is each labelled pair's [`agreement`] and its label.
+///
+/// # Errors
+/// Too few labels of either kind, or labels in which no field tells them apart.
+pub fn fit_weights(examples: &[(Vec<bool>, bool)]) -> Result<Vec<(String, f64)>, String> {
+    let matches = examples.iter().filter(|(_, m)| *m).count();
+    let others = examples.len() - matches;
+    if matches < MIN_LABELS_PER_CLASS || others < MIN_LABELS_PER_CLASS {
+        return Err(format!(
+            "need at least {MIN_LABELS_PER_CLASS} labelled matches and {MIN_LABELS_PER_CLASS} labelled non-matches; there are {matches} and {others}"
+        ));
+    }
+    #[allow(clippy::cast_precision_loss)] // label counts are far below 2^52
+    let raw: Vec<f64> = (0..FIELDS.len())
+        .map(|i| {
+            let agree = |class: bool| {
+                examples
+                    .iter()
+                    .filter(|(a, m)| *m == class && a.get(i).copied().unwrap_or(false))
+                    .count()
+            };
+            let m = (agree(true) + 1) as f64 / (matches + 2) as f64;
+            let u = (agree(false) + 1) as f64 / (others + 2) as f64;
+            (m / u).ln().max(0.0)
+        })
+        .collect();
+    let top = raw.iter().copied().fold(0.0_f64, f64::max);
+    if top <= 0.0 {
+        return Err("no field agrees more often in the labelled matches than in the others".into());
+    }
+    Ok(FIELDS
+        .iter()
+        .zip(&raw)
+        .map(|((name, _), r)| ((*name).to_owned(), ((r / top) * 30.0).round() / 10.0))
+        .collect())
+}
+
+/// The threshold with the best F1 over labelled pairs `(score, is_match)`, checked at every
+/// hundredth: `(threshold, precision, recall)`.
+#[must_use]
+pub fn best_threshold(labelled: &[(f64, bool)]) -> Option<(f64, f64, f64)> {
+    let mut best: Option<(f64, f64, f64, f64)> = None;
+    for step in 30..=99 {
+        let t = f64::from(step) / 100.0;
+        if let (Some(p), Some(r)) = precision_recall(labelled, t)
+            && p + r > 0.0
+        {
+            let f1 = 2.0 * p * r / (p + r);
+            if best.is_none_or(|b| f1 > b.3 + 1e-12) {
+                best = Some((t, p, r, f1));
+            }
+        }
+    }
+    best.map(|(t, p, r, _)| (t, p, r))
+}
+
 /// Precision and recall of a threshold over labelled pairs: `(score, is_match)`.
 #[must_use]
 pub fn precision_recall(labelled: &[(f64, bool)], threshold: f64) -> (Option<f64>, Option<f64>) {
@@ -349,6 +426,54 @@ mod tests {
 
     fn p(v: &Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn weights_follow_how_much_likelier_a_field_agrees_in_matches() {
+        // Field 0 agrees only in matches, field 1 everywhere, field 2 only in non-matches.
+        let mut examples = Vec::new();
+        for _ in 0..12 {
+            examples.push((
+                vec![true, true, false, false, false, false, false, false],
+                true,
+            ));
+            examples.push((
+                vec![false, true, true, false, false, false, false, false],
+                false,
+            ));
+        }
+        let w = fit_weights(&examples).unwrap();
+        let of = |n: &str| w.iter().find(|(f, _)| f == n).unwrap().1;
+        assert!(
+            (of("first_name") - 3.0).abs() < 1e-9,
+            "the strongest field weighs 3: {w:?}"
+        );
+        assert!(
+            of("last_name").abs() < 1e-9,
+            "agrees as often in both: {w:?}"
+        );
+        assert!(
+            of("birth_date").abs() < 1e-9,
+            "never helps tell them apart: {w:?}"
+        );
+        assert!(fit_weights(&examples[..8]).is_err(), "too few labels");
+        let flat: Vec<_> = (0..24).map(|i| (vec![true; 8], i % 2 == 0)).collect();
+        assert!(fit_weights(&flat).is_err(), "nothing tells them apart");
+    }
+
+    #[test]
+    fn the_best_threshold_is_the_one_with_the_best_balance() {
+        let labelled = [
+            (0.9, true),
+            (0.8, true),
+            (0.7, true),
+            (0.6, false),
+            (0.4, false),
+        ];
+        let (t, p, r) = best_threshold(&labelled).unwrap();
+        assert!((0.61..=0.7).contains(&t), "{t}");
+        assert!((p - 1.0).abs() < 1e-9 && (r - 1.0).abs() < 1e-9);
+        assert!(best_threshold(&[(0.2, true)]).is_none());
     }
 
     #[test]
