@@ -158,6 +158,7 @@ impl Control {
     /// # Errors
     /// `PLAT-DSRC-001` for a bad workspace, source or pipeline name; a
     /// database diagnostic.
+    #[allow(clippy::too_many_lines)] // one query, two lists, one trend: read top to bottom
     pub fn quality_results(
         &mut self,
         workspace: &str,
