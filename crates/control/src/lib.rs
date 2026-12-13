@@ -1069,6 +1069,23 @@ CREATE POLICY workspace_isolation ON {s}.customer_warnings
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // Profiling history (E22-7): per attribute the fill rate and distinct count at a moment; no values.
+    r"
+CREATE TABLE {s}.profile_history (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    taken_at timestamptz NOT NULL DEFAULT now(),
+    profiles bigint NOT NULL,
+    sampled boolean NOT NULL,
+    attributes jsonb NOT NULL
+);
+CREATE INDEX profile_history_by_ws ON {s}.profile_history (workspace, id DESC);
+ALTER TABLE {s}.profile_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.profile_history FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.profile_history
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {
