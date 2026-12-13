@@ -1267,6 +1267,9 @@ struct CustomerParams {
     after: Option<String>,
     /// The reason for seeing personal data unmasked (admin only, audited).
     reveal: Option<String>,
+    /// Saved-search list filters (E23-3).
+    folder: Option<String>,
+    tag: Option<String>,
 }
 
 fn workspace(param: Option<String>) -> String {
@@ -1528,7 +1531,11 @@ async fn list_searches(
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
     let me = principal.subject;
-    let found = with_control(&state, move |c| c.searches(&workspace, &me)).await?;
+    let (folder, tag) = (params.folder, params.tag);
+    let found = with_control(&state, move |c| {
+        c.searches_in(&workspace, &me, folder.as_deref(), tag.as_deref())
+    })
+    .await?;
     Ok(ok(
         json!({ "searches": found.iter().map(control::searches::SavedSearch::view).collect::<Vec<_>>() }),
     ))
