@@ -36,11 +36,24 @@ pub fn landing_table(workspace: &str, source: &str) -> String {
     name
 }
 
+/// The type of a model attribute or of one of the workspace's custom ones.
+fn kind_of(name: &str, custom: &[(String, Kind)]) -> Option<Kind> {
+    ATTRIBUTES
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, k, _)| *k)
+        .or_else(|| custom.iter().find(|(n, _)| n == name).map(|(_, k)| *k))
+}
+
 /// Everything wrong with a mapping, before any data moves (E20-2): a profile
 /// id that is not a column, nothing mapped, an attribute the customer model
 /// does not have, or a source column that is not a plain column name.
 #[must_use]
-pub fn check_mapping(id_column: &str, mapping: &Map<String, Value>) -> Vec<Diagnostic> {
+pub fn check_mapping(
+    id_column: &str,
+    mapping: &Map<String, Value>,
+    custom: &[(String, Kind)],
+) -> Vec<Diagnostic> {
     let mut problems = Vec::new();
     if !identifier(id_column) {
         problems.push(invalid("id_column: not a column name"));
@@ -49,9 +62,9 @@ pub fn check_mapping(id_column: &str, mapping: &Map<String, Value>) -> Vec<Diagn
         problems.push(invalid("mapping: map at least one attribute"));
     }
     for (attribute, column) in mapping {
-        if !ATTRIBUTES.iter().any(|(n, _, _)| n == attribute) {
+        if kind_of(attribute, custom).is_none() {
             problems.push(invalid(format!(
-                "mapping: '{attribute}' is not in the customer model v1"
+                "mapping: '{attribute}' is not in the customer model v1 or this workspace's custom attributes"
             )));
         } else if !column.as_str().is_some_and(identifier) {
             problems.push(invalid(format!("mapping.{attribute}: not a column name")));
@@ -70,16 +83,18 @@ pub fn check_mapping(id_column: &str, mapping: &Map<String, Value>) -> Vec<Diagn
 /// `PLAT-ING-001` for anything that cannot be loaded: a source that is not a
 /// `PostgreSQL` table, an unknown attribute, a column name that is not an
 /// identifier.
+#[allow(clippy::too_many_arguments)] // one document, built from its parts
 pub fn ingest_pipeline(
     workspace: &str,
     source_name: &str,
     source: &Source,
     id_column: &str,
     mapping: &Map<String, Value>,
+    custom: &[(String, Kind)],
     landing_secret: &str,
     landing_table_name: &str,
 ) -> Result<Value, Vec<Diagnostic>> {
-    let mut problems = check_mapping(id_column, mapping);
+    let mut problems = check_mapping(id_column, mapping, custom);
     if source.connector != "postgresql" || source.config.get("table").is_none() {
         problems.push(invalid(
             "only PostgreSQL sources with a configured table can be ingested so far",
@@ -95,7 +110,7 @@ pub fn ingest_pipeline(
     );
     for (attribute, column) in mapping {
         // Unknown attributes and bad column names are already in `problems`.
-        let Some((_, kind, _)) = ATTRIBUTES.iter().find(|(n, _, _)| n == attribute) else {
+        let Some(kind) = kind_of(attribute, custom) else {
             continue;
         };
         match column.as_str() {
@@ -165,21 +180,28 @@ fn typed(kind: Kind, text: &str) -> Result<Value, String> {
 /// Types and checks one row's values, given as text by attribute name: the
 /// typed attributes, and every reason the row cannot be a profile. Promotion
 /// and the mapping preview both use this, so a preview shows what a run does.
-pub fn check_row(text: impl Fn(&str) -> Option<String>) -> (Map<String, Value>, Vec<String>) {
+pub fn check_row(
+    custom: &[(String, Kind)],
+    text: impl Fn(&str) -> Option<String>,
+) -> (Map<String, Value>, Vec<String>) {
     let mut attributes = Map::new();
     let mut reasons = Vec::new();
-    for (name, kind, _) in ATTRIBUTES {
-        if let Some(value) = text(name).filter(|t| !t.trim().is_empty()) {
+    let names = ATTRIBUTES
+        .iter()
+        .map(|(n, k, _)| ((*n).to_owned(), *k))
+        .chain(custom.iter().cloned());
+    for (name, kind) in names {
+        if let Some(value) = text(&name).filter(|t| !t.trim().is_empty()) {
             match typed(kind, &value) {
                 Ok(v) => {
-                    attributes.insert(name.to_owned(), v);
+                    attributes.insert(name.clone(), v);
                 }
                 Err(why) => reasons.push(format!("{name}: {why}")),
             }
         }
     }
     if reasons.is_empty() {
-        match crate::customers::normalise(&attributes) {
+        match crate::customers::normalise_with(&attributes, |n| kind_of(n, custom)) {
             Ok(clean) => attributes = clean,
             Err(diagnostics) => reasons.extend(diagnostics.into_iter().map(|d| d.message)),
         }
@@ -199,11 +221,13 @@ impl Control {
                 "workspace and source: lower-case letters, digits, '-' or '_'",
             ));
         }
+        let custom = self.custom_kinds(workspace)?;
         let s = self.s().to_owned();
         let table = landing_table(workspace, source);
         let columns = ATTRIBUTES
             .iter()
             .map(|(n, _, _)| format!(", {n} text"))
+            .chain(custom.iter().map(|(n, _)| format!(", {n} text")))
             .collect::<Vec<_>>()
             .concat();
         self.client
@@ -211,6 +235,14 @@ impl Control {
                 "CREATE TABLE IF NOT EXISTS {s}.{table} (profile_id text{columns})"
             ))
             .map_err(|e| db_error("create landing table", &e))?;
+        // A custom attribute defined after the table was made gets its column now.
+        for (name, _) in &custom {
+            self.client
+                .batch_execute(&format!(
+                    "ALTER TABLE {s}.{table} ADD COLUMN IF NOT EXISTS {name} text"
+                ))
+                .map_err(|e| db_error("add landing column", &e))?;
+        }
         Ok(format!("{s}.{table}"))
     }
 
@@ -245,6 +277,7 @@ impl Control {
                 "there is no landing table: plan the ingestion first",
             ));
         }
+        let custom = self.custom_kinds(workspace)?;
         let rows = self
             .client
             .query(
@@ -267,13 +300,14 @@ impl Control {
         for row in &rows {
             out.read += 1;
             let id: Option<String> = row.get("profile_id");
-            let (attributes, mut reasons) = check_row(|name| row.get::<_, Option<String>>(name));
+            let (attributes, mut reasons) =
+                check_row(&custom, |name| row.get::<_, Option<String>>(name));
             if reasons.is_empty() {
                 reasons.extend(crate::rules::check(&rules, &attributes, today));
             }
             let Some(id) = id.filter(|i| !i.is_empty()) else {
                 reasons.push("profile_id: missing".to_owned());
-                let failed = failed_values(|n| row.get::<_, Option<String>>(n), &reasons);
+                let failed = failed_values(&custom, |n| row.get::<_, Option<String>>(n), &reasons);
                 self.reject(workspace, source, "", &attributes, &reasons, &failed)?;
                 out.rejected += 1;
                 continue;
@@ -317,7 +351,7 @@ impl Control {
             if reasons.is_empty() {
                 self.close_reject(workspace, source, &id)?;
             } else {
-                let failed = failed_values(|n| row.get::<_, Option<String>>(n), &reasons);
+                let failed = failed_values(&custom, |n| row.get::<_, Option<String>>(n), &reasons);
                 self.reject(workspace, source, &id, &attributes, &reasons, &failed)?;
                 out.rejected += 1;
             }
@@ -402,11 +436,15 @@ impl Control {
 
 /// The values that failed, masked, keyed by attribute: the reasons start
 /// with the attribute name, so the raw text is looked up by it.
-fn failed_values(text: impl Fn(&str) -> Option<String>, reasons: &[String]) -> Map<String, Value> {
+fn failed_values(
+    custom: &[(String, Kind)],
+    text: impl Fn(&str) -> Option<String>,
+    reasons: &[String],
+) -> Map<String, Value> {
     let mut raw = Map::new();
     for reason in reasons {
         if let Some((name, _)) = reason.split_once(": ")
-            && ATTRIBUTES.iter().any(|(n, _, _)| *n == name)
+            && kind_of(name, custom).is_some()
             && let Some(value) = text(name)
         {
             raw.insert(name.to_owned(), Value::String(value));
@@ -444,6 +482,7 @@ mod tests {
             &source(),
             "id",
             mapping.as_object().unwrap(),
+            &[],
             "cdp-control",
             "cdp_control.customer_landing_acme_crm",
         )
@@ -474,6 +513,7 @@ mod tests {
             &source(),
             "1bad",
             bad.as_object().unwrap(),
+            &[],
             "cdp-control",
             "t.t",
         )
@@ -488,6 +528,7 @@ mod tests {
                 &files,
                 "id",
                 json!({"email":"e"}).as_object().unwrap(),
+                &[],
                 "cdp-control",
                 "t.t"
             )

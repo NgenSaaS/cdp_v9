@@ -2849,21 +2849,27 @@ async fn preview_mapping(
 ) -> ApiResult {
     let document = body_json(&body, "PLAT-MAP-001")?;
     let (id_column, mapping) = mapping_parts(&document, "PLAT-MAP-001")?;
-    let problems = control::ingest::check_mapping(&id_column, &mapping);
-    if !problems.is_empty() {
-        return Err(ApiError::from(
-            problems
-                .into_iter()
-                .map(|d| Diagnostic::invalid("mapping", d.message).with_code("PLAT-MAP-001"))
-                .collect::<Vec<_>>(),
-        ));
-    }
     let workspace = workspace(params.workspace);
     let detail = format!("{workspace}/{name}");
     let state2 = state.clone();
     let out = blocking({
         let name = name.clone();
         move || {
+            let custom = state2
+                .pool
+                .with(|c| c.custom_kinds(&workspace))
+                .map_err(ApiError::from)?;
+            let problems = control::ingest::check_mapping(&id_column, &mapping, &custom);
+            if !problems.is_empty() {
+                return Err(ApiError::from(
+                    problems
+                        .into_iter()
+                        .map(|d| {
+                            Diagnostic::invalid("mapping", d.message).with_code("PLAT-MAP-001")
+                        })
+                        .collect::<Vec<_>>(),
+                ));
+            }
             let source = state2
                 .pool
                 .with(|c| c.source(&workspace, &name))
@@ -2886,7 +2892,7 @@ async fn preview_mapping(
             let shown: Vec<Value> = rows
                 .iter()
                 .map(|(id, values)| {
-                    let (attributes, mut reasons) = control::ingest::check_row(|n| {
+                    let (attributes, mut reasons) = control::ingest::check_row(&custom, |n| {
                         values.get(n).and_then(Value::as_str).map(str::to_owned)
                     });
                     if reasons.is_empty() {
@@ -3080,6 +3086,10 @@ async fn plan_ingestion(
                         )
                     })?
             };
+            let custom = state2
+                .pool
+                .with(|c| c.custom_kinds(&workspace))
+                .map_err(ApiError::from)?;
             let table = state2
                 .pool
                 .with(|c| c.ensure_landing(&workspace, &name))
@@ -3090,6 +3100,7 @@ async fn plan_ingestion(
                 &source,
                 &stored.id_column,
                 &stored.mapping,
+                &custom,
                 &landing_secret,
                 &table,
             )

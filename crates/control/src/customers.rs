@@ -97,6 +97,11 @@ pub(crate) fn is_indexed(name: &str) -> bool {
     INDEXED.with(|i| i.borrow().contains(name))
 }
 
+/// The custom attributes of the workspace this thread last scoped to.
+pub(crate) fn custom_fields() -> Vec<(String, Kind)> {
+    CUSTOM.with(|c| c.borrow().clone())
+}
+
 pub(crate) fn set_custom_fields(fields: Vec<(String, Kind)>) {
     CUSTOM.with(|c| *c.borrow_mut() = fields);
 }
@@ -168,7 +173,7 @@ pub fn normalise_in_scope(
     normalise_with(attributes, |name| field_of(name).map(|(k, _)| k))
 }
 
-fn normalise_with(
+pub(crate) fn normalise_with(
     attributes: &Map<String, Value>,
     kind_of: impl Fn(&str) -> Option<Kind>,
 ) -> Result<Map<String, Value>, Vec<Diagnostic>> {

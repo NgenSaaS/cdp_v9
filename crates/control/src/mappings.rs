@@ -90,7 +90,10 @@ impl Control {
     ) -> Result<(Mapping, bool), Vec<Diagnostic>> {
         self.scope_mappings(workspace, source)
             .map_err(|d| vec![d])?;
-        let problems: Vec<Diagnostic> = check_mapping(id_column, mapping)
+        let custom = self.custom_kinds(workspace).map_err(|d| vec![d])?;
+        self.scope_mappings(workspace, source)
+            .map_err(|d| vec![d])?;
+        let problems: Vec<Diagnostic> = check_mapping(id_column, mapping, &custom)
             .into_iter()
             .map(|d| invalid(d.message))
             .collect();
