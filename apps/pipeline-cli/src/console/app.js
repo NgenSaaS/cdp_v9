@@ -1851,25 +1851,30 @@ async function qualityView(name) {
     h('div', { class: 'kpi' }, h('div', { class: 'l' }, label), h('div', { class: 'v' }, pct(score)), h('div', { class: 'd' }, note)))));
 
   // Rules: tick what should run; Apply replaces the set in one call.
+  // A rule is off, enforced (a row that breaks it is rejected) or warn only (the row lands, a warning is kept).
   const on = new Set(current.rules);
+  const warnOn = new Set(current.warn || []);
   const status = h('div', {});
   const boxes = catalogue.rules.map((r) => {
     const box = h('input', { type: 'checkbox', checked: on.has(r.name), disabled: !engineer, 'aria-label': r.name });
-    box.addEventListener('change', () => { if (box.checked) on.add(r.name); else on.delete(r.name); });
-    return { box, r };
+    box.addEventListener('change', () => { if (box.checked) { on.add(r.name); warnOn.delete(r.name); warnBox.checked = false; } else on.delete(r.name); });
+    const warnBox = h('input', { type: 'checkbox', checked: warnOn.has(r.name), disabled: !engineer, 'aria-label': 'Warn only ' + r.name });
+    warnBox.addEventListener('change', () => { if (warnBox.checked) { warnOn.add(r.name); on.delete(r.name); box.checked = false; } else warnOn.delete(r.name); });
+    return { box, warnBox, r };
   });
-  const apply = async (rules, bundles) => {
+  const apply = async (rules, bundles, warn) => {
     try {
-      const saved = await call('PUT', ws(base + '/rules'), JSON.stringify({ rules, bundles }));
+      const saved = await call('PUT', ws(base + '/rules'), JSON.stringify({ rules, bundles, warn: warn || [] }));
       on.clear(); saved.rules.forEach((x) => on.add(x));
-      boxes.forEach(({ box, r }) => { box.checked = on.has(r.name); });
-      status.replaceChildren(h('p', { class: 'mute' }, 'Saved: ' + (saved.rules.length ? saved.rules.join(', ') : 'no rules')));
+      warnOn.clear(); (saved.warn || []).forEach((x) => warnOn.add(x));
+      boxes.forEach(({ box, warnBox, r }) => { box.checked = on.has(r.name); warnBox.checked = warnOn.has(r.name); });
+      status.replaceChildren(h('p', { class: 'mute', id: 'rules-saved' }, 'Saved: ' + (saved.rules.length ? saved.rules.join(', ') : 'no rules') + ((saved.warn || []).length ? ' · warn only: ' + saved.warn.join(', ') : '')));
     } catch (e) { status.replaceChildren(h('div', { class: 'error' }, e.message)); }
   };
   view.append(h('div', { class: 'pn' }, h('h3', {}, 'Rules on this source'), h('div', { class: 'pb' },
-    table(['On', 'Rule', 'Checks'], boxes.map(({ box, r }) => ({ cells: [box, r.name, r.description] }))),
+    table(['Enforce', 'Warn only', 'Rule', 'Checks'], boxes.map(({ box, warnBox, r }) => ({ cells: [box, warnBox, r.name, r.description] }))),
     engineer ? h('div', { class: 'row' },
-      h('button', { class: 'primary', onclick: () => apply([...on], []) }, 'Save rules'),
+      h('button', { class: 'primary', onclick: () => apply([...on], [], [...warnOn]) }, 'Save rules'),
       catalogue.bundles.map((b) => h('button', { title: b.rules.join(', '), onclick: () => apply([], [b.name]) }, 'Switch on ' + b.name)))
       : h('p', { class: 'mute' }, 'Changing rules needs the engineer role.'),
     status)));
@@ -1912,6 +1917,14 @@ async function qualityView(name) {
     h('p', { class: 'mute' }, 'Failed values are kept masked, so a fix is made at the source. Reprocess reads the open records again from there.'),
     h('div', { class: 'row' }, statusPick, engineer ? noteBox : null, engineer ? h('button', { class: 'primary', onclick: reprocess }, 'Reprocess from source') : null), failedBox)));
   await drawFailed();
+  // Rows that landed but broke a warn-only rule: record id and rule, never a value.
+  const warnBox = h('div', {});
+  try {
+    const w = (await get(ws('/v1/quality/warnings?source=' + encodeURIComponent(name) + '&limit=50'))).warnings;
+    warnBox.replaceChildren(w.length ? table(['Record', 'Rule', 'When'], w.map((x) => ({ cells: [x.record, x.reasons.join('; '), when(x.at)] }))) : h('div', { class: 'empty' }, 'No warnings.'));
+  } catch (e) { warnBox.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  view.append(h('div', { class: 'pn' }, h('h3', {}, 'Warnings'), h('div', { class: 'pb' },
+    h('p', { class: 'mute' }, 'These rows landed. They broke a rule that is set to warn only.'), warnBox)));
   view.append(await scoreHistoryPanel(name, engineer));
   view.append(await resultsPanel(name));
 }
@@ -1925,6 +1938,7 @@ async function scoreHistoryPanel(source, engineer) {
       const r = await get(ws(base + 'history?limit=30'));
       const shots = r.snapshots;
       if (!shots.length) { box.replaceChildren(h('div', { class: 'empty' }, 'No snapshots yet. One is taken each day, or take one now.')); return; }
+      const latest = shots[0].alerts || [];
       const points = shots.filter((x) => x.overall != null).reverse();
       const chart = svgEl('svg', { viewBox: '0 0 300 70', width: '100%', role: 'img', 'aria-label': 'Overall quality score over time' });
       if (points.length > 1) {
@@ -1934,6 +1948,7 @@ async function scoreHistoryPanel(source, engineer) {
         chart.append(svgEl('polyline', { points: points.map((p, i) => x(i) + ',' + y(p.overall)).join(' '), fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }));
       }
       box.replaceChildren(
+        latest.length ? h('div', { class: 'error', id: 'score-alert' }, 'Quality fell since the snapshot before: ' + latest.map((a) => a.dimension + ' ' + pct(a.from) + ' to ' + pct(a.to)).join(', ') + '.') : null,
         points.length > 1 ? chart : h('p', { class: 'mute' }, 'A trend needs two snapshots.'),
         table(['Taken', 'Overall', 'Validity', 'Completeness', 'Uniqueness', 'Consistency', 'Freshness'], shots.slice(0, 10).map((x) => ({ cells: [
           when(x.taken_at), pct(x.overall), pct(x.validity), pct(x.completeness), pct(x.uniqueness), pct(x.consistency), pct(x.freshness)] }))));

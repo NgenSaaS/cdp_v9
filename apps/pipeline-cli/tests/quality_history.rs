@@ -22,6 +22,7 @@ fn input() -> SourceInput {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
 fn scores_are_kept_over_time_once_a_day_per_source() {
     let Some(url) = std::env::var("CDP_IT_PG_URL")
         .ok()
@@ -78,6 +79,37 @@ fn scores_are_kept_over_time_once_a_day_per_source() {
     );
     assert_eq!(history[1]["completeness"], 1.0);
     assert!(history[0]["overall"].as_f64().unwrap() < history[1]["overall"].as_f64().unwrap());
+    // The fall from 100% to 75% completeness is an alert on that snapshot, is in the audit log,
+    // and the first snapshot (nothing to compare with) has none.
+    let alerts = history[0]["alerts"].as_array().unwrap();
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a["dimension"] == "completeness" && a["from"] == 1.0 && a["to"] == 0.75),
+        "{alerts:?}"
+    );
+    assert_eq!(history[1]["alerts"], json!([]));
+    let logged = c
+        .audit_log(&control::audit::AuditQuery {
+            actor: None,
+            action: Some("quality.drop".to_owned()),
+            limit: 10,
+        })
+        .unwrap();
+    assert_eq!(logged.len(), 1);
+    assert!(
+        logged[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("completeness 100% to 75%")
+    );
+    // Snapshotting again with nothing changed raises nothing.
+    c.snapshot_quality("acme", "crm").unwrap();
+    assert_eq!(
+        c.quality_history("acme", "crm", 1).unwrap()[0]["alerts"],
+        json!([])
+    );
     // `limit` caps the answer, and another workspace sees only its own.
     assert_eq!(c.quality_history("acme", "crm", 1).unwrap().len(), 1);
     assert_eq!(c.quality_history("other", "crm", 10).unwrap().len(), 1);

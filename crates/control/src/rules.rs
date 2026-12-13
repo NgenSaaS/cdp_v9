@@ -148,6 +148,23 @@ impl Control {
         source: &str,
         names: &[String],
     ) -> Result<Vec<String>, Diagnostic> {
+        self.put_source_rules_modes(workspace, source, names, &[])
+            .map(|(rules, _)| rules)
+    }
+
+    /// Replaces the rules for a source in two modes (E22-3): `names` reject a row that breaks
+    /// them (the row goes to the failed records), `warn_names` let the row land and keep a
+    /// warning. A rule named in both is enforced. Returns the enforced and the warn rules.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name or an unknown rule; a database diagnostic.
+    pub fn put_source_rules_modes(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        names: &[String],
+        warn_names: &[String],
+    ) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
         if !valid_workspace(workspace) || !valid_name(source) {
             return Err(bad(
                 "workspace and source: lower-case letters, digits, '-' or '_'",
@@ -155,6 +172,11 @@ impl Control {
         }
         let rules = expand(names)
             .map_err(|unknown| bad(&format!("unknown rule or bundle: {}", unknown.join(", "))))?;
+        let warn: Vec<String> = expand(warn_names)
+            .map_err(|unknown| bad(&format!("unknown rule or bundle: {}", unknown.join(", "))))?
+            .into_iter()
+            .filter(|r| !rules.contains(r))
+            .collect();
         let s = self.s().to_owned();
         let db = |e: postgres::Error| db_error("write source rules", &e);
         let mut tx = self.client.transaction().map_err(db)?;
@@ -168,20 +190,84 @@ impl Control {
             &[&workspace, &source],
         )
         .map_err(db)?;
-        for rule in &rules {
+        for (rule, mode) in rules
+            .iter()
+            .map(|r| (r, "fail"))
+            .chain(warn.iter().map(|r| (r, "warn")))
+        {
             tx.execute(
                 &format!(
-                    "INSERT INTO {s}.source_rules (workspace, source, rule) VALUES ($1, $2, $3)"
+                    "INSERT INTO {s}.source_rules (workspace, source, rule, mode) VALUES ($1, $2, $3, $4)"
                 ),
-                &[&workspace, &source, rule],
+                &[&workspace, &source, rule, &mode],
             )
             .map_err(db)?;
         }
         tx.commit().map_err(db)?;
-        Ok(rules)
+        Ok((rules, warn))
     }
 
-    /// The rules switched on for a source, sorted.
+    /// The rules in warn mode for a source, sorted (E22-3).
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name; a database diagnostic.
+    pub fn source_warn_rules(
+        &mut self,
+        workspace: &str,
+        source: &str,
+    ) -> Result<Vec<String>, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(source) {
+            return Err(bad(
+                "workspace and source: lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!("SELECT rule FROM {s}.source_rules WHERE workspace = $1 AND source = $2 AND mode = 'warn' ORDER BY rule"),
+                &[&workspace, &source],
+            )
+            .map_err(|e| db_error("read source warn rules", &e))?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    /// The warnings kept for a source, newest first: the record id and the rules it broke.
+    /// No value is stored with a warning.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name; a database diagnostic.
+    pub fn source_warnings(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        limit: i64,
+    ) -> Result<Vec<Value>, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(source) {
+            return Err(bad(
+                "workspace and source: lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!("SELECT profile_id, reasons, at FROM {s}.customer_warnings WHERE workspace = $1 AND source = $2 ORDER BY at DESC, profile_id LIMIT $3"),
+                &[&workspace, &source, &limit.clamp(1, 500)],
+            )
+            .map_err(|e| db_error("read warnings", &e))?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let at: chrono::DateTime<chrono::Utc> = r.get(2);
+                json!({"record": r.get::<_, String>(0), "reasons": r.get::<_, Value>(1), "at": at.to_rfc3339()})
+            })
+            .collect())
+    }
+
+    /// The enforced rules for a source (a row that breaks one is rejected), sorted.
     ///
     /// # Errors
     /// `PLAT-DSRC-001` for a bad name; a database diagnostic.
@@ -200,7 +286,7 @@ impl Control {
         let rows = self
             .client
             .query(
-                &format!("SELECT rule FROM {s}.source_rules WHERE workspace = $1 AND source = $2 ORDER BY rule"),
+                &format!("SELECT rule FROM {s}.source_rules WHERE workspace = $1 AND source = $2 AND mode = 'fail' ORDER BY rule"),
                 &[&workspace, &source],
             )
             .map_err(|e| db_error("read source rules", &e))?;

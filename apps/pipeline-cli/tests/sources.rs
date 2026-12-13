@@ -586,7 +586,7 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
     assert_eq!(status, 200, "{done}");
     assert_eq!(
         done,
-        json!({ "read": 3, "created": 1, "replaced": 0, "unchanged": 0, "rejected": 2 })
+        json!({ "read": 3, "created": 1, "replaced": 0, "unchanged": 0, "rejected": 2, "warned": 0 })
     );
     let (_, ada) = call(a, "GET", "/v1/customers/1?workspace=acme", None);
     assert_eq!(ada["attributes"]["email"], "a***@e***.test");
@@ -695,7 +695,7 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
     );
     assert_eq!(
         again,
-        json!({ "read": 3, "created": 0, "replaced": 0, "unchanged": 1, "rejected": 2 })
+        json!({ "read": 3, "created": 0, "replaced": 0, "unchanged": 1, "rejected": 2, "warned": 0 })
     );
     let (_, ada) = call(a, "GET", "/v1/customers/1?workspace=acme", None);
     assert_eq!(ada["version"], 1);
@@ -719,7 +719,7 @@ fn a_source_table_becomes_profiles_through_a_pipeline_and_a_checked_promotion() 
     assert_eq!(status, 200, "{resolved}");
     assert_eq!(
         resolved,
-        json!({ "read": 3, "created": 1, "replaced": 0, "unchanged": 0, "rejected": 2, "merged": 0, "blocked": 0 })
+        json!({ "read": 3, "created": 1, "replaced": 0, "unchanged": 0, "rejected": 2, "warned": 0, "merged": 0, "blocked": 0 })
     );
     let (status, who) = call(
         a,
