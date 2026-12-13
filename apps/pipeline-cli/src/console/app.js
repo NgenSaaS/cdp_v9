@@ -1850,23 +1850,32 @@ async function identityView() {
     const rule = current.rules[a.name];
     const strategy = h('select', { 'aria-label': 'Rule for ' + a.name, disabled: !engineer },
       h('option', { value: 'recent', selected: !rule || rule.strategy === 'recent' }, 'newest record'),
-      h('option', { value: 'trusted', selected: !!rule && rule.strategy === 'trusted' }, 'trusted sources'));
+      h('option', { value: 'trusted', selected: !!rule && rule.strategy === 'trusted' }, 'trusted sources'),
+      h('option', { value: 'complete', selected: !!rule && rule.strategy === 'complete' }, 'most complete record'));
     const sources = h('input', { type: 'text', value: rule ? rule.sources.join(', ') : '', placeholder: 'source names, best first', 'aria-label': 'Trusted sources for ' + a.name, disabled: !engineer });
     return { a, strategy, sources, cells: [a.name, a.classification === 'pii' ? 'personal' : 'open', strategy, sources] };
   });
   const save = h('button', { class: 'primary', onclick: async () => {
     const rules = {};
     for (const r of rows) {
+      if (r.strategy.value === 'complete') rules[r.a.name] = { strategy: 'complete', sources: [] };
       if (r.strategy.value === 'trusted') rules[r.a.name] = { strategy: 'trusted', sources: r.sources.value.split(',').map((x) => x.trim()).filter(Boolean) };
     }
     try {
       const saved = await call('PUT', ws('/v1/identity/survivorship'), JSON.stringify({ rules }));
-      msg.replaceChildren(h('p', { class: 'mute' }, 'Saved. ' + Object.keys(saved.rules).length + ' attribute(s) use trusted sources; the rest take the newest record. Applies the next time a profile is rebuilt.'));
+      msg.replaceChildren(h('p', { class: 'mute' }, 'Saved. ' + Object.keys(saved.rules).length + ' attribute(s) have their own rule; the rest take the newest record. Rules reach a profile when it is next resolved, or now with Apply to existing profiles.'));
     } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
   } }, 'Save rules');
   view.append(h('div', { class: 'pn' }, h('h3', {}, 'Which value survives a merge'), h('div', { class: 'pb' },
     table(['Attribute', 'Class', 'Rule', 'Trusted sources'], rows),
-    engineer ? h('div', { class: 'row' }, save) : h('p', { class: 'mute' }, 'Changing rules needs the engineer role.'), msg)));
+    engineer ? h('div', { class: 'row' }, save, h('button', { onclick: async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await post(ws('/v1/identity/survivorship/apply'), '');
+        msg.replaceChildren(h('p', { class: 'mute', role: 'status' }, 'Applied to ' + r.profiles + ' profiles with records: ' + r.changed + ' changed.'));
+      } catch (err) { msg.replaceChildren(h('div', { class: 'error' }, err.message)); }
+      e.target.disabled = false;
+    } }, 'Apply to existing profiles')) : h('p', { class: 'mute' }, 'Changing rules needs the engineer role.'), msg)));
   view.append(...await matchPanels(engineer));
 }
 

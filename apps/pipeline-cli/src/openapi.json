@@ -6903,6 +6903,16 @@
           }
         }
       }
+    },
+    "/v1/identity/survivorship/apply": {
+      "post": {
+        "summary": "Rebuild every profile that has source records by the current survivorship rules (batches of 500)",
+        "responses": {
+          "200": {
+            "description": "Profiles looked at and profiles that changed"
+          }
+        }
+      }
     }
   },
   "components": {

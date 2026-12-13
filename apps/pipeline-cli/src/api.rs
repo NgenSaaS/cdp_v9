@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 133] = [
+pub const ROUTES: [Route; 134] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -485,6 +485,12 @@ pub const ROUTES: [Route; 133] = [
         Permission::SourceManage,
         Some("identity.survivorship"),
     ),
+    route(
+        "post",
+        "/v1/identity/survivorship/apply",
+        Permission::SourceManage,
+        Some("identity.survivorship_apply"),
+    ),
     route("get", "/v1/identity/settings", Permission::Read, None),
     route(
         "put",
@@ -863,6 +869,7 @@ pub fn router(options: &ApiOptions) -> Router {
             "/v1/identity/survivorship",
             get(get_survivorship).put(put_survivorship),
         )
+        .route("/v1/identity/survivorship/apply", post(apply_survivorship))
         .route(
             "/v1/identity/match-config",
             get(get_match_config).put(put_match_config),
@@ -3374,6 +3381,21 @@ async fn put_survivorship(
     .await?;
     let rules = with_control(&state, move |c| c.survivorship(&workspace)).await?;
     Ok(with_detail(ok(json!({ "rules": rules })), detail))
+}
+
+/// Rebuilds the profiles that have records by the current rules (E21-4).
+async fn apply_survivorship(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: rules applied");
+    let (looked_at, changed) =
+        with_control_many(&state, move |c| c.apply_survivorship(&workspace)).await?;
+    Ok(with_detail(
+        ok(json!({ "profiles": looked_at, "changed": changed })),
+        format!("{detail}, {changed} of {looked_at} profiles changed"),
+    ))
 }
 
 async fn source_quality(

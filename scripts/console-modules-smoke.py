@@ -287,6 +287,12 @@ def main():
         page.wait_for_function("() => document.querySelector('#view .pn:has(h3) table') && [...document.querySelectorAll('#view h3')].some(h => h.textContent === 'Score history' && h.parentElement.querySelector('table'))", timeout=15000)
         check(True, "quality: a snapshot on request shows in the score history")
 
+        # Survivorship: apply the rules to the profiles already resolved.
+        open_page("identity", "button:has-text('Apply to existing profiles')")
+        page.click("button:has-text('Apply to existing profiles')")
+        page.get_by_text("Applied to").wait_for(timeout=15000)
+        check(True, "identity: survivorship rules apply to existing profiles")
+
         browser.close()
         if problems:
             raise SystemExit("script errors on the pages:\n" + "\n".join(problems))
