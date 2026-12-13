@@ -4661,7 +4661,8 @@
           "422": {
             "description": "Unknown rule (PLAT-DSRC-001)"
           }
-        }
+        },
+        "description": "Body: `rules` and `bundles` are enforced (a row that breaks one is rejected); `warn` lists rules in warn mode: the row lands and the warning is kept (GET /v1/quality/warnings). A rule named in both is enforced."
       }
     },
     "/v1/write-keys": {
@@ -7277,6 +7278,17 @@
           }
         },
         "x-required-role": "viewer"
+      }
+    },
+    "/v1/quality/warnings": {
+      "get": {
+        "summary": "Rows that landed but broke a rule in warn mode",
+        "responses": {
+          "200": {
+            "description": "Counts by status and a page of records"
+          }
+        },
+        "description": "Record ids and the rules they broke, newest first (E22-3). Query: `source`, `limit` (1 to 500). No value is stored with a warning."
       }
     }
   },

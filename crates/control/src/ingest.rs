@@ -170,6 +170,8 @@ struct RowRun<'a> {
     resolve: bool,
     custom: &'a [(String, Kind)],
     rules: &'a [String],
+    /// Rules in warn mode: a row that breaks one still lands (E22-3).
+    warn: &'a [String],
     today: chrono::NaiveDate,
 }
 
@@ -181,6 +183,8 @@ pub struct Promotion {
     pub replaced: u64,
     pub unchanged: u64,
     pub rejected: u64,
+    /// Rows that landed but broke a rule in warn mode.
+    pub warned: u64,
     /// With identity resolution: profiles merged into another by these rows.
     pub merged: u64,
     /// With identity resolution: links the guards refused.
@@ -369,6 +373,7 @@ impl Control {
             .map_err(|e| db_error("read landing table", &e))?;
         let started = self.database_now()?;
         let rules = self.source_rules(workspace, source)?;
+        let warn = self.source_warn_rules(workspace, source)?;
         let today = chrono::Utc::now().date_naive();
         let mut out = Promotion {
             read: 0,
@@ -376,6 +381,7 @@ impl Control {
             replaced: 0,
             unchanged: 0,
             rejected: 0,
+            warned: 0,
             merged: 0,
             blocked: 0,
         };
@@ -385,6 +391,7 @@ impl Control {
             resolve,
             custom: &custom,
             rules: &rules,
+            warn: &warn,
             today,
         };
         for row in &rows {
@@ -462,6 +469,9 @@ impl Control {
         }
         if reasons.is_empty() {
             self.close_reject(workspace, source, &id)?;
+            let warnings = crate::rules::check(run.warn, &attributes, run.today);
+            self.note_warnings(workspace, source, &id, &warnings)?;
+            out.warned += u64::from(!warnings.is_empty());
         } else {
             let failed = failed_values(custom, text, &reasons);
             self.reject(workspace, source, &id, &attributes, &reasons, &failed)?;
@@ -491,12 +501,14 @@ impl Control {
         }
         let custom = self.custom_kinds(workspace)?;
         let rules = self.source_rules(workspace, source)?;
+        let warn = self.source_warn_rules(workspace, source)?;
         let run = RowRun {
             workspace,
             source,
             resolve,
             custom: &custom,
             rules: &rules,
+            warn: &warn,
             today: chrono::Utc::now().date_naive(),
         };
         let mut out = Promotion {
@@ -505,6 +517,7 @@ impl Control {
             replaced: 0,
             unchanged: 0,
             rejected: 0,
+            warned: 0,
             merged: 0,
             blocked: 0,
         };
@@ -571,6 +584,37 @@ impl Control {
             )
             .map(|_| ())
             .map_err(|e| db_error("link records to their run", &e))
+    }
+
+    /// Keeps (or clears) the warnings of a row that landed: one per record, reasons only.
+    fn note_warnings(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        id: &str,
+        warnings: &[String],
+    ) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("keep warnings", &e);
+        if warnings.is_empty() {
+            self.client
+                .execute(
+                    &format!("DELETE FROM {s}.customer_warnings WHERE workspace = $1 AND source = $2 AND profile_id = $3"),
+                    &[&workspace, &source, &id],
+                )
+                .map_err(db)?;
+        } else {
+            self.client
+                .execute(
+                    &format!(
+                        "INSERT INTO {s}.customer_warnings (workspace, source, profile_id, reasons) VALUES ($1, $2, $3, $4)
+                         ON CONFLICT (workspace, source, profile_id) DO UPDATE SET reasons = EXCLUDED.reasons, at = now()"
+                    ),
+                    &[&workspace, &source, &id, &json!(warnings)],
+                )
+                .map_err(db)?;
+        }
+        Ok(())
     }
 
     fn reject(

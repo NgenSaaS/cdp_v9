@@ -360,6 +360,20 @@ def main():
         page.wait_for_function("() => document.querySelector('#view .pn:has(h3) table') && [...document.querySelectorAll('#view h3')].some(h => h.textContent === 'Score history' && h.parentElement.querySelector('table'))", timeout=15000)
         check(True, "quality: a snapshot on request shows in the score history")
 
+        # Rules in two modes: one enforced, one warn only; both survive a reload.
+        page.check("input[aria-label='email_valid']")
+        page.check("input[aria-label='Warn only country_known']")
+        page.click("button:has-text('Save rules')")
+        page.wait_for_selector("#rules-saved", timeout=15000)
+        check("warn only: country_known" in page.locator("#rules-saved").inner_text(),
+              "quality: a rule can be set to warn only")
+        page.reload()
+        page.wait_for_selector("input[aria-label='Warn only country_known']", timeout=15000)
+        check(page.is_checked("input[aria-label='Warn only country_known']")
+              and page.is_checked("input[aria-label='email_valid']")
+              and not page.is_checked("input[aria-label='country_known']"),
+              "quality: enforce and warn-only choices are kept after a reload")
+
         # Survivorship: apply the rules to the profiles already resolved.
         open_page("identity", "button:has-text('Apply to existing profiles')")
         page.click("button:has-text('Apply to existing profiles')")

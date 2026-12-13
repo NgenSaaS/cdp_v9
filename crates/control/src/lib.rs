@@ -1052,6 +1052,23 @@ CREATE POLICY workspace_isolation ON {s}.segment_reviews
 ALTER TABLE {s}.segments ADD COLUMN evaluated_version integer, ADD COLUMN full_evaluated_at timestamptz;
 CREATE INDEX customer_profiles_updated ON {s}.customer_profiles (workspace, updated_at);
 ",
+    // Warn mode for a rule (E22-3): a row that breaks a warn rule still lands; the warning is kept.
+    r"
+ALTER TABLE {s}.source_rules ADD COLUMN mode text NOT NULL DEFAULT 'fail' CHECK (mode IN ('fail', 'warn'));
+CREATE TABLE {s}.customer_warnings (
+    workspace text NOT NULL,
+    source text NOT NULL,
+    profile_id text NOT NULL,
+    reasons jsonb NOT NULL,
+    at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, source, profile_id)
+);
+ALTER TABLE {s}.customer_warnings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.customer_warnings FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.customer_warnings
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {

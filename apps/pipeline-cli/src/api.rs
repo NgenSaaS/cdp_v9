@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 143] = [
+pub const ROUTES: [Route; 144] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -499,6 +499,7 @@ pub const ROUTES: [Route; 143] = [
     ),
     route("get", "/v1/quality/results", Permission::Read, None),
     route("get", "/v1/quality/failed", Permission::Read, None),
+    route("get", "/v1/quality/warnings", Permission::Read, None),
     route(
         "post",
         "/v1/quality/failed/reprocess",
@@ -912,6 +913,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/exports/{id}/download", get(download_export))
         .route("/v1/quality/results", get(quality_results))
         .route("/v1/quality/failed", get(failed_records))
+        .route("/v1/quality/warnings", get(quality_warnings))
         .route("/v1/quality/failed/reprocess", post(reprocess_failed))
         .route("/v1/quality/failed/{id}/dismiss", post(dismiss_failed))
         .route(
@@ -3588,7 +3590,7 @@ async fn promote_ingestion(
     .await?;
     let mut body = json!({
         "read": result.read, "created": result.created, "replaced": result.replaced,
-        "unchanged": result.unchanged, "rejected": result.rejected,
+        "unchanged": result.unchanged, "rejected": result.rejected, "warned": result.warned,
     });
     let mut summary = format!(
         "{detail}: {} created, {} replaced, {} unchanged, {} rejected",
@@ -3876,8 +3878,14 @@ async fn get_source_rules(
     Query(params): Query<CustomerParams>,
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
-    let rules = with_control(&state, move |c| c.source_rules(&workspace, &name)).await?;
-    Ok(ok(json!({ "rules": rules })))
+    let (rules, warn) = with_control(&state, move |c| {
+        Ok((
+            c.source_rules(&workspace, &name)?,
+            c.source_warn_rules(&workspace, &name)?,
+        ))
+    })
+    .await?;
+    Ok(ok(json!({ "rules": rules, "warn": warn })))
 }
 
 async fn put_source_rules(
@@ -3893,13 +3901,42 @@ async fn put_source_rules(
         .flatten()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
+    let warn_requested: Vec<String> = document
+        .get("warn")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
     let workspace = workspace(params.workspace);
-    let detail = format!("{workspace}/{name}: {} rule(s)", requested.len());
-    let rules = with_control(&state, move |c| {
-        c.put_source_rules(&workspace, &name, &requested)
+    let detail = format!(
+        "{workspace}/{name}: {} rule(s), {} in warn mode",
+        requested.len(),
+        warn_requested.len()
+    );
+    let (rules, warn) = with_control(&state, move |c| {
+        c.put_source_rules_modes(&workspace, &name, &requested, &warn_requested)
     })
     .await?;
-    Ok(with_detail(ok(json!({ "rules": rules })), detail))
+    Ok(with_detail(
+        ok(json!({ "rules": rules, "warn": warn })),
+        detail,
+    ))
+}
+
+/// Rows that landed but broke a rule in warn mode (E22-3). Record ids and rule names only.
+async fn quality_warnings(
+    State(state): State<Shared>,
+    Query(params): Query<FailedParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let source = params.source.unwrap_or_default();
+    let limit = params.limit.unwrap_or(100);
+    let rows = with_control(&state, move |c| {
+        c.source_warnings(&workspace, &source, limit)
+    })
+    .await?;
+    Ok(ok(json!({ "warnings": rows })))
 }
 
 #[derive(serde::Deserialize)]

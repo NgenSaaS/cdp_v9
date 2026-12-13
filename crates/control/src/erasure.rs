@@ -222,6 +222,8 @@ impl Control {
             rejects += tx
                 .execute(&format!("DELETE FROM {s}.customer_rejects WHERE workspace = $1 AND source = $2 AND profile_id = $3"), &[&workspace, source, record_id])
                 .map_err(db("erase rejects"))?;
+            tx.execute(&format!("DELETE FROM {s}.customer_warnings WHERE workspace = $1 AND source = $2 AND profile_id = $3"), &[&workspace, source, record_id])
+                .map_err(db("erase warnings"))?;
             let table = landing_table(workspace, source);
             let exists = tx
                 .query_opt("SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2", &[&s, &table])
@@ -244,6 +246,13 @@ impl Control {
                 &[&workspace, &ids],
             )
             .map_err(db("erase rejects"))?;
+        tx.execute(
+            &format!(
+                "DELETE FROM {s}.customer_warnings WHERE workspace = $1 AND profile_id = ANY($2)"
+            ),
+            &[&workspace, &ids],
+        )
+        .map_err(db("erase warnings"))?;
         // A stored export file that names any of them is cleared; the record of the export stays.
         let mut exports = 0_u64;
         for who in &ids {

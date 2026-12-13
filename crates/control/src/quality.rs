@@ -28,15 +28,35 @@ fn round(x: f64) -> f64 {
     (x * 10_000.0).round() / 10_000.0
 }
 
-/// Freshness from the age of the newest record in hours.
+/// Freshness from the age of the newest record in hours: full marks up to a day, none after a week.
 #[must_use]
 pub fn freshness_score(age_hours: f64) -> f64 {
-    if age_hours <= 24.0 {
+    freshness_between(age_hours, 24.0, 168.0)
+}
+
+/// Freshness with its own window: 1 up to `fresh` hours, 0 from `stale` hours, a straight line between.
+#[must_use]
+pub fn freshness_between(age_hours: f64, fresh: f64, stale: f64) -> f64 {
+    if age_hours <= fresh {
         1.0
-    } else if age_hours >= 168.0 {
+    } else if age_hours >= stale {
         0.0
     } else {
-        1.0 - (age_hours - 24.0) / 144.0
+        1.0 - (age_hours - fresh) / (stale - fresh)
+    }
+}
+
+/// The freshness window the deployment set (`CDP_FRESH_HOURS`, `CDP_STALE_HOURS`), else 24 h and 7 days.
+/// A window that is not a positive pair with fresh below stale is ignored.
+fn freshness_window() -> (f64, f64) {
+    let read = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+    };
+    match (read("CDP_FRESH_HOURS"), read("CDP_STALE_HOURS")) {
+        (Some(f), Some(st)) if f > 0.0 && st > f => (f, st),
+        _ => (24.0, 168.0),
     }
 }
 
@@ -111,7 +131,8 @@ impl Control {
         });
         let uniqueness = (key_rows > 0).then(|| key_distinct as f64 / key_rows as f64);
         let consistency = (profiles > 0).then(|| 1.0 - blocked as f64 / profiles as f64);
-        let freshness = age.map(freshness_score);
+        let (fresh_h, stale_h) = freshness_window();
+        let freshness = age.map(|a| freshness_between(a, fresh_h, stale_h));
 
         let scores = [validity, completeness, uniqueness, consistency, freshness];
         let measured: Vec<f64> = scores.iter().flatten().copied().collect();
@@ -132,10 +153,44 @@ impl Control {
                 })),
                 "uniqueness": dim(uniqueness, json!({"keys": key_rows, "distinct_keys": key_distinct})),
                 "consistency": dim(consistency, json!({"profiles": profiles, "profiles_in_blocked_merges": blocked})),
-                "freshness": dim(freshness, json!({"newest_record_age_hours": age.map(round)})),
+                "freshness": dim(freshness, json!({"newest_record_age_hours": age.map(round), "fresh_hours": fresh_h, "stale_hours": stale_h})),
             },
         }))
     }
+}
+
+/// A fall of this much (5 points) in a score between two snapshots raises an alert.
+const DROP_ALERT: f64 = 0.05;
+
+/// The dimensions whose score fell by `DROP_ALERT` or more from `before` to `now`.
+fn score_drops(before: &Value, now: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut check = |name: &str, was: Option<f64>, is: Option<f64>| {
+        if let (Some(a), Some(b)) = (was, is)
+            && a - b >= DROP_ALERT - 1e-9
+        {
+            out.push(json!({"dimension": name, "from": round(a), "to": round(b)}));
+        }
+    };
+    check(
+        "overall",
+        before["overall"].as_f64(),
+        now["overall"].as_f64(),
+    );
+    for d in [
+        "validity",
+        "completeness",
+        "uniqueness",
+        "consistency",
+        "freshness",
+    ] {
+        check(
+            d,
+            before["dimensions"][d]["score"].as_f64(),
+            now["dimensions"][d]["score"].as_f64(),
+        );
+    }
+    out
 }
 
 /// Snapshots kept per source; older ones are dropped.
@@ -150,9 +205,48 @@ impl Control {
     /// # Errors
     /// `PLAT-DSRC-001` for a bad name; a database diagnostic.
     pub fn snapshot_quality(&mut self, workspace: &str, source: &str) -> Result<Value, Diagnostic> {
-        let scores = self.quality(workspace, source)?;
+        let mut scores = self.quality(workspace, source)?;
         let s = self.s().to_owned();
         let db = |e: postgres::Error| db_error("keep quality snapshot", &e);
+        // A score that fell by DROP_ALERT or more since the last snapshot is an alert: kept with
+        // the snapshot, shown in the console, and written to the audit log (E22-2).
+        let before: Option<Value> = self
+            .client
+            .query_opt(
+                &format!(
+                    "SELECT scores FROM {s}.quality_history WHERE workspace = $1 AND source = $2 ORDER BY id DESC LIMIT 1"
+                ),
+                &[&workspace, &source],
+            )
+            .map_err(db)?
+            .map(|r| r.get(0));
+        let alerts = before
+            .as_ref()
+            .map_or_else(Vec::new, |b| score_drops(b, &scores));
+        scores["alerts"] = Value::Array(alerts.clone());
+        if !alerts.is_empty() {
+            let named = alerts
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{} {:.0}% to {:.0}%",
+                        a["dimension"].as_str().unwrap_or("?"),
+                        a["from"].as_f64().unwrap_or(0.0) * 100.0,
+                        a["to"].as_f64().unwrap_or(0.0) * 100.0
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.audit(&crate::audit::AuditEntry {
+                actor: "quality-monitor".to_owned(),
+                role: None,
+                action: "quality.drop".to_owned(),
+                resource: format!("/v1/sources/{source}/quality"),
+                outcome: crate::audit::AuditOutcome::Succeeded,
+                detail: Some(format!("workspace {workspace}: {named}")),
+                source: "scheduler".to_owned(),
+            })?;
+        }
         let overall = scores["overall"].as_f64();
         self.client
             .execute(
@@ -254,6 +348,7 @@ impl Control {
                     "uniqueness": dim("uniqueness"),
                     "consistency": dim("consistency"),
                     "freshness": dim("freshness"),
+                    "alerts": scores["alerts"].clone(),
                 })
             })
             .collect())
@@ -401,7 +496,7 @@ impl Control {
 
 #[cfg(test)]
 mod tests {
-    use super::freshness_score;
+    use super::{freshness_between, freshness_score};
 
     #[test]
     fn freshness_is_full_then_linear_then_zero() {
@@ -410,5 +505,9 @@ mod tests {
         assert!((freshness_score(96.0) - 0.5).abs() < 1e-9);
         assert!(freshness_score(168.0).abs() < 1e-9);
         assert!(freshness_score(1000.0).abs() < 1e-9);
+        // A deployment's own window: fresh for 1 hour, stale after 5.
+        assert!((freshness_between(1.0, 1.0, 5.0) - 1.0).abs() < 1e-9);
+        assert!((freshness_between(3.0, 1.0, 5.0) - 0.5).abs() < 1e-9);
+        assert!(freshness_between(5.0, 1.0, 5.0).abs() < 1e-9);
     }
 }
