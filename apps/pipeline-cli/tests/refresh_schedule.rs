@@ -162,3 +162,62 @@ fn due_schedules_refresh_segments_and_audiences_once() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn a_refresh_lost_to_a_crash_is_run_again_after_the_grace_period() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_refresh_crash_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    put(&mut c, "acme", "a", "Pune");
+    c.put_segment(
+        "acme",
+        "pune",
+        "ana",
+        None,
+        &json!({"filter": {"field": "city", "op": "eq", "value": "Pune"}}),
+    )
+    .unwrap();
+    c.publish_segment("acme", "pune", "ana", None).unwrap();
+    c.put_refresh_schedule("acme", "segment", "pune", "0 * * * *", "UTC", true)
+        .unwrap();
+    let t1 = Utc::now() + Duration::hours(2);
+    assert_eq!(c.run_due_refreshes(t1).unwrap().len(), 1);
+    assert!(
+        schedule(&mut c, "acme", "segment", "pune")["last_run_at"]
+            .as_str()
+            .is_some()
+    );
+
+    // Simulate a crash after the claim: the run started but never recorded an end.
+    let mut raw = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    raw.batch_execute(&format!(
+        "SELECT set_config('cdp.workspace', 'acme', false);
+         UPDATE {schema}.refresh_schedules SET running_since = '{}' WHERE name = 'pune'",
+        t1.to_rfc3339()
+    ))
+    .unwrap();
+    // Within the grace period nothing runs again; after it, the refresh does.
+    assert_eq!(
+        c.run_due_refreshes(t1 + Duration::minutes(10)).unwrap(),
+        Vec::new()
+    );
+    let runs = c.run_due_refreshes(t1 + Duration::minutes(40)).unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(
+        c.run_due_refreshes(t1 + Duration::minutes(41)).unwrap(),
+        Vec::new()
+    );
+
+    drop(c);
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}
