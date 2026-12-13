@@ -5210,7 +5210,7 @@
         "tags": [
           "identity"
         ],
-        "description": "Nodes are the profile, its source records and the profiles merged into it. Each edge carries the rule that linked it, a confidence (1.0 for exact-key rules), an explanation and, for a merge, a fingerprint of the key (never the key). Merges refused for conflicting birth dates are listed in `refused_merges`.",
+        "description": "Nodes are the profile, its source records and the profiles merged into it. Each edge carries the rule that linked it, a confidence (1.0 for exact-key rules, the match score for a look-alike merge), an explanation and, for a merge, a fingerprint of the key (never the key). Merges refused for conflicting birth dates are listed in `refused_merges`. With `hops` (1 to 4, default 1) the graph also follows merges made into the profiles that were merged in; those edges carry `hop`.",
         "parameters": [
           {
             "name": "id",
@@ -5227,6 +5227,18 @@
               "type": "string",
               "default": "default"
             }
+          },
+          {
+            "name": "hops",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4,
+              "default": 1
+            },
+            "description": "How far back to follow merges"
           }
         ],
         "responses": {

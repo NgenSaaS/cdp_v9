@@ -152,6 +152,29 @@ fn look_alike_profiles_are_queued_reviewed_merged_and_unmerged() {
         .decide_candidate(ws, johnson, true, "ana", Some("same address and birthday"))
         .unwrap();
     let merge_id = done["merge_id"].as_i64().unwrap();
+    // The graph shows the merge at the score the pair was queued with, not as a certainty.
+    let queued_score = queue.iter().find(|q| pair_is(q, &crm, &shop)).unwrap()["score"]
+        .as_f64()
+        .unwrap();
+    let graph = c.identity_graph(ws, &crm, 1).unwrap().unwrap();
+    let edge = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["merge_id"].as_i64() == Some(merge_id))
+        .expect("the merge is an edge");
+    assert!(
+        (edge["confidence"].as_f64().unwrap() - queued_score).abs() < 0.0015,
+        "{edge} vs {queued_score}"
+    );
+    assert!(edge["confidence"].as_f64().unwrap() < 1.0);
+    assert!(
+        edge["explanation"]
+            .as_str()
+            .unwrap()
+            .contains("approved by a person"),
+        "{edge}"
+    );
     let id_of = |c: &mut Control, p: &str| c.profile(ws, p).unwrap().unwrap().id;
     assert_eq!(
         id_of(&mut c, &crm),
@@ -235,6 +258,24 @@ fn look_alike_profiles_are_queued_reviewed_merged_and_unmerged() {
     let (merged, _) = c.match_candidates(ws, "merged_auto", 10, None).unwrap();
     assert_eq!(merged.len(), 1);
     assert!(merged[0]["merge_id"].as_i64().is_some());
+    let graph = c.identity_graph(ws, &li, 1).unwrap().unwrap();
+    let auto_edge = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["merge_id"].as_i64() == merged[0]["merge_id"].as_i64())
+        .expect("the automatic merge is an edge");
+    assert!(
+        auto_edge["confidence"].as_f64().unwrap() >= 0.9,
+        "{auto_edge}"
+    );
+    assert!(
+        auto_edge["explanation"]
+            .as_str()
+            .unwrap()
+            .contains("without review"),
+        "{auto_edge}"
+    );
 
     drop(c);
     let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();

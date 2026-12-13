@@ -786,10 +786,12 @@ impl Control {
     ///
     /// # Errors
     /// A bad workspace; a database diagnostic.
+    #[allow(clippy::too_many_lines)] // one graph, built hop by hop
     pub fn identity_graph(
         &mut self,
         workspace: &str,
         id: &str,
+        hops: u32,
     ) -> Result<Option<Value>, Diagnostic> {
         let Some(profile) = self.profile(workspace, id)? else {
             return Ok(None);
@@ -813,6 +815,7 @@ impl Control {
             }));
         }
         let mut refused = Vec::new();
+        let mut frontier: Vec<String> = Vec::new();
         for d in identity["decisions"].as_array().into_iter().flatten() {
             let rule = d["rule"].as_str().unwrap_or("");
             match d["action"].as_str() {
@@ -822,15 +825,10 @@ impl Control {
                         if !nodes.iter().any(|n| n["id"] == node) {
                             nodes.push(json!({"id": node, "type": "merged_profile", "label": old}));
                         }
-                        edges.push(json!({
-                            "from": node, "to": me, "rule": rule, "confidence": 1.0, "at": d["at"],
-                            "key_fingerprint": d["key"], "merge_id": d["id"],
-                            "explanation": if rule == "record" {
-                                format!("{old} was merged in because one record linked both")
-                            } else {
-                                format!("{old} was merged in because both had the same {rule}")
-                            },
-                        }));
+                        frontier.push(old.to_owned());
+                        let mut edge = self.merge_edge(workspace, &node, &me, old, d);
+                        edge["hop"] = json!(1);
+                        edges.push(edge);
                     }
                 }
                 Some("blocked") => {
@@ -839,9 +837,85 @@ impl Control {
                 _ => {}
             }
         }
+        // Further hops: merges that happened into the profiles that were merged in.
+        let s = self.s().to_owned();
+        for hop in 2..=hops.min(MAX_HOPS) {
+            if frontier.is_empty() || nodes.len() >= MAX_GRAPH_NODES {
+                break;
+            }
+            let rows = self
+                .client
+                .query(
+                    &format!("SELECT at, action, rule, key_hash, survivor, absorbed, id FROM {s}.identity_merges WHERE workspace = $1 AND action = 'merge' AND survivor = ANY($2) ORDER BY id"),
+                    &[&workspace, &frontier],
+                )
+                .map_err(|e| db_error("read earlier merges", &e))?;
+            frontier = Vec::new();
+            for r in &rows {
+                let (survivor, old): (String, Option<String>) = (r.get(4), r.get(5));
+                let Some(old) = old else { continue };
+                let node = format!("alias:{old}");
+                let to = format!("alias:{survivor}");
+                if nodes.iter().any(|n| n["id"] == node) || nodes.len() >= MAX_GRAPH_NODES {
+                    continue;
+                }
+                nodes.push(json!({"id": node, "type": "merged_profile", "label": old}));
+                let at: chrono::DateTime<chrono::Utc> = r.get(0);
+                let decision = json!({
+                    "at": at.to_rfc3339(), "rule": r.get::<_, String>(2),
+                    "key": r.get::<_, Option<String>>(3), "id": r.get::<_, i64>(6),
+                });
+                let mut edge = self.merge_edge(workspace, &node, &to, &old, &decision);
+                edge["hop"] = json!(hop);
+                edges.push(edge);
+                frontier.push(old);
+            }
+        }
         Ok(Some(
             json!({"profile_id": profile.id, "nodes": nodes, "edges": edges, "refused_merges": refused}),
         ))
+    }
+
+    /// One merge as a graph edge. A scored merge carries the match score it was made at as its
+    /// confidence (a person's approval of a queued pair, or an automatic merge); an exact-key
+    /// merge is certain.
+    fn merge_edge(&mut self, workspace: &str, from: &str, to: &str, old: &str, d: &Value) -> Value {
+        let rule = d["rule"].as_str().unwrap_or("");
+        let s = self.s().to_owned();
+        let score: Option<f64> = if let Some(n) = rule.strip_prefix("score:") {
+            n.parse().ok()
+        } else if rule == "review" {
+            d["id"].as_i64().and_then(|merge_id| {
+                self.client
+                    .query_opt(
+                        &format!("SELECT score FROM {s}.match_candidates WHERE workspace = $1 AND merge_id = $2"),
+                        &[&workspace, &merge_id],
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|r| r.get(0))
+            })
+        } else {
+            None
+        };
+        let explanation = match (rule, score) {
+            ("record", _) => format!("{old} was merged in because one record linked both"),
+            (_, Some(score)) => format!(
+                "{old} was merged in as a look-alike (match score {score:.2}){}",
+                if rule == "review" {
+                    ", approved by a person"
+                } else {
+                    ", without review"
+                }
+            ),
+            _ => format!("{old} was merged in because both had the same {rule}"),
+        };
+        json!({
+            "from": from, "to": to, "rule": rule,
+            "confidence": score.map_or(1.0, |s| (s * 1000.0).round() / 1000.0),
+            "at": d["at"], "key_fingerprint": d["key"], "merge_id": d["id"],
+            "explanation": explanation,
+        })
     }
 
     /// Counts for the identity overview.
@@ -887,6 +961,11 @@ impl Control {
         })
     }
 }
+
+/// The most hops the identity graph follows from the surviving profile.
+const MAX_HOPS: u32 = 4;
+/// The most nodes the graph returns.
+const MAX_GRAPH_NODES: usize = 200;
 
 /// How many attributes a record fills.
 fn filled(rec: &(String, String, Value)) -> usize {
