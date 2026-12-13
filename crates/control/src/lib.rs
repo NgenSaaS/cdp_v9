@@ -1046,6 +1046,12 @@ CREATE POLICY workspace_isolation ON {s}.segment_reviews
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // Incremental segment evaluation (E25-2): which version the members were last computed for,
+    // when the last full pass was (one a day is forced), and an index to find the profiles written since.
+    r"
+ALTER TABLE {s}.segments ADD COLUMN evaluated_version integer, ADD COLUMN full_evaluated_at timestamptz;
+CREATE INDEX customer_profiles_updated ON {s}.customer_profiles (workspace, updated_at);
+",
 ];
 
 impl Control {

@@ -929,6 +929,8 @@ fn merge_pair(
         &[&workspace, &absorbed],
     )
     .map_err(|e| fail("remove absorbed profile", &e))?;
+    crate::segments::forget_memberships(tx, s, workspace, absorbed)
+        .map_err(|e| fail("remove absorbed profile from segments", &e))?;
     tx.execute(
         &format!(
             "INSERT INTO {s}.profile_aliases (workspace, alias_id, profile_id) VALUES ($1, $2, $3)

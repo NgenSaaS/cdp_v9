@@ -1297,6 +1297,8 @@ struct CustomerParams {
     /// Saved-search list filters (E23-3).
     folder: Option<String>,
     tag: Option<String>,
+    /// Evaluate every profile instead of only those written since the last pass.
+    full: Option<bool>,
 }
 
 fn workspace(param: Option<String>) -> String {
@@ -2558,7 +2560,11 @@ async fn evaluate_segment(
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
     let detail = format!("{workspace}/{name}");
-    let done = with_control(&state, move |c| c.evaluate_segment(&workspace, &name)).await?;
+    let full = params.full == Some(true);
+    let done = with_control(&state, move |c| {
+        c.evaluate_segment_mode(&workspace, &name, full)
+    })
+    .await?;
     Ok(with_detail(ok(done), detail))
 }
 

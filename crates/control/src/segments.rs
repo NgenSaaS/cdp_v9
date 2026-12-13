@@ -20,6 +20,42 @@ const MAX_SEGMENTS: i64 = 200;
 /// The most rows one page of members or history returns.
 const MAX_PAGE: i64 = 500;
 
+/// Takes a profile out of every segment it is in (it was merged into another one), logging the
+/// exit and keeping the member counts right, so an incremental evaluation need not look for
+/// members whose profile is gone.
+pub(crate) fn forget_memberships(
+    tx: &mut postgres::Transaction<'_>,
+    s: &str,
+    workspace: &str,
+    profile_id: &str,
+) -> Result<(), postgres::Error> {
+    tx.execute(
+        &format!(
+            "WITH del AS (DELETE FROM {s}.segment_members WHERE workspace = $1 AND profile_id = $2 RETURNING segment),
+                  hist AS (INSERT INTO {s}.segment_history (workspace, segment, profile_id, change, version)
+                           SELECT $1, d.segment, $2, 'exited', coalesce(g.published_version, 0)
+                           FROM del d LEFT JOIN {s}.segments g ON g.workspace = $1 AND g.name = d.segment)
+             UPDATE {s}.segments g SET member_count = greatest(g.member_count - 1, 0)
+             WHERE g.workspace = $1 AND g.member_count IS NOT NULL AND g.name IN (SELECT segment FROM del)"
+        ),
+        &[&workspace, &profile_id],
+    )?;
+    Ok(())
+}
+
+/// Whether a filter reads anything but the profile's own attributes (events, consent).
+fn depends_on_other_tables(filter: &Value) -> bool {
+    match filter {
+        Value::Object(map) => {
+            map.contains_key("event")
+                || map.contains_key("consent")
+                || map.values().any(depends_on_other_tables)
+        }
+        Value::Array(items) => items.iter().any(depends_on_other_tables),
+        _ => false,
+    }
+}
+
 fn bad(message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("segment", message).with_code("PLAT-QRY-001")
 }
@@ -300,12 +336,29 @@ impl Control {
     }
 
     /// Brings the stored members in line with the published definition and
-    /// logs who entered and who left.
+    /// logs who entered and who left. After a first evaluation of the same version, a
+    /// definition that depends only on profile attributes looks only at the profiles written
+    /// since (E25-2); anything else is evaluated in full.
     ///
     /// # Errors
     /// `PLAT-CTL-003` for an unknown segment; `PLAT-QRY-001` when nothing is
     /// published; a database diagnostic.
     pub fn evaluate_segment(&mut self, workspace: &str, name: &str) -> Result<Value, Diagnostic> {
+        self.evaluate_segment_mode(workspace, name, false)
+    }
+
+    /// As [`Control::evaluate_segment`]; `full` evaluates every profile even where an incremental
+    /// pass would do.
+    ///
+    /// # Errors
+    /// As [`Control::evaluate_segment`].
+    #[allow(clippy::too_many_lines)] // the two statements read best side by side
+    pub fn evaluate_segment_mode(
+        &mut self,
+        workspace: &str,
+        name: &str,
+        full: bool,
+    ) -> Result<Value, Diagnostic> {
         let found = self.segment(workspace, name)?.ok_or_else(|| gone(name))?;
         let Some(version) = found["published_version"].as_i64() else {
             return Err(bad(
@@ -330,22 +383,51 @@ impl Control {
         let db = |e: postgres::Error| db_error("evaluate segment", &e);
         let mut tx = self.client.transaction().map_err(db)?;
         // One evaluation at a time per segment.
-        tx.execute(
-            &format!("SELECT 1 FROM {s}.segments WHERE workspace = $1 AND name = $2 FOR UPDATE"),
-            &[&workspace, &name],
-        )
-        .map_err(db)?;
+        let state = tx
+            .query_one(
+                &format!("SELECT evaluated_version, evaluated_at, full_evaluated_at FROM {s}.segments WHERE workspace = $1 AND name = $2 FOR UPDATE"),
+                &[&workspace, &name],
+            )
+            .map_err(db)?;
+        let (last_version, last_at, last_full): (
+            Option<i32>,
+            Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
+        ) = (state.get(0), state.get(1), state.get(2));
+        // Behaviour and consent conditions change without the profile being written, so only an
+        // attribute-only definition can be brought up to date from the profiles written since.
+        // A minute of overlap covers a write that committed while the last pass was running.
+        let since = match (last_version, last_at) {
+            (Some(v), Some(at))
+                if !full
+                    && v == version
+                    && !depends_on_other_tables(&filter)
+                    && last_full.is_some_and(|f| Utc::now() - f < chrono::Duration::hours(24)) =>
+            {
+                Some(at - chrono::Duration::seconds(60))
+            }
+            _ => None,
+        };
         let mut args: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&workspace, &name, &version];
         if let Some(c) = &compiled {
             args.extend(c.params.iter().map(Param::as_sql));
         }
+        let since_no = args.len() + 1;
+        if let Some(at) = &since {
+            args.push(at);
+        }
+        let touched = if since.is_some() {
+            format!(" AND customer_profiles.updated_at >= ${since_no}")
+        } else {
+            String::new()
+        };
         let entered = tx
             .execute(
                 &format!(
                     "WITH ins AS (
                        INSERT INTO {s}.segment_members (workspace, segment, profile_id)
                        SELECT customer_profiles.workspace, $2, customer_profiles.profile_id
-                       FROM {s}.customer_profiles WHERE customer_profiles.workspace = $1 AND ({condition})
+                       FROM {s}.customer_profiles WHERE customer_profiles.workspace = $1 AND ({condition}){touched}
                        ON CONFLICT DO NOTHING RETURNING profile_id)
                      INSERT INTO {s}.segment_history (workspace, segment, profile_id, change, version)
                      SELECT $1, $2, profile_id, 'entered', $3 FROM ins"
@@ -353,36 +435,82 @@ impl Control {
                 &args,
             )
             .map_err(db)?;
-        let exited = tx
-            .execute(
-                &format!(
-                    "WITH del AS (
-                       DELETE FROM {s}.segment_members m WHERE m.workspace = $1 AND m.segment = $2
-                         AND NOT EXISTS (SELECT 1 FROM {s}.customer_profiles
-                           WHERE customer_profiles.workspace = $1 AND customer_profiles.profile_id = m.profile_id AND ({condition}))
-                       RETURNING m.profile_id)
-                     INSERT INTO {s}.segment_history (workspace, segment, profile_id, change, version)
-                     SELECT $1, $2, profile_id, 'exited', $3 FROM del"
-                ),
+        let exited_sql = |leaving: &str| {
+            format!(
+                "WITH del AS (
+                   DELETE FROM {s}.segment_members m WHERE m.workspace = $1 AND m.segment = $2
+                     AND {leaving}
+                   RETURNING m.profile_id)
+                 INSERT INTO {s}.segment_history (workspace, segment, profile_id, change, version)
+                 SELECT $1, $2, profile_id, 'exited', $3 FROM del"
+            )
+        };
+        let exited = if since.is_some() {
+            // Only the profiles written since can have stopped matching; members are not scanned
+            // one by one (a merged-away profile is taken out of its segments when it is merged).
+            // The profiles that no longer match are listed first, then removed in chunks.
+            let stopped: Vec<String> = tx
+                .query(
+                    &format!(
+                        "SELECT customer_profiles.profile_id FROM {s}.customer_profiles
+                         WHERE customer_profiles.workspace = $1 AND customer_profiles.updated_at >= ${since_no}
+                           AND $2::text IS NOT NULL AND $3::int IS NOT NULL
+                           AND NOT COALESCE(({condition}), false)"
+                    ),
+                    &args,
+                )
+                .map_err(db)?
+                .iter()
+                .map(|r| r.get(0))
+                .collect();
+            let mut left = 0;
+            for chunk in stopped.chunks(5_000) {
+                let ids: Vec<&str> = chunk.iter().map(String::as_str).collect();
+                left += tx
+                    .execute(
+                        &exited_sql("m.profile_id = ANY($4::text[])"),
+                        &[&workspace, &name, &version, &ids],
+                    )
+                    .map_err(db)?;
+            }
+            left
+        } else {
+            tx.execute(
+                &exited_sql(&format!(
+                    "NOT EXISTS (SELECT 1 FROM {s}.customer_profiles
+                       WHERE customer_profiles.workspace = $1 AND customer_profiles.profile_id = m.profile_id AND ({condition}))"
+                )),
                 &args,
             )
-            .map_err(db)?;
-        let members: i64 = tx
-            .query_one(
-                &format!(
-                    "SELECT count(*) FROM {s}.segment_members WHERE workspace = $1 AND segment = $2"
-                ),
-                &[&workspace, &name],
-            )
             .map_err(db)?
-            .get(0);
+        };
+        // An incremental pass knows the size from the last one and what changed; a full pass
+        // (and the first) counts the members.
+        let known: Option<i64> = found["member_count"].as_i64();
+        let members: i64 = match (since.is_some(), known) {
+            (true, Some(before)) => {
+                i64::try_from(entered).unwrap_or(0) - i64::try_from(exited).unwrap_or(0) + before
+            }
+            _ => tx
+                .query_one(
+                    &format!(
+                        "SELECT count(*) FROM {s}.segment_members WHERE workspace = $1 AND segment = $2"
+                    ),
+                    &[&workspace, &name],
+                )
+                .map_err(db)?
+                .get(0),
+        };
         tx.execute(
-            &format!("UPDATE {s}.segments SET evaluated_at = now(), member_count = $3 WHERE workspace = $1 AND name = $2"),
-            &[&workspace, &name, &members],
+            &format!("UPDATE {s}.segments SET evaluated_at = now(), evaluated_version = $4, member_count = $3, full_evaluated_at = CASE WHEN $5 THEN now() ELSE full_evaluated_at END WHERE workspace = $1 AND name = $2"),
+            &[&workspace, &name, &members, &version, &since.is_none()],
         )
         .map_err(db)?;
         tx.commit().map_err(db)?;
-        Ok(json!({ "version": version, "entered": entered, "exited": exited, "members": members }))
+        Ok(json!({
+            "version": version, "entered": entered, "exited": exited, "members": members,
+            "mode": if since.is_some() { "incremental" } else { "full" },
+        }))
     }
 
     /// The stored members, by profile id, after `after`.
