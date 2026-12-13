@@ -2308,7 +2308,27 @@ async function erasuresView() {
     out.erasures.length ? table(['#', 'When', 'By', 'Reason', 'Customer (hash)', 'Removed'], out.erasures.map((x) => ({ cells: [
       x.id, when(x.at), x.actor, x.reason, x.subject.slice(0, 12) + '…',
       Object.entries(x.erased).filter(([, n]) => n).map(([k, n]) => k + ' ' + n).join(', '),
-    ] }))) : h('div', { class: 'empty' }, 'No erasures.'));
+    ] }))) : h('div', { class: 'empty' }, 'No erasures.'),
+    bulkErasePanel());
+}
+
+// Erase several customers at once (admin): one id per line, confirmed by writing the count.
+function bulkErasePanel() {
+  const ids = h('textarea', { rows: 4, 'aria-label': 'Customer ids, one per line', placeholder: 'One customer id per line (up to 200)' });
+  const reason = h('input', { type: 'text', 'aria-label': 'Reason', placeholder: 'Reason, at least 8 characters', size: 40 });
+  const confirm = h('input', { type: 'text', 'aria-label': 'Confirmation', placeholder: 'Type: erase N customers', size: 28 });
+  const msg = h('div', { id: 'bulk-erase-out' });
+  const go = h('button', { class: 'btn', type: 'button' }, 'Erase these customers');
+  const list = () => ids.value.split('\n').map((x) => x.trim()).filter(Boolean);
+  go.addEventListener('click', async () => {
+    try {
+      const done = await post(ws('/v1/customers/erase-bulk'), JSON.stringify({ ids: list(), reason: reason.value.trim(), confirm: confirm.value.trim() }));
+      msg.replaceChildren(h('div', { class: 'note' }, done.erased + ' erased, ' + done.not_found.length + ' not found, ' + done.failed.length + ' failed.'));
+    } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  });
+  if (!can('admin')) return h('span', {});
+  return h('div', { class: 'pn', id: 'bulk-erase', style: 'margin-top:12px' }, h('h3', {}, 'Erase several customers'),
+    h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'This cannot be undone. Each customer is removed from every store, as for a single erasure.'), ids, h('div', { class: 'row' }, reason, confirm, go), msg));
 }
 
 function detail(key, d) {

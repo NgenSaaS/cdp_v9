@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 147] = [
+pub const ROUTES: [Route; 148] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -463,6 +463,12 @@ pub const ROUTES: [Route; 147] = [
         "/v1/customers/{id}/erase",
         Permission::Erase,
         Some("customer.erase"),
+    ),
+    route(
+        "post",
+        "/v1/customers/erase-bulk",
+        Permission::Erase,
+        Some("customer.erase_bulk"),
     ),
     route("get", "/v1/erasures", Permission::Audit, None),
     route(
@@ -909,6 +915,7 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/approvals", get(list_approvals))
         .route("/v1/backfills", get(list_backfills).post(request_backfill))
         .route("/v1/customers/{id}/erase", post(erase_customer))
+        .route("/v1/customers/erase-bulk", post(erase_customers))
         .route("/v1/erasures", get(list_erasures))
         .route(
             "/v1/customers/indexes",
@@ -4539,6 +4546,49 @@ async fn erase_customer(
     .await?;
     // The audit entry names the erasure, never the id.
     let detail = format!("{workspace}: erasure {}", out["erasure_id"]);
+    Ok(with_detail(ok(out), detail))
+}
+
+/// Erases many customers at once (E16-9). The caller confirms with the number of customers, so a
+/// pasted list cannot be erased by accident; the audit entry holds counts, never ids.
+async fn erase_customers(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-ERA-001")?;
+    let ids: Vec<String> = d
+        .get("ids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let reason = d
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let expected = format!("erase {} customers", ids.len());
+    if d.get("confirm").and_then(Value::as_str) != Some(expected.as_str()) {
+        return Err(Diagnostic::invalid(
+            "confirm",
+            format!("confirm: write exactly \"{expected}\""),
+        )
+        .with_code("PLAT-ERA-001")
+        .into());
+    }
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    let out = with_control(&state, move |c| c.erase_customers(&ws, &ids, &me, &reason)).await?;
+    let detail = format!(
+        "{workspace}: {} erased, {} not found, {} failed",
+        out["erased"],
+        out["not_found"].as_array().map_or(0, Vec::len),
+        out["failed"].as_array().map_or(0, Vec::len)
+    );
     Ok(with_detail(ok(out), detail))
 }
 
