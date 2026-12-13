@@ -21,6 +21,47 @@ fn bad(message: impl Into<String>) -> Diagnostic {
 }
 
 impl Control {
+    /// How many members two segments share, from their member lists as last evaluated.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad workspace or an unknown segment; a database diagnostic.
+    pub fn segment_overlap(
+        &mut self,
+        workspace: &str,
+        a: &str,
+        b: &str,
+    ) -> Result<Option<Value>, Diagnostic> {
+        if self.segment(workspace, a)?.is_none() || self.segment(workspace, b)?.is_none() {
+            return Ok(None);
+        }
+        let s = self.s().to_owned();
+        let r = self
+            .client
+            .query_one(
+                &format!(
+                    "SELECT count(*) FILTER (WHERE x.profile_id IS NOT NULL AND y.profile_id IS NULL)::bigint,
+                            count(*) FILTER (WHERE x.profile_id IS NOT NULL AND y.profile_id IS NOT NULL)::bigint,
+                            count(*) FILTER (WHERE x.profile_id IS NULL AND y.profile_id IS NOT NULL)::bigint
+                     FROM (SELECT profile_id FROM {s}.segment_members WHERE workspace = $1 AND segment = $2) x
+                     FULL JOIN (SELECT profile_id FROM {s}.segment_members WHERE workspace = $1 AND segment = $3) y
+                       USING (profile_id)"
+                ),
+                &[&workspace, &a, &b],
+            )
+            .map_err(|e| db_error("segment overlap", &e))?;
+        let (only_a, both, only_b): (i64, i64, i64) = (r.get(0), r.get(1), r.get(2));
+        let either = only_a + both + only_b;
+        #[allow(clippy::cast_precision_loss)] // counts far below 2^52
+        let jaccard = if either == 0 {
+            0.0
+        } else {
+            both as f64 / either as f64
+        };
+        Ok(Some(json!({
+            "segment": a, "with": b, "only_a": only_a, "both": both, "only_b": only_b,
+            "either": either, "jaccard": jaccard,
+        })))
+    }
     /// Records the segment as it is now.
     ///
     /// # Errors

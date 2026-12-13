@@ -7127,6 +7127,58 @@
         },
         "x-required-role": "engineer"
       }
+    },
+    "/v1/segments/{name}/overlap": {
+      "get": {
+        "operationId": "segmentOverlap",
+        "summary": "How many members two segments share, from their member lists as last evaluated",
+        "tags": [
+          "segments"
+        ],
+        "description": "only_a, both, only_b, either and the Jaccard overlap.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          },
+          {
+            "name": "with",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such segment."
+          }
+        },
+        "x-required-role": "viewer"
+      }
     }
   },
   "components": {
