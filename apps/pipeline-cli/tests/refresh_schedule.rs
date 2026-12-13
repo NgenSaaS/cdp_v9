@@ -3,7 +3,7 @@
 //! result, fails visibly, is refused when it is too frequent, and one
 //! workspace never sees another's schedules.
 #![cfg(feature = "it")]
-use chrono::{Duration, Utc};
+use chrono::{Duration, DurationRound, Utc};
 use control::Control;
 use serde_json::{Map, Value, json};
 
@@ -189,7 +189,12 @@ fn a_refresh_lost_to_a_crash_is_run_again_after_the_grace_period() {
     c.publish_segment("acme", "pune", "ana", None).unwrap();
     c.put_refresh_schedule("acme", "segment", "pune", "0 * * * *", "UTC", true)
         .unwrap();
-    let t1 = Utc::now() + Duration::hours(2);
+    // Five past an hour, so the hourly schedule's next fire is outside the 41 minutes below
+    // whatever the clock says now.
+    let t1 = (Utc::now() + Duration::hours(2))
+        .duration_trunc(Duration::hours(1))
+        .unwrap()
+        + Duration::minutes(5);
     assert_eq!(c.run_due_refreshes(t1).unwrap().len(), 1);
     assert!(
         schedule(&mut c, "acme", "segment", "pune")["last_run_at"]
