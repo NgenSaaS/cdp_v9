@@ -203,3 +203,162 @@ impl Control {
         }))
     }
 }
+
+/// Snapshots kept per workspace; older ones are dropped.
+const KEEP: i64 = 90;
+/// The scheduler profiles a workspace this often.
+const EVERY_HOURS: i64 = 24;
+/// A fill rate that moved this much (5 points) between two snapshots is drift.
+const DRIFT: f64 = 0.05;
+
+impl Control {
+    /// Profiles the workspace now and keeps the shape of it: per attribute the fill rate and
+    /// the number of distinct values, never a value. The newest 90 are kept (E22-7).
+    ///
+    /// # Errors
+    /// As [`Control::profile_attributes`].
+    pub fn snapshot_profile(&mut self, workspace: &str, sample: i64) -> Result<Value, Diagnostic> {
+        let p = self.profile_attributes(workspace, sample)?;
+        let attributes: Vec<Value> = p["attributes"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| {
+                        json!({
+                            "name": x["name"], "type": x["type"],
+                            "filled": 1.0 - x["null_rate"].as_f64().unwrap_or(0.0),
+                            "distinct": x["distinct_in_sample"],
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let profiles = p["profiles_in_sample"].as_i64().unwrap_or(0);
+        let sampled = p["sampled"].as_bool().unwrap_or(false);
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("keep profile snapshot", &e);
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {s}.profile_history (workspace, profiles, sampled, attributes) VALUES ($1, $2, $3, $4)"
+                ),
+                &[&workspace, &profiles, &sampled, &Value::Array(attributes)],
+            )
+            .map_err(db)?;
+        self.client
+            .execute(
+                &format!(
+                    "DELETE FROM {s}.profile_history WHERE workspace = $1
+                       AND id NOT IN (SELECT id FROM {s}.profile_history WHERE workspace = $1 ORDER BY id DESC LIMIT {KEEP})"
+                ),
+                &[&workspace],
+            )
+            .map_err(db)?;
+        Ok(json!({"profiles": profiles, "sampled": sampled}))
+    }
+
+    /// Profiles every workspace that has a data source and no snapshot from the last day. Only
+    /// the scheduler calls this. Returns the workspaces done; one that fails is tried next pass.
+    ///
+    /// # Errors
+    /// A database diagnostic while listing the workspaces.
+    pub fn snapshot_due_profiles(&mut self) -> Result<Vec<String>, Diagnostic> {
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("list workspaces to profile", &e);
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'on', false)", &[])
+            .map_err(db)?;
+        let spaces = self.client.query(
+            &format!("SELECT DISTINCT workspace FROM {s}.data_sources ORDER BY 1"),
+            &[],
+        );
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'off', false)", &[])
+            .map_err(db)?;
+        let mut done = Vec::new();
+        for r in spaces.map_err(db)? {
+            let workspace: String = r.get(0);
+            self.scope(&workspace)?;
+            let recent: bool = self
+                .client
+                .query_one(
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM {s}.profile_history WHERE workspace = $1
+                           AND taken_at > now() - make_interval(hours => {EVERY_HOURS}))"
+                    ),
+                    &[&workspace],
+                )
+                .map_err(db)?
+                .get(0);
+            if !recent && self.snapshot_profile(&workspace, DEFAULT_SAMPLE).is_ok() {
+                done.push(workspace);
+            }
+        }
+        Ok(done)
+    }
+
+    /// The kept snapshots, newest first, each with the attributes whose fill rate moved by 5
+    /// points or more since the snapshot before it (`drift`).
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad workspace; a database diagnostic.
+    pub fn profile_history(
+        &mut self,
+        workspace: &str,
+        limit: i64,
+    ) -> Result<Vec<Value>, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(Diagnostic::invalid(
+                "profile",
+                "workspace: lower-case letters, digits, '-' or '_'",
+            )
+            .with_code("PLAT-QRY-001"));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let limit = limit.clamp(1, KEEP);
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT taken_at, profiles, sampled, attributes FROM {s}.profile_history
+                     WHERE workspace = $1 ORDER BY id DESC LIMIT $2"
+                ),
+                &[&workspace, &(limit + 1)],
+            )
+            .map_err(|e| db_error("read profile history", &e))?;
+        let all: Vec<(chrono::DateTime<chrono::Utc>, i64, bool, Value)> = rows
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+            .collect();
+        let fill = |attrs: &Value, name: &str| {
+            attrs
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["name"] == name))
+                .and_then(|x| x["filled"].as_f64())
+        };
+        let n = usize::try_from(limit).unwrap_or(1);
+        Ok(all
+            .iter()
+            .take(n)
+            .enumerate()
+            .map(|(i, (at, profiles, sampled, attrs))| {
+                let drift: Vec<Value> = all.get(i + 1).map_or_else(Vec::new, |before| {
+                    attrs
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|a| {
+                            let name = a["name"].as_str()?;
+                            let (now, was) = (a["filled"].as_f64()?, fill(&before.3, name)?);
+                            ((now - was).abs() >= DRIFT - 1e-9)
+                                .then(|| json!({"attribute": name, "from": was, "to": now}))
+                        })
+                        .collect()
+                });
+                json!({"taken_at": at.to_rfc3339(), "profiles": profiles, "sampled": sampled,
+                       "attributes": attrs, "drift": drift})
+            })
+            .collect())
+    }
+}

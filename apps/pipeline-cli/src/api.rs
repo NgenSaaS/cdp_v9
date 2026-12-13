@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 144] = [
+pub const ROUTES: [Route; 146] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -478,6 +478,13 @@ pub const ROUTES: [Route; 144] = [
         None,
     ),
     route("get", "/v1/quality/profile", Permission::Read, None),
+    route("get", "/v1/quality/profile/history", Permission::Read, None),
+    route(
+        "post",
+        "/v1/quality/profile/snapshot",
+        Permission::SourceManage,
+        Some("quality.profile_snapshot"),
+    ),
     route(
         "post",
         "/v1/backfills/{id}/decision",
@@ -907,6 +914,11 @@ pub fn router(options: &ApiOptions) -> Router {
         )
         .route("/v1/customers/indexes/suggestions", get(suggest_indexes))
         .route("/v1/quality/profile", get(quality_profile))
+        .route("/v1/quality/profile/history", get(quality_profile_history))
+        .route(
+            "/v1/quality/profile/snapshot",
+            post(quality_profile_snapshot),
+        )
         .route("/v1/backfills/{id}/decision", post(decide_backfill))
         .route("/v1/exports/{id}", get(get_export))
         .route("/v1/exports/{id}/decision", post(decide_export))
@@ -4415,6 +4427,30 @@ async fn quality_profile(
     let sample = params.limit.unwrap_or(control::profile::DEFAULT_SAMPLE);
     Ok(ok(with_control(&state, move |c| {
         c.profile_attributes(&workspace, sample)
+    })
+    .await?))
+}
+
+/// The kept profile snapshots with the drift between them (E22-7).
+async fn quality_profile_history(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(30);
+    let rows = with_control(&state, move |c| c.profile_history(&workspace, limit)).await?;
+    Ok(ok(json!({ "snapshots": rows })))
+}
+
+/// Profiles the attributes now and keeps the shape of it (E22-7).
+async fn quality_profile_snapshot(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let sample = params.limit.unwrap_or(control::profile::DEFAULT_SAMPLE);
+    Ok(ok(with_control(&state, move |c| {
+        c.snapshot_profile(&workspace, sample)
     })
     .await?))
 }

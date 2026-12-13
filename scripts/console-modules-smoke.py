@@ -360,6 +360,11 @@ def main():
         page.wait_for_function("() => document.querySelector('#view .pn:has(h3) table') && [...document.querySelectorAll('#view h3')].some(h => h.textContent === 'Score history' && h.parentElement.querySelector('table'))", timeout=15000)
         check(True, "quality: a snapshot on request shows in the score history")
 
+        # The attribute profile is kept over time too.
+        page.click("button:has-text('Profile the attributes now')")
+        page.wait_for_function("() => [...document.querySelectorAll('#view h3')].some(h => h.textContent === 'Attribute profile history' && h.parentElement.querySelector('table'))", timeout=15000)
+        check(True, "quality: a profile snapshot on request shows in the profile history")
+
         # Rules in two modes: one enforced, one warn only; both survive a reload.
         page.check("input[aria-label='email_valid']")
         page.check("input[aria-label='Warn only country_known']")

@@ -7290,6 +7290,31 @@
         },
         "description": "Record ids and the rules they broke, newest first (E22-3). Query: `source`, `limit` (1 to 500). No value is stored with a warning."
       }
+    },
+    "/v1/quality/profile/history": {
+      "get": {
+        "summary": "Kept profile snapshots with the drift between them",
+        "responses": {
+          "200": {
+            "description": "Per attribute figures and how large the sample was"
+          }
+        },
+        "description": "Newest first. Each snapshot holds, per attribute, the fill rate and the number of distinct values in the sample, never a value; `drift` lists the attributes whose fill rate moved 5 points or more since the snapshot before. The scheduler takes one a day per workspace that has a data source; the newest 90 are kept. Query: `limit` (1 to 90)."
+      }
+    },
+    "/v1/quality/profile/snapshot": {
+      "post": {
+        "summary": "Profile the attributes now and keep the shape of it",
+        "responses": {
+          "200": {
+            "description": "The scores stored"
+          },
+          "404": {
+            "description": "No such source"
+          }
+        },
+        "description": "Takes a profile snapshot on request (audited as quality.profile_snapshot). Query: `limit` is the sample size (default 100000)."
+      }
     }
   },
   "components": {

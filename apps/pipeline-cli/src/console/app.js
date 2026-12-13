@@ -2007,7 +2007,24 @@ async function profilePanel() {
         ] }))) : h('div', { class: 'empty' }, 'No profiles yet.'));
     } catch (e) { box.replaceChildren(h('div', { class: 'error' }, e.message)); }
   };
+  // The shape over time: one snapshot a day, and one on request; drift is a fill rate that moved 5 points.
+  const hist = h('div', {});
+  const drawHistory = async () => {
+    try {
+      const r = (await get(ws('/v1/quality/profile/history?limit=10'))).snapshots;
+      hist.replaceChildren(r.length ? table(['Taken', 'Profiles', 'Attributes whose fill rate moved'], r.map((x) => ({ cells: [when(x.taken_at), n(x.profiles) + (x.sampled ? ' (sample)' : ''),
+        x.drift.length ? x.drift.map((d) => d.attribute + ' ' + pct(d.from) + ' to ' + pct(d.to)).join(', ') : 'none'] }))) : h('div', { class: 'empty', id: 'profile-none' }, 'No profile snapshots yet. One is kept each day, or take one now.'));
+    } catch (e) { hist.replaceChildren(h('div', { class: 'error' }, e.message)); }
+  };
+  const takeProfile = async (e) => {
+    e.target.disabled = true;
+    try { await post(ws('/v1/quality/profile/snapshot?limit=20000'), ''); await drawHistory(); } catch (err) { hist.replaceChildren(h('div', { class: 'error' }, err.message)); }
+    e.target.disabled = false;
+  };
   view.append(h('div', { class: 'pn' }, h('h3', {}, 'What the attributes hold'), h('div', { class: 'pb' }, box)));
+  view.append(h('div', { class: 'pn' }, h('h3', {}, 'Attribute profile history'), h('div', { class: 'pb' },
+    can('engineer') ? h('div', { class: 'row' }, h('button', { onclick: takeProfile }, 'Profile the attributes now')) : null, hist)));
+  await drawHistory();
   await draw();
 }
 

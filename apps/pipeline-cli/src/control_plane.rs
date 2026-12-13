@@ -362,6 +362,14 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             }
             Err(error) => eprintln!("warning: could not snapshot quality: {error}"),
         }
+        match control.snapshot_due_profiles() {
+            Ok(done) => {
+                for workspace in done {
+                    eprintln!("attribute profile kept for {workspace}");
+                }
+            }
+            Err(error) => eprintln!("warning: could not profile attributes: {error}"),
+        }
         match control.recover_exports() {
             Ok(again) => {
                 for (workspace, id) in again {
