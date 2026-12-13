@@ -326,6 +326,7 @@ fn search_pages_in_a_stable_order_with_nulls_and_ties() {
 
 /// Saved searches: private until shared, owner-only changes, checked on save.
 #[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
 fn saved_searches_are_private_until_shared_and_kept_by_their_owner() {
     let Some(url) = std::env::var("CDP_IT_PG_URL")
         .ok()
@@ -392,6 +393,46 @@ fn saved_searches_are_private_until_shared_and_kept_by_their_owner() {
         .is_err()
     );
     assert!(c.searches("other", "ana").unwrap().is_empty());
+    // Folders and tags (E23-3).
+    let filed = json!({"folder": "Sales", "tags": ["weekly", "pune"],
+        "filter": {"field": "city", "op": "eq", "value": "Pune"}});
+    c.put_search("acme", "filed", "ana", false, true, None, &filed)
+        .unwrap();
+    let names = |v: Vec<control::searches::SavedSearch>| -> Vec<String> {
+        v.into_iter().map(|s| s.name).collect()
+    };
+    assert_eq!(
+        names(c.searches_in("acme", "ana", Some("Sales"), None).unwrap()),
+        ["filed"]
+    );
+    assert_eq!(
+        names(c.searches_in("acme", "ana", None, Some("weekly")).unwrap()),
+        ["filed"]
+    );
+    assert_eq!(
+        names(c.searches_in("acme", "ana", Some("Ops"), None).unwrap()),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        names(
+            c.searches_in("acme", "ana", Some("Sales"), Some("nope"))
+                .unwrap()
+        ),
+        Vec::<String>::new()
+    );
+    for bad in [
+        json!({"folder": ""}),
+        json!({"tags": ["a", "a"]}),
+        json!({"tags": "x"}),
+        json!({"folder": 3}),
+    ] {
+        assert!(
+            c.put_search("acme", "badfolder", "ana", false, false, None, &bad)
+                .is_err(),
+            "{bad}"
+        );
+    }
+    c.delete_search("acme", "filed", "ana", false).unwrap();
     assert!(c.delete_search("acme", "pune", "ana", false).unwrap());
     assert!(!c.delete_search("acme", "pune", "ana", false).unwrap());
 
