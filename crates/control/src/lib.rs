@@ -850,6 +850,10 @@ CREATE POLICY workspace_isolation ON {s}.refresh_schedules
     USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
 ",
+    // A claimed refresh records when it started, so one lost to a crash is found.
+    r"
+ALTER TABLE {s}.refresh_schedules ADD COLUMN running_since timestamptz;
+",
 ];
 
 impl Control {

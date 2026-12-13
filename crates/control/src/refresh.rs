@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 /// The shortest gap allowed between two fires. A refresh evaluates a whole
 /// segment, so a schedule that fires every minute would only queue work.
 const MIN_GAP_SECONDS: i64 = 300;
+/// Minutes after which a claimed refresh that never finished is run again.
+const STALE_MINUTES: i64 = 30;
+
 /// Refreshes claimed by one pass.
 const BATCH: i64 = 20;
 
@@ -193,7 +196,7 @@ impl Control {
             self.client
                 .execute(
                     &format!(
-                        "UPDATE {s}.refresh_schedules SET last_run_at = $4, last_status = $5, last_error = $6
+                        "UPDATE {s}.refresh_schedules SET last_run_at = $4, last_status = $5, last_error = $6, running_since = NULL
                          WHERE workspace = $1 AND kind = $2 AND name = $3"
                     ),
                     &[
@@ -220,8 +223,9 @@ impl Control {
         let due = tx
             .query(
                 &format!(
-                    "SELECT workspace, kind, name, cron, timezone, next_fire_at FROM {s}.refresh_schedules
-                     WHERE enabled AND next_fire_at <= $1 ORDER BY next_fire_at
+                    "SELECT workspace, kind, name, cron, timezone, LEAST(next_fire_at, running_since, $1) FROM {s}.refresh_schedules
+                     WHERE enabled AND (next_fire_at <= $1 OR running_since <= $1 - interval '{STALE_MINUTES} minutes')
+                     ORDER BY next_fire_at
                      LIMIT {BATCH} FOR UPDATE SKIP LOCKED"
                 ),
                 &[&now],
@@ -235,9 +239,9 @@ impl Control {
             let next = next_fire(r.get(3), r.get(4), now)?;
             tx.execute(
                 &format!(
-                    "UPDATE {s}.refresh_schedules SET next_fire_at = $4 WHERE workspace = $1 AND kind = $2 AND name = $3"
+                    "UPDATE {s}.refresh_schedules SET next_fire_at = GREATEST(next_fire_at, $4), running_since = $5 WHERE workspace = $1 AND kind = $2 AND name = $3"
                 ),
-                &[&workspace, &kind, &name, &next],
+                &[&workspace, &kind, &name, &next, &now],
             )
             .map_err(db)?;
             claimed.push((workspace, kind, name, fire));
