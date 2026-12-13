@@ -1186,6 +1186,24 @@ impl Control {
             &[&workspace, &absorbed],
         )
         .map_err(|e| fail("remove alias", &e))?;
+        // Aliases the absorbed profile held before this merge were re-pointed to
+        // the survivor; the earlier merges that made them say which ones, so they
+        // go back (unless that earlier merge was itself undone).
+        tx.execute(
+            &format!(
+                "UPDATE {s}.profile_aliases a SET profile_id = $3
+                  WHERE a.workspace = $1 AND a.profile_id = $4
+                    AND a.alias_id IN (
+                      SELECT m.absorbed FROM {s}.identity_merges m
+                       WHERE m.workspace = $1 AND m.action = 'merge' AND m.id < $2
+                         AND m.survivor = $3 AND m.absorbed IS NOT NULL
+                         AND NOT EXISTS (SELECT 1 FROM {s}.identity_merges u
+                                          WHERE u.workspace = $1 AND u.action = 'unmerge'
+                                            AND u.rule = 'merge:' || m.id::text))"
+            ),
+            &[&workspace, &merge_id, &absorbed, &other],
+        )
+        .map_err(|e| fail("split aliases", &e))?;
         let (lo, hi) = if absorbed < other {
             (&absorbed, &other)
         } else {
