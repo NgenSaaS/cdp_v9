@@ -250,6 +250,21 @@ def main():
                                timeout=15000)
         check(True, "exports: pending export approved")
 
+        # Write keys: a key limited to one event type is created, shown once and listed.
+        open_page("ingestion", "#write-keys")
+        page.fill("input[aria-label='Key name']", "smoke-web")
+        page.fill("input[aria-label='Event types']", "page_view")
+        page.click("button:has-text('Create key')")
+        page.wait_for_selector("#new-key", timeout=15000)
+        shown_key = page.locator("#new-key").inner_text()
+        check(shown_key.startswith("cdpw_"), "write keys: a new key is shown once")
+        page.wait_for_timeout(11000)
+        check(page.locator("#new-key").count() == 1, "write keys: the page does not refresh the key away")
+        open_page("ingestion", "#write-keys")
+        listed = page.locator("#write-keys tbody tr").all_inner_texts()
+        check(any("smoke-web" in r and "page_view" in r for r in listed) and shown_key not in "".join(listed),
+              f"write keys: listed with its event type, never the key itself ({listed})")
+
         # Erasures: the record is listed with a hash, never the id.
         open_page("erasures", "td[data-l='Reason']")
         text = view.inner_text()

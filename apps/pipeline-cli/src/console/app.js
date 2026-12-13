@@ -1825,7 +1825,42 @@ async function ingestionView(minutes) {
     mon.senders.length ? table(['Sender', 'Channel', 'Accepted', 'Duplicates', 'Invalid', 'Rate limited', 'Last seen'],
       mon.senders.map((x) => ({ cells: [x.actor, x.channel, n(x.accepted), n(x.duplicates), n(x.invalid_batches), n(x.rate_limited), when(x.last_at)] })))
       : h('div', { class: 'empty' }, 'Nothing was received in this window.'));
-  timer = setTimeout(route, 10000);
+  await writeKeysPanel();
+  if (!keyShown) timer = setTimeout(route, 10000);
+}
+
+// Write keys (E19-3): credentials that can only send events into this workspace, optionally
+// limited to some event types. A new key is shown once; the page stops refreshing while it is on screen.
+let keyShown = false;
+async function writeKeysPanel() {
+  keyShown = false;
+  const data = await get(ws('/v1/write-keys'));
+  const engineer = can('engineer');
+  const out = h('div', { id: 'key-out' });
+  const body = [];
+  if (engineer) {
+    const name = h('input', { type: 'text', placeholder: 'Name, e.g. website', 'aria-label': 'Key name', maxlength: 64 });
+    const kinds = h('input', { type: 'text', placeholder: 'Event types, comma separated (empty = any)', 'aria-label': 'Event types', size: 36 });
+    const rate = h('input', { type: 'number', value: 1000, min: 1, max: 100000, 'aria-label': 'Events per second' });
+    const make = h('button', { class: 'btn', type: 'button' }, 'Create key');
+    make.addEventListener('click', async () => {
+      try {
+        const list = kinds.value.split(',').map((x) => x.trim()).filter(Boolean);
+        const made = await call('POST', ws('/v1/write-keys'), JSON.stringify({ name: name.value.trim(), rate_per_sec: Number(rate.value), kinds: list }));
+        keyShown = true;
+        clearTimeout(timer);
+        out.replaceChildren(h('div', { class: 'note' }, 'Copy this key now; it cannot be shown again: ', h('code', { id: 'new-key' }, made.key)));
+      } catch (e) { out.replaceChildren(h('div', { class: 'note err' }, String(e.message || e))); }
+    });
+    body.push(h('div', { class: 'row' }, name, kinds, rate, make));
+  }
+  body.push(out);
+  body.push(data.keys.length ? table(['Name', 'Id', 'Event types', 'Events/s', 'Created', ''], data.keys.map((k) => {
+    const revoke = k.revoked_at || !engineer ? (k.revoked_at ? 'revoked' : '') : h('button', { class: 'btn', type: 'button' }, 'Revoke');
+    if (typeof revoke !== 'string') revoke.addEventListener('click', async () => { await call('DELETE', ws('/v1/write-keys/' + encodeURIComponent(k.id))); route(); });
+    return { cells: [k.name, k.id, k.kinds.length ? k.kinds.join(', ') : 'any', n(k.rate_per_sec), when(k.created_at), revoke] };
+  })) : h('div', { class: 'empty' }, 'No write keys yet.'));
+  view.append(h('div', { class: 'pn', id: 'write-keys' }, h('h3', {}, 'Write keys'), h('div', { class: 'pb' }, body)));
 }
 
 // Data quality (E22-5): the scores for a source, the rules switched on for it

@@ -249,3 +249,67 @@ fn a_write_key_sends_events_into_its_workspace_and_nothing_else() {
     raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn a_key_limited_to_event_types_sends_only_those() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_wkk_{}", std::process::id());
+    let (mut child, a) = serve(&url, &schema);
+    let admin = |m: &str, p: &str, b: Option<&Value>| call(&a, "t0ken", m, p, b);
+    let (status, _, bad) = admin(
+        "POST",
+        "/v1/write-keys?workspace=acme",
+        Some(&json!({"name": "web", "kinds": ["Not Valid"]})),
+    );
+    assert_eq!(status, 422, "{bad}");
+    let (status, _, made) = admin(
+        "POST",
+        "/v1/write-keys?workspace=acme",
+        Some(&json!({"name": "web", "kinds": ["page_view"]})),
+    );
+    assert_eq!(status, 201, "{made}");
+    assert_eq!(made["kinds"], json!(["page_view"]));
+    let key = made["key"].as_str().unwrap().to_owned();
+    let (_, _, listed) = admin("GET", "/v1/write-keys?workspace=acme", None);
+    assert_eq!(listed["keys"][0]["kinds"], json!(["page_view"]), "{listed}");
+    let event = |id: &str, kind: &str| json!({"events": [{"id": id, "profile_id": "p1", "type": kind, "ts": "2026-01-01T00:00:00Z"}]});
+    let send = |body: &Value| call(&a, &key, "POST", "/v1/events", Some(body));
+    let (status, _, ok) = send(&event("e1", "page_view"));
+    assert_eq!(status, 202, "{ok}");
+    let (status, _, refused) = send(&event("e2", "purchase"));
+    assert_eq!(status, 403, "{refused}");
+    assert!(refused.to_string().contains("purchase"), "{refused}");
+    // A batch with one outside type is refused whole.
+    let mixed = json!({"events": [
+        {"id": "e3", "profile_id": "p1", "type": "page_view", "ts": "2026-01-01T00:00:00Z"},
+        {"id": "e4", "profile_id": "p1", "type": "purchase", "ts": "2026-01-01T00:00:00Z"}]});
+    let (status, _, _) = send(&mixed);
+    assert_eq!(status, 403);
+    let (_, _, mine) = admin("GET", "/v1/customers/p1/events?workspace=acme", None);
+    assert_eq!(mine["events"].as_array().unwrap().len(), 1, "{mine}");
+    // An unrestricted key still sends any type.
+    let (_, _, any) = admin(
+        "POST",
+        "/v1/write-keys?workspace=acme",
+        Some(&json!({"name": "server"})),
+    );
+    let any_key = any["key"].as_str().unwrap().to_owned();
+    let (status, _, ok) = call(
+        &a,
+        &any_key,
+        "POST",
+        "/v1/events",
+        Some(&event("e5", "purchase")),
+    );
+    assert_eq!(status, 202, "{ok}");
+    let _ = child.kill();
+    let _ = child.wait();
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .unwrap();
+}

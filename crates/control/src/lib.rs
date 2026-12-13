@@ -1094,6 +1094,10 @@ CREATE POLICY workspace_isolation ON {s}.ingest_stats
     USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
 ",
+    // A write key may be limited to some event types (E19-3); none listed means any.
+    r"
+ALTER TABLE {s}.write_keys ADD COLUMN kinds text[] NOT NULL DEFAULT '{}';
+",
 ];
 
 impl Control {

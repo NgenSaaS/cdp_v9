@@ -139,6 +139,8 @@ pub struct Principal {
     pub role: Role,
     /// Set for a write key: the only workspace it may write to.
     pub workspace: Option<String>,
+    /// Set for a write key limited to some event types; empty means any.
+    pub kinds: Vec<String>,
 }
 
 /// How OIDC access tokens are checked.
@@ -462,6 +464,7 @@ impl Oidc {
             subject,
             role,
             workspace: None,
+            kinds: Vec::new(),
         })
     }
 
