@@ -27,6 +27,7 @@ kafka = ["connectors/kafka"]
 object-store = ["connectors/object-store"]
 
 [dependencies]
+csv = "1.3"
 serde_yaml_ng.workspace = true
 data-batch = { path = "../../crates/data-batch" }
 connectors = { path = "../../crates/connectors" }

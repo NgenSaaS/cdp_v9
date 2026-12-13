@@ -27,6 +27,7 @@ fn serve(url: &str, schema: &str) -> (Child, String) {
         .env("CDP_CONTROL_URL", url)
         .env("CDP_CONTROL_SCHEMA", schema)
         .env("CDP_API_TOKEN", "t0ken")
+        .env("CDP_SOURCE_FILE_ROOT", std::env::temp_dir())
         .env("CDP_SECRET_CRM", url)
         .env("CDP_SECRET_DEAD", "postgres://nobody@127.0.0.1:1/none")
         .stderr(Stdio::piped())
@@ -1092,4 +1093,74 @@ fn an_incremental_load_reads_only_what_changed_and_keeps_one_row_per_id() {
         &url,
         &format!("DROP TABLE public.{table}; DROP SCHEMA {schema} CASCADE"),
     );
+}
+
+#[test]
+fn a_csv_source_is_discovered_inside_the_file_root_only() {
+    let Some(url) = database() else { return };
+    let schema = format!("srcfile_{}", std::process::id());
+    let (mut child, a) = serve(&url, &schema);
+    let dir = std::env::temp_dir().join(format!("cdp-disc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("people.csv");
+    std::fs::write(
+        &file,
+        "id,name,score,joined,active,seen\n1,Ada,1.5,2024-01-02,true,2024-01-02T03:04:05Z\n2,Bob,2,2024-02-03,false,\n",
+    )
+    .unwrap();
+    let put = |name: &str, path: &str| {
+        call(
+            &a,
+            "PUT",
+            &format!("/v1/sources/{name}?workspace=acme"),
+            Some(&json!({ "connector": "csv", "config": { "path": path } })),
+        )
+    };
+    assert_eq!(put("people", file.to_str().unwrap()).0, 201);
+    let (status, found) = call(&a, "GET", "/v1/sources/people/schema?workspace=acme", None);
+    assert_eq!(status, 200, "{found}");
+    let table = &found["tables"][0];
+    assert_eq!(table["table"], "people.csv", "{found}");
+    let types: Vec<(String, String)> = table["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["name"].as_str().unwrap().to_owned(),
+                c["type"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let want = [
+        ("id", "integer"),
+        ("name", "text"),
+        ("score", "number"),
+        ("joined", "date"),
+        ("active", "boolean"),
+        ("seen", "timestamp"),
+    ];
+    for (name, kind) in want {
+        assert!(
+            types.contains(&(name.to_owned(), kind.to_owned())),
+            "{name} should be {kind}: {types:?}"
+        );
+    }
+    assert_eq!(table["columns"][5]["nullable"], true, "{found}");
+    assert!(
+        !found.to_string().contains("Ada"),
+        "no cell value is returned: {found}"
+    );
+    // A file outside the root is not read, and says nothing about its content.
+    assert_eq!(put("outside", "/etc/passwd").0, 201);
+    let (status, refused) = call(&a, "GET", "/v1/sources/outside/schema?workspace=acme", None);
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "PLAT-DSRC-103",
+        "{refused}"
+    );
+    assert!(!refused.to_string().contains("root:"), "{refused}");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&dir);
+    sql(&url, &format!("DROP SCHEMA {schema} CASCADE"));
 }

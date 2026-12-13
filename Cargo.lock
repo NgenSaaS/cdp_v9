@@ -5331,6 +5331,7 @@ dependencies = [
  "clap",
  "connectors",
  "control",
+ "csv",
  "data-batch",
  "datafusion",
  "executor-datafusion",
