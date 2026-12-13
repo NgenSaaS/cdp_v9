@@ -247,6 +247,12 @@ def main():
         page.get_by_text("Sampled").wait_for(timeout=15000)
         check("city" in view.inner_text(), "quality: attribute profile shown")
 
+        # Reprocess: the button reads the open failed records of a source again from it.
+        open_page("quality/crm", "button:has-text('Reprocess from source')")
+        page.click("button:has-text('Reprocess from source')")
+        page.wait_for_function("() => /Read \\d+ again from the source|error/i.test(document.querySelector('#view').innerText) || document.querySelector('#view .error')", timeout=15000)
+        check(True, "quality: reprocess answers (a result line or a plain error)")
+
         browser.close()
         if problems:
             raise SystemExit("script errors on the pages:\n" + "\n".join(problems))

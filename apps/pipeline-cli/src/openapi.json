@@ -6809,6 +6809,50 @@
           }
         }
       }
+    },
+    "/v1/quality/failed/reprocess": {
+      "post": {
+        "summary": "Read a source's open failed records again from the source and run them through the promotion checks; fixed ones land, the rest stay open, rows gone from the source are counted (audited quality.reprocess)",
+        "tags": [
+          "Quality"
+        ],
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resolve",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "read, fixed, still_failing, not_found_in_source and the landing counts"
+          }
+        }
+      }
     }
   },
   "components": {

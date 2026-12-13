@@ -145,6 +145,16 @@ pub fn ingest_pipeline(
     }))
 }
 
+/// What one promotion run holds constant for every row.
+struct RowRun<'a> {
+    workspace: &'a str,
+    source: &'a str,
+    resolve: bool,
+    custom: &'a [(String, Kind)],
+    rules: &'a [String],
+    today: chrono::NaiveDate,
+}
+
 /// The outcome of promoting a landing table.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Promotion {
@@ -297,64 +307,22 @@ impl Control {
             merged: 0,
             blocked: 0,
         };
+        let run = RowRun {
+            workspace,
+            source,
+            resolve,
+            custom: &custom,
+            rules: &rules,
+            today,
+        };
         for row in &rows {
-            out.read += 1;
             let id: Option<String> = row.get("profile_id");
-            let (attributes, mut reasons) =
-                check_row(&custom, |name| row.get::<_, Option<String>>(name));
-            if reasons.is_empty() {
-                reasons.extend(crate::rules::check(&rules, &attributes, today));
-            }
-            let Some(id) = id.filter(|i| !i.is_empty()) else {
-                reasons.push("profile_id: missing".to_owned());
-                let failed = failed_values(&custom, |n| row.get::<_, Option<String>>(n), &reasons);
-                self.reject(workspace, source, "", &attributes, &reasons, &failed)?;
-                out.rejected += 1;
-                continue;
-            };
-            if reasons.is_empty() && resolve {
-                // Records, not profiles: each row joins a cluster (ADR-0014).
-                match self.resolve_record(workspace, source, &id, &attributes) {
-                    Ok(r) => {
-                        out.merged += u64::try_from(r.merged.len()).unwrap_or(0);
-                        out.blocked += u64::try_from(r.blocked.len()).unwrap_or(0);
-                        if r.record_new {
-                            out.created += 1;
-                        } else if r.record_changed {
-                            out.replaced += 1;
-                        } else {
-                            out.unchanged += 1;
-                        }
-                    }
-                    Err(diagnostics) => {
-                        reasons.extend(diagnostics.into_iter().map(|d| d.message));
-                    }
-                }
-            } else if reasons.is_empty() {
-                let before = self
-                    .profile(workspace, &id)?
-                    .map(|p| (p.version, p.attributes));
-                match self.put_profile(workspace, &id, &attributes) {
-                    Ok((profile, true)) => {
-                        let _ = profile;
-                        out.created += 1;
-                    }
-                    Ok((profile, false)) => match before {
-                        Some((v, _)) if v == profile.version => out.unchanged += 1,
-                        _ => out.replaced += 1,
-                    },
-                    Err(diagnostics) => {
-                        reasons.extend(diagnostics.into_iter().map(|d| d.message));
-                    }
-                }
-            }
-            if reasons.is_empty() {
-                self.close_reject(workspace, source, &id)?;
-            } else {
-                let failed = failed_values(&custom, |n| row.get::<_, Option<String>>(n), &reasons);
-                self.reject(workspace, source, &id, &attributes, &reasons, &failed)?;
-                out.rejected += 1;
-            }
+            self.promote_row(
+                &run,
+                id,
+                &|name| row.get::<_, Option<String>>(name),
+                &mut out,
+            )?;
         }
         self.client
             .batch_execute(&format!("TRUNCATE {s}.{table}"))
@@ -363,6 +331,144 @@ impl Control {
             self.link_records_to_run(workspace, source, started)?;
         }
         Ok(out)
+    }
+
+    /// One row through the same checks, write and reject path, whether it came from a landing
+    /// table or was read again from the source.
+    fn promote_row(
+        &mut self,
+        run: &RowRun<'_>,
+        id: Option<String>,
+        text: &dyn Fn(&str) -> Option<String>,
+        out: &mut Promotion,
+    ) -> Result<(), Diagnostic> {
+        let (workspace, source, custom) = (run.workspace, run.source, run.custom);
+        out.read += 1;
+        let (attributes, mut reasons) = check_row(custom, text);
+        if reasons.is_empty() {
+            reasons.extend(crate::rules::check(run.rules, &attributes, run.today));
+        }
+        let Some(id) = id.filter(|i| !i.is_empty()) else {
+            reasons.push("profile_id: missing".to_owned());
+            let failed = failed_values(custom, text, &reasons);
+            self.reject(workspace, source, "", &attributes, &reasons, &failed)?;
+            out.rejected += 1;
+            return Ok(());
+        };
+        if reasons.is_empty() && run.resolve {
+            // Records, not profiles: each row joins a cluster (ADR-0014).
+            match self.resolve_record(workspace, source, &id, &attributes) {
+                Ok(r) => {
+                    out.merged += u64::try_from(r.merged.len()).unwrap_or(0);
+                    out.blocked += u64::try_from(r.blocked.len()).unwrap_or(0);
+                    if r.record_new {
+                        out.created += 1;
+                    } else if r.record_changed {
+                        out.replaced += 1;
+                    } else {
+                        out.unchanged += 1;
+                    }
+                }
+                Err(diagnostics) => {
+                    reasons.extend(diagnostics.into_iter().map(|d| d.message));
+                }
+            }
+        } else if reasons.is_empty() {
+            let before = self
+                .profile(workspace, &id)?
+                .map(|p| (p.version, p.attributes));
+            match self.put_profile(workspace, &id, &attributes) {
+                Ok((_, true)) => out.created += 1,
+                Ok((profile, false)) => match before {
+                    Some((v, _)) if v == profile.version => out.unchanged += 1,
+                    _ => out.replaced += 1,
+                },
+                Err(diagnostics) => {
+                    reasons.extend(diagnostics.into_iter().map(|d| d.message));
+                }
+            }
+        }
+        if reasons.is_empty() {
+            self.close_reject(workspace, source, &id)?;
+        } else {
+            let failed = failed_values(custom, text, &reasons);
+            self.reject(workspace, source, &id, &attributes, &reasons, &failed)?;
+            out.rejected += 1;
+        }
+        Ok(())
+    }
+
+    /// Runs rows read again from the source through the checks a promotion applies (E22-6).
+    /// A row that is now valid lands and its failed record is marked `resolved`; one that
+    /// still fails stays open with its new reasons. No raw value was kept: the caller read
+    /// these rows from the source just now, and nothing here stores them as given.
+    ///
+    /// # Errors
+    /// A bad workspace or source name; a database diagnostic.
+    pub fn reprocess_rows(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        resolve: bool,
+        rows: &[(String, Map<String, Value>)],
+    ) -> Result<Promotion, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(source) {
+            return Err(invalid(
+                "workspace and source: lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        let custom = self.custom_kinds(workspace)?;
+        let rules = self.source_rules(workspace, source)?;
+        let run = RowRun {
+            workspace,
+            source,
+            resolve,
+            custom: &custom,
+            rules: &rules,
+            today: chrono::Utc::now().date_naive(),
+        };
+        let mut out = Promotion {
+            read: 0,
+            created: 0,
+            replaced: 0,
+            unchanged: 0,
+            rejected: 0,
+            merged: 0,
+            blocked: 0,
+        };
+        for (id, values) in rows {
+            let text = |name: &str| values.get(name).and_then(Value::as_str).map(str::to_owned);
+            self.promote_row(&run, Some(id.clone()), &text, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// The record ids of a source's open failed records that can be read again (those with an
+    /// id), oldest first.
+    ///
+    /// # Errors
+    /// A bad name; a database diagnostic.
+    pub fn open_reject_ids(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        limit: i64,
+    ) -> Result<Vec<String>, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(source) {
+            return Err(invalid(
+                "workspace and source: lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!("SELECT profile_id FROM {s}.customer_rejects WHERE workspace = $1 AND source = $2 AND status = 'open' AND profile_id <> '' ORDER BY id LIMIT $3"),
+                &[&workspace, &source, &limit.clamp(1, 1000)],
+            )
+            .map_err(|e| db_error("list open failed records", &e))?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
     fn database_now(&mut self) -> Result<chrono::DateTime<chrono::Utc>, Diagnostic> {

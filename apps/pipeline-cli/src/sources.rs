@@ -351,6 +351,42 @@ pub fn preview_rows(
     limit: usize,
     secrets: &PlatformSecrets,
 ) -> Result<Vec<PreviewRow>, Diagnostic> {
+    read_rows(
+        source,
+        id_column,
+        mapping,
+        &Selection::First(limit),
+        secrets,
+    )
+}
+
+/// The rows of a source's table with these ids, read through a mapping (E22-6): what a failed
+/// record looks like at the source now, so a fix made there is picked up.
+///
+/// # Errors
+/// As for [`sample_columns`].
+pub fn reread_rows(
+    source: &Source,
+    id_column: &str,
+    mapping: &Map<String, Value>,
+    ids: &[String],
+    secrets: &PlatformSecrets,
+) -> Result<Vec<PreviewRow>, Diagnostic> {
+    read_rows(source, id_column, mapping, &Selection::Ids(ids), secrets)
+}
+
+enum Selection<'a> {
+    First(usize),
+    Ids(&'a [String]),
+}
+
+fn read_rows(
+    source: &Source,
+    id_column: &str,
+    mapping: &Map<String, Value>,
+    selection: &Selection<'_>,
+    secrets: &PlatformSecrets,
+) -> Result<Vec<PreviewRow>, Diagnostic> {
     let table = source.config.get("table").and_then(Value::as_str);
     let (true, Some(table)) = (source.connector == "postgresql", table) else {
         return Err(failure(
@@ -381,21 +417,28 @@ pub fn preview_rows(
         .concat();
     let url = config_text(&source.config, "url", secrets)?;
     let (mut client, _) = connectors::pg::connect(&url, &source.config)?;
-    let rows = client
-        .query(
+    let outcome = match selection {
+        Selection::First(limit) => client.query(
             &format!(
                 "SELECT \"{id_column}\"::text{list} FROM \"{schema}\".\"{name}\" LIMIT {limit}"
             ),
             &[],
+        ),
+        Selection::Ids(ids) => client.query(
+            &format!(
+                "SELECT \"{id_column}\"::text{list} FROM \"{schema}\".\"{name}\" WHERE \"{id_column}\"::text = ANY($1)"
+            ),
+            &[&ids],
+        ),
+    };
+    let rows = outcome.map_err(|e| {
+        failure(
+            "PLAT-DSRC-103",
+            e.as_db_error()
+                .map_or_else(|| e.to_string(), |d| d.message().to_owned()),
+            "check the column names and the account's read access",
         )
-        .map_err(|e| {
-            failure(
-                "PLAT-DSRC-103",
-                e.as_db_error()
-                    .map_or_else(|| e.to_string(), |d| d.message().to_owned()),
-                "check the column names and the account's read access",
-            )
-        })?;
+    })?;
     Ok(rows
         .iter()
         .map(|r| {

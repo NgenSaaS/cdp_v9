@@ -1641,8 +1641,19 @@ async function qualityView(name) {
     try { await post(ws('/v1/quality/failed/' + id + '/dismiss'), JSON.stringify({ note })); } catch (e) { failedBox.replaceChildren(h('div', { class: 'error' }, e.message)); return; }
     drawFailed();
   };
+  const reprocess = async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await post(ws('/v1/quality/failed/reprocess?source=' + encodeURIComponent(name)), '');
+      await drawFailed();
+      failedBox.prepend(h('p', { class: 'mute', role: 'status' }, 'Read ' + r.read + ' again from the source: ' + r.fixed + ' fixed, ' + r.still_failing + ' still failing, ' + r.not_found_in_source + ' no longer in the source.'));
+    } catch (err) { failedBox.replaceChildren(h('div', { class: 'error' }, err.message)); }
+    e.target.disabled = false;
+  };
   statusPick.addEventListener('change', drawFailed);
-  view.append(h('div', { class: 'pn' }, h('h3', {}, 'Failed records'), h('div', { class: 'pb' }, h('div', { class: 'row' }, statusPick, engineer ? noteBox : null), failedBox)));
+  view.append(h('div', { class: 'pn' }, h('h3', {}, 'Failed records'), h('div', { class: 'pb' },
+    h('p', { class: 'mute' }, 'Failed values are kept masked, so a fix is made at the source. Reprocess reads the open records again from there.'),
+    h('div', { class: 'row' }, statusPick, engineer ? noteBox : null, engineer ? h('button', { class: 'primary', onclick: reprocess }, 'Reprocess from source') : null), failedBox)));
   await drawFailed();
 }
 
