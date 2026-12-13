@@ -933,6 +933,15 @@ CREATE POLICY workspace_isolation ON {s}.identity_settings
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // 37: an export interrupted by a restart is found and run again (E23-5). The scheduler,
+    // like for refreshes, may read every workspace's exports to do that; nothing else may.
+    "
+ALTER TABLE {s}.exports ADD COLUMN started_at timestamptz;
+DROP POLICY workspace_isolation ON {s}.exports;
+CREATE POLICY workspace_isolation ON {s}.exports
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
+",
 ];
 
 impl Control {
