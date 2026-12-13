@@ -3570,6 +3570,11 @@ async fn plan_ingestion(
                 .with(|c| c.source(&workspace, &name))
                 .map_err(ApiError::from)?
                 .ok_or_else(|| no_source(&name))?;
+            // A paused source builds no new ingestion pipeline either (E18-7).
+            state2
+                .pool
+                .with(|c| c.ensure_source_active(&workspace, &name))
+                .map_err(ApiError::from)?;
             let stored = if let Some((id_column, mapping)) = inline {
                 state2
                     .pool

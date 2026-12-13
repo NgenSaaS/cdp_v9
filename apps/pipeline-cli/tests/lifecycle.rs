@@ -129,6 +129,15 @@ fn a_paused_source_stops_its_work_and_resumes_it() {
         refused["diagnostics"][0]["code"], "PLAT-DSRC-002",
         "{refused}"
     );
+    let (status, _, refused) = admin("POST", "/v1/sources/crm/ingestion/plan", Some(&json!({})));
+    assert_eq!(
+        status, 422,
+        "a paused source builds no ingestion plan: {refused}"
+    );
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "PLAT-DSRC-002",
+        "{refused}"
+    );
     let (_, _, impact) = admin("GET", "/v1/sources/crm/impact", None);
     assert_eq!(
         impact["pipelines"][0]["schedule"]["enabled"], false,
