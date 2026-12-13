@@ -93,6 +93,7 @@ pub fn ingest_pipeline(
     custom: &[(String, Kind)],
     landing_secret: &str,
     landing_table_name: &str,
+    incremental: Option<&str>,
 ) -> Result<Value, Vec<Diagnostic>> {
     let mut problems = check_mapping(id_column, mapping, custom);
     if source.connector != "postgresql" || source.config.get("table").is_none() {
@@ -102,6 +103,13 @@ pub fn ingest_pipeline(
     }
     if !valid_name(landing_secret.replace('.', "-").as_str()) {
         problems.push(invalid("landing_secret: not a secret name"));
+    }
+    if let Some(column) = incremental
+        && !identifier(column)
+    {
+        problems.push(invalid(
+            "incremental.column: not a column name (letters, digits and '_')",
+        ));
     }
     let mut columns = Map::new();
     columns.insert(
@@ -128,19 +136,29 @@ pub fn ingest_pipeline(
     if !problems.is_empty() {
         return Err(problems);
     }
+    // A full load replaces the landing table. An incremental one reads only rows after the
+    // stored watermark (the engine keeps it with the pipeline's checkpoint) and merges them
+    // by profile id, so a changed row replaces its earlier copy (E19-2).
+    let mut source_config = source.config.clone();
+    let mut sink_config = json!({
+        "url": format!("secret://{landing_secret}"),
+        "table": landing_table_name,
+        "mode": "replace",
+    });
+    if let Some(column) = incremental {
+        source_config["incremental"] = json!({ "column": column });
+        sink_config["mode"] = json!("upsert");
+        sink_config["keys"] = json!(["profile_id"]);
+    }
     Ok(json!({
         "apiVersion": "platform/v2",
         "kind": "Pipeline",
         "metadata": { "name": format!("ingest-{workspace}-{source_name}") },
         "spec": {
             "lifecycle": "one_time",
-            "source": { "connector": "postgresql", "config": source.config },
+            "source": { "connector": "postgresql", "config": source_config },
             "transformations": [{ "type": "project", "mapping": columns }],
-            "sink": { "connector": "postgresql", "config": {
-                "url": format!("secret://{landing_secret}"),
-                "table": landing_table_name,
-                "mode": "replace",
-            } },
+            "sink": { "connector": "postgresql", "config": sink_config },
         },
     }))
 }
@@ -274,6 +292,40 @@ impl Control {
                 .map_err(|e| db_error("add landing column", &e))?;
         }
         Ok(format!("{s}.{table}"))
+    }
+
+    /// Makes the landing table unique by profile id, which a merging (incremental) load needs.
+    ///
+    /// # Errors
+    /// `PLAT-ING-001` naming the duplicated ids when the table already holds some; a database
+    /// diagnostic.
+    pub fn key_landing(&mut self, workspace: &str, source: &str) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        let table = landing_table(workspace, source);
+        let duplicates: Vec<String> = self
+            .client
+            .query(
+                &format!(
+                    "SELECT profile_id FROM {s}.{table} GROUP BY profile_id HAVING count(*) > 1 LIMIT 5"
+                ),
+                &[],
+            )
+            .map_err(|e| db_error("check landing ids", &e))?
+            .iter()
+            .map(|r| r.get::<_, Option<String>>(0).unwrap_or_default())
+            .collect();
+        if !duplicates.is_empty() {
+            return Err(invalid(format!(
+                "the landing table holds repeated profile ids ({}); run one full load first, \
+                 or make the id column unique in the source",
+                duplicates.join(", ")
+            )));
+        }
+        self.client
+            .batch_execute(&format!(
+                "CREATE UNIQUE INDEX IF NOT EXISTS {table}_profile_id ON {s}.{table} (profile_id)"
+            ))
+            .map_err(|e| db_error("key landing table", &e))
     }
 
     /// Validates the landing rows and writes them as profiles, or, with
@@ -611,6 +663,7 @@ mod tests {
             &[],
             "cdp-control",
             "cdp_control.customer_landing_acme_crm",
+            None,
         )
         .unwrap();
         let columns = &doc["spec"]["transformations"][0]["mapping"];
@@ -631,6 +684,39 @@ mod tests {
     }
 
     #[test]
+    fn an_incremental_load_reads_past_the_watermark_and_merges_by_id() {
+        let mapping = json!({ "email": "em" });
+        let build = |column: Option<&str>| {
+            ingest_pipeline(
+                "acme",
+                "crm",
+                &source(),
+                "id",
+                mapping.as_object().unwrap(),
+                &[],
+                "cdp-control",
+                "t.t",
+                column,
+            )
+        };
+        let full = build(None).unwrap();
+        assert_eq!(full["spec"]["sink"]["config"]["mode"], "replace");
+        assert!(
+            full["spec"]["source"]["config"]
+                .get("incremental")
+                .is_none()
+        );
+        let doc = build(Some("updated_at")).unwrap();
+        assert_eq!(
+            doc["spec"]["source"]["config"]["incremental"],
+            json!({ "column": "updated_at" })
+        );
+        assert_eq!(doc["spec"]["sink"]["config"]["mode"], "upsert");
+        assert_eq!(doc["spec"]["sink"]["config"]["keys"], json!(["profile_id"]));
+        assert!(build(Some("x; drop table y")).is_err());
+    }
+
+    #[test]
     fn what_cannot_be_loaded_is_refused_with_reasons() {
         let bad = json!({ "shoe_size": "x", "email": "e m; drop" });
         let errors = ingest_pipeline(
@@ -642,6 +728,7 @@ mod tests {
             &[],
             "cdp-control",
             "t.t",
+            None,
         )
         .unwrap_err();
         assert_eq!(errors.len(), 3);
@@ -656,7 +743,8 @@ mod tests {
                 json!({"email":"e"}).as_object().unwrap(),
                 &[],
                 "cdp-control",
-                "t.t"
+                "t.t",
+                None
             )
             .is_err()
         );
