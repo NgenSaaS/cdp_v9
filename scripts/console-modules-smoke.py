@@ -79,6 +79,17 @@ def seed_matches():
     subprocess.run(["psql", os.environ["SMOKE_PG_URL"], "-v", "ON_ERROR_STOP=1", "-q", "-c", sql], check=True)
 
 
+def seed_big_graph():
+    """One profile with 60 source records written straight to the control database, so the
+    identity graph has to lay out more nodes than fit on one ring."""
+    schema = os.environ.get("SMOKE_SCHEMA", "console_smoke")
+    sql = ("SELECT set_config('cdp.workspace', 'default', false);\n"
+           f"INSERT INTO {schema}.customer_profiles (workspace, profile_id, attributes) VALUES ('default', 'big1', '{{\"city\": \"Bigtown\"}}');\n"
+           f"INSERT INTO {schema}.customer_records (workspace, source, record_id, profile_id, attributes) "
+           f"SELECT 'default', 'src' || (g % 4), 'rec' || g, 'big1', '{{\"city\": \"Bigtown\"}}' FROM generate_series(1, 60) g;\n")
+    subprocess.run(["psql", os.environ["SMOKE_PG_URL"], "-v", "ON_ERROR_STOP=1", "-q", "-c", sql], check=True)
+
+
 def check(condition, what):
     if not condition:
         raise SystemExit(f"FAILED: {what}")
@@ -88,6 +99,7 @@ def check(condition, what):
 def main():
     seed()
     seed_matches()
+    seed_big_graph()
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox", "--proxy-bypass-list=*"])
         page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -385,6 +397,20 @@ def main():
         page.click("button:text-is('Reset view')")
         reset = page.get_attribute("svg[aria-label='Identity graph of this customer']", "viewBox")
         check(before == reset and before != zoomed, "identity: the graph zooms in and resets")
+        # A graph with 60 records lays out on several rings: every node inside the view box, no two on top of each other.
+        open_page("customer/big1", "button[role=tab]:text-is('Identity')")
+        page.click("button[role=tab]:text-is('Identity')")
+        page.wait_for_selector("svg[aria-label='Identity graph of this customer'] circle.gn", timeout=15000)
+        layout = page.evaluate("""() => {
+          const svg = document.querySelector("svg[aria-label='Identity graph of this customer']");
+          const [x0, y0, w, h] = svg.getAttribute('viewBox').split(' ').map(Number);
+          const pts = [...svg.querySelectorAll('circle.gn')].map((c) => [Number(c.getAttribute('cx')), Number(c.getAttribute('cy'))]);
+          let close = 0;
+          for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) if (Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]) < 24) close++;
+          return { n: pts.length, inside: pts.every(([x, y]) => x >= x0 && x <= x0 + w && y >= y0 && y <= y0 + h), close, w };
+        }""")
+        check(layout["n"] == 61 and layout["inside"] and layout["close"] == 0 and layout["w"] > 640,
+              f"identity: a 61-node graph is laid out on rings inside its view ({layout})")
         open_page("customer/smoke1", "button[role=tab]:text-is('Consent')")
         page.click("button[role=tab]:text-is('Consent')")
         page.fill("input[aria-label='Purpose']", "smoke_purpose")

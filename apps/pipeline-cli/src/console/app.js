@@ -1164,12 +1164,23 @@ async function customer360(id) {
       }
       detail.replaceChildren(...parts);
     };
-    // The profile sits in the middle; records and absorbed profiles sit on a ring around it.
-    const W = 640, H = 360, cx = W / 2, cy = H / 2, R = 135;
-    const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', style: 'max-height:360px', role: 'img', 'aria-label': 'Identity graph of this customer' });
+    // The profile sits in the middle; records and absorbed profiles sit on rings around it. A
+    // ring holds 16 nodes and the next one 12 more, so a graph of 200 nodes stays readable and
+    // the view box grows with the outer ring.
     const others = g.nodes.filter((nd) => nd.type !== 'profile');
+    const rings = [];
+    for (let i = 0, cap = 16; i < others.length; i += cap, cap += 12) rings.push(others.slice(i, i + cap));
+    const R = 135, step = 70;
+    const outer = R + step * Math.max(0, rings.length - 1);
+    const W = Math.max(640, 2 * (outer * 1.5 + 90)), H = Math.max(360, 2 * (outer + 60)), cx = W / 2, cy = H / 2;
+    const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', style: 'max-height:' + (rings.length > 1 ? 560 : 360) + 'px', role: 'img', 'aria-label': 'Identity graph of this customer' });
     const at = {};
-    for (const nd of g.nodes) at[nd.id] = nd.type === 'profile' ? [cx, cy] : [cx + R * 1.5 * Math.cos((2 * Math.PI * others.indexOf(nd)) / others.length - Math.PI / 2), cy + R * Math.sin((2 * Math.PI * others.indexOf(nd)) / others.length - Math.PI / 2)];
+    for (const nd of g.nodes) if (nd.type === 'profile') at[nd.id] = [cx, cy];
+    rings.forEach((ring, k) => ring.forEach((nd, i) => {
+      const angle = (2 * Math.PI * i) / ring.length - Math.PI / 2 + (k % 2) * (Math.PI / ring.length);
+      const r = R + step * k;
+      at[nd.id] = [cx + r * 1.5 * Math.cos(angle), cy + r * Math.sin(angle)];
+    }));
     for (const e of g.edges) {
       const [x1, y1] = at[e.from] || [cx, cy], [x2, y2] = at[e.to] || [cx, cy];
       const line = svgEl('line', { x1, y1, x2, y2, class: 'ge' + (e.merge_id ? ' merged' : ''), 'stroke-width': 1 + 2 * (Number(e.confidence) || 0), tabindex: '0', role: 'button', 'aria-label': 'Why: ' + (label[e.from] || e.from) });
@@ -1209,7 +1220,21 @@ async function customer360(id) {
       h('button', { onclick: () => zoom(1.25), 'aria-label': 'Zoom out' }, '−'),
       h('button', { onclick: () => { vb = [0, 0, W, H]; setView(); } }, 'Reset view'),
       h('span', { class: 'mute' }, 'Scroll to zoom, drag to move.'));
-    return h('div', {}, zoomBar, svg, detail,
+    // Undo every merge that formed this profile in one go (E21-7); the engineer role is needed.
+    let undoAll = null;
+    if (g.edges.some((e) => e.merge_id) && can('engineer')) {
+      const why = h('input', { type: 'text', placeholder: 'why these merges were wrong (at least 8 characters)', maxlength: '300', 'aria-label': 'Reason for undoing all merges' });
+      const msg = h('span', { class: 'mute' });
+      undoAll = h('div', { class: 'row' }, why, h('button', { onclick: async (ev) => {
+        ev.target.disabled = true;
+        try {
+          const r = await post(ws(base + '/unmerge-history'), JSON.stringify({ reason: why.value.trim() }));
+          msg.textContent = r.undone.length + ' merge(s) undone';
+          show('Identity');
+        } catch (err) { msg.textContent = err.message; ev.target.disabled = false; }
+      } }, 'Undo all merges'), msg);
+    }
+    return h('div', {}, zoomBar, svg, detail, undoAll,
       table(['From', 'To', 'Rule', 'Confidence', 'Why'], g.edges.map((e) => ({ edge: e, cells: [label[e.from] || e.from, label[e.to] || e.to, e.rule, String(e.confidence), e.explanation || ''] })), (r) => explain(r.edge)),
       g.refused_merges.length ? h('div', { class: 'pn' }, h('h3', {}, 'Merges refused'), table(['When', 'Reason', 'Other profile'], g.refused_merges.map((r) => ({ cells: [when(r.at), r.reason, r.other || ''] })))) : null);
   };
