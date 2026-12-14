@@ -116,3 +116,7 @@ The activity feed (Overview) can also be pushed. The scheduler sends one digest 
 - Email: `CDP_SMTP_URL` (`smtps://user:pass@host` or `smtp://user:pass@host` with STARTTLS; plain `smtp://` is accepted only for a relay on this machine; use a `secret://` reference so the password is not in the environment), `CDP_ACTIVITY_EMAIL_FROM` and `CDP_ACTIVITY_EMAIL_TO` (comma-separated). One message goes to all recipients.
 
 Recipients and the webhook are the same for every workspace; the subject and body name the workspace.
+
+## Ingesting files
+
+A CSV or Parquet source (`"connector": "csv"`, `"config": {"path": "/data/in/people.csv"}`) can be planned and scheduled like a database table. The file must sit under `CDP_SOURCE_FILE_ROOT` on the host that runs the worker, and the plan names it by its resolved path. Files are loaded in full on each run; an empty CSV cell lands as empty text, which promotion treats as missing.
