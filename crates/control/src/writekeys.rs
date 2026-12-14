@@ -145,3 +145,69 @@ impl Control {
             .map_err(|e| db_error("revoke write key", &e))
     }
 }
+
+impl Control {
+    /// Takes `cost` events from the key's bucket in the database, so every server process shares
+    /// one budget per key: `rate` events a second, with a burst of two seconds. Returns how many
+    /// seconds to wait when the bucket is short.
+    ///
+    /// # Errors
+    /// A database diagnostic; the caller falls back to its own bucket.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small positive number of seconds
+    pub fn take_rate(
+        &mut self,
+        key_id: &str,
+        rate: f64,
+        cost: f64,
+    ) -> Result<Result<(), u64>, Diagnostic> {
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("take from the rate bucket", &e);
+        let capacity = rate * 2.0;
+        let mut tx = self.client.transaction().map_err(db)?;
+        tx.execute(
+            &format!("INSERT INTO {s}.rate_buckets (key_id, tokens, updated_at) VALUES ($1, $2, now()) ON CONFLICT DO NOTHING"),
+            &[&key_id, &capacity],
+        )
+        .map_err(db)?;
+        // The row lock makes concurrent processes take turns.
+        let row = tx
+            .query_one(
+                &format!("SELECT tokens, extract(epoch from clock_timestamp() - updated_at)::float8 FROM {s}.rate_buckets WHERE key_id = $1 FOR UPDATE"),
+                &[&key_id],
+            )
+            .map_err(db)?;
+        let (tokens, elapsed): (f64, f64) = (row.get(0), row.get::<_, f64>(1).max(0.0));
+        let refilled = (tokens + elapsed * rate).min(capacity);
+        // A batch larger than the burst can never fit; the batch size cap refuses it anyway.
+        let need = cost.min(capacity);
+        let (left, outcome) = if refilled >= need {
+            (refilled - need, Ok(()))
+        } else {
+            let wait = ((need - refilled) / rate).ceil();
+            (refilled, Err(if wait < 1.0 { 1 } else { wait as u64 }))
+        };
+        tx.execute(
+            &format!("UPDATE {s}.rate_buckets SET tokens = $2, updated_at = clock_timestamp() WHERE key_id = $1"),
+            &[&key_id, &left],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(outcome)
+    }
+
+    /// Forgets the buckets of keys that have not sent anything for a day.
+    ///
+    /// # Errors
+    /// A database diagnostic.
+    pub fn prune_rate_buckets(&mut self) -> Result<u64, Diagnostic> {
+        let s = self.s().to_owned();
+        self.client
+            .execute(
+                &format!(
+                    "DELETE FROM {s}.rate_buckets WHERE updated_at < now() - interval '1 day'"
+                ),
+                &[],
+            )
+            .map_err(|e| db_error("prune rate buckets", &e))
+    }
+}

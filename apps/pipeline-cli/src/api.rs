@@ -694,6 +694,8 @@ struct ApiState {
     token: Option<String>,
     metrics_token: Option<String>,
     oidc: Option<Arc<Oidc>>,
+    /// `CDP_RATE_LIMIT_SCOPE=process`: buckets are kept in this process only (E19-3).
+    local_limits: bool,
 }
 
 type Shared = Arc<ApiState>;
@@ -803,7 +805,9 @@ pub fn router(options: &ApiOptions) -> Router {
         token: options.token.clone(),
         metrics_token: options.metrics_token.clone(),
         oidc: options.oidc.clone(),
+        local_limits: std::env::var("CDP_RATE_LIMIT_SCOPE").is_ok_and(|v| v.trim() == "process"),
     });
+    let origins = Arc::new(cors_origins());
     Router::new()
         .route(
             "/healthz",
@@ -1031,6 +1035,80 @@ pub fn router(options: &ApiOptions) -> Router {
             )
         })
         .with_state(state)
+        .layer(middleware::from_fn_with_state(origins, cors))
+}
+
+/// The origins that may call the event collection endpoint from a browser
+/// (`CDP_CORS_ORIGINS`, comma-separated; `*` for any). Unset, no browser origin is allowed.
+fn cors_origins() -> Vec<String> {
+    std::env::var("CDP_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|o| o.trim().trim_end_matches('/').to_owned())
+        .filter(|o| !o.is_empty())
+        .collect()
+}
+
+/// Cross-origin access for event collection only (E19-3): a page sends events with a write
+/// key, which can do nothing else. Every other path stays same-origin, so the console and the
+/// admin API never answer a foreign page. The preflight is answered here, before any
+/// authentication; a request from an origin that is not listed gets no CORS headers at all.
+async fn cors(State(origins): State<Arc<Vec<String>>>, request: Request, next: Next) -> Response {
+    let allowed = (request.uri().path() == "/v1/events")
+        .then(|| {
+            request
+                .headers()
+                .get(header::ORIGIN)
+                .and_then(|o| o.to_str().ok())
+                .filter(|o| origins.iter().any(|a| a == "*" || a == o))
+                .map(str::to_owned)
+        })
+        .flatten();
+    let preflight = request.method() == axum::http::Method::OPTIONS;
+    let mut response = if preflight && allowed.is_some() {
+        Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "POST, OPTIONS")
+            .header(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                "authorization, content-type",
+            )
+            .header(header::ACCESS_CONTROL_MAX_AGE, "600")
+            .body(axum::body::Body::empty())
+            .unwrap_or_default()
+    } else {
+        next.run(request).await
+    };
+    if let Some(origin) = allowed {
+        let headers = response.headers_mut();
+        // Write keys travel in a header, not a cookie, so `*` needs no credentials mode.
+        let shown = if origins.iter().any(|a| a == "*") {
+            "*"
+        } else {
+            origin.as_str()
+        };
+        if let Ok(value) = header::HeaderValue::from_str(shown) {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        }
+        headers.insert(header::VARY, header::HeaderValue::from_static("Origin"));
+        headers.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            header::HeaderValue::from_static("retry-after"),
+        );
+    }
+    response
+}
+
+/// Takes events from the key's bucket: the shared one in the database, so replicas keep to one
+/// budget per key, or this process's own when the scope is `process` or the database fails.
+async fn take_rate(state: &Shared, key_id: &str, rate: f64, cost: f64) -> Result<(), u64> {
+    if !state.local_limits {
+        let id = key_id.to_owned();
+        if let Ok(outcome) = with_control(state, move |c| c.take_rate(&id, rate, cost)).await {
+            return outcome;
+        }
+    }
+    take_events(state, key_id, rate, cost)
 }
 
 /// Compares in time independent of where the inputs differ.
@@ -2414,7 +2492,7 @@ async fn append_events(
             })
             .unwrap_or(1000.0);
         #[allow(clippy::cast_precision_loss)] // a batch is at most a thousand
-        if let Err(wait) = take_events(&state, &key_id, rate, events.len() as f64) {
+        if let Err(wait) = take_rate(&state, &key_id, rate, events.len() as f64).await {
             let mut response = ApiError::from(
                 Diagnostic::invalid(
                     "rate",

@@ -1183,6 +1183,15 @@ CREATE POLICY workspace_isolation ON {s}.activity_delivery
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // Token buckets of write keys, shared by every server process (E19-3). No workspace and no
+    // row-level security, like write_keys: it holds a key id and a number.
+    r"
+CREATE TABLE {s}.rate_buckets (
+    key_id text PRIMARY KEY,
+    tokens double precision NOT NULL,
+    updated_at timestamptz NOT NULL
+);
+",
 ];
 
 impl Control {

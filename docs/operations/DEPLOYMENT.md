@@ -120,3 +120,9 @@ Recipients and the webhook are the same for every workspace; the subject and bod
 ## Ingesting files
 
 A CSV or Parquet source (`"connector": "csv"`, `"config": {"path": "/data/in/people.csv"}`) can be planned and scheduled like a database table. The file must sit under `CDP_SOURCE_FILE_ROOT` on the host that runs the worker, and the plan names it by its resolved path. Files are loaded in full on each run; an empty CSV cell lands as empty text, which promotion treats as missing.
+
+## Event collection from browsers and from several servers
+
+A write key's rate limit is kept in the control database, so every server process shares one budget per key (a burst of two seconds, then the rate). If the database cannot be reached for the bucket, that request falls back to the process's own bucket. `CDP_RATE_LIMIT_SCOPE=process` keeps the buckets in each process only, which saves one short transaction per batch.
+
+A web page can send events with a write key when its origin is listed in `CDP_CORS_ORIGINS` (comma-separated, or `*`). Only `POST /v1/events` is opened this way; the console and the rest of the API never answer a page from another origin. Put the key's rate and event types (`kinds`) to work as the limit on what a leaked browser key can do: it can send events to one workspace and nothing else.
