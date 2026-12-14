@@ -32,6 +32,8 @@ struct Context {
     audience: String,
     delivery: i64,
     sync: Option<i64>,
+    /// When the delivery started; Kafka messages carry it.
+    #[cfg_attr(not(feature = "kafka"), allow(dead_code))]
     at: String,
 }
 
