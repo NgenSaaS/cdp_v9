@@ -778,6 +778,43 @@ pub struct SearchPage {
 /// which a filter or sort on an unindexed attribute is worth a warning.
 pub const SLOW_ABOVE: i64 = 100_000;
 
+/// Rows an estimated count reads to size a big match set (E23-2).
+const ESTIMATE_SAMPLE_ROWS: f64 = 20_000.0;
+
+impl Control {
+    /// The matches of `condition` in a workspace, estimated from a random sample of table pages:
+    /// the share of sampled rows that match, times the workspace's size (the planner's figure
+    /// for the workspace alone, which it does know). `None` when anything about it fails, and
+    /// the caller falls back to the planner's estimate of the whole query.
+    #[allow(clippy::cast_precision_loss)] // counts far below 2^52
+    fn sampled_total(
+        &mut self,
+        s: &str,
+        workspace: &str,
+        condition: &str,
+        count_args: &[&(dyn postgres::types::ToSql + Sync)],
+    ) -> Option<f64> {
+        let plan = self
+            .client
+            .query_one(
+                &format!(
+                    "EXPLAIN (FORMAT JSON) SELECT 1 FROM {s}.customer_profiles WHERE workspace = $1"
+                ),
+                &[&workspace],
+            )
+            .ok()?;
+        let doc: Value = plan.get(0);
+        let size = doc[0]["Plan"]["Plan Rows"].as_f64().filter(|n| *n >= 1.0)?;
+        let percent = (ESTIMATE_SAMPLE_ROWS / size * 100.0).clamp(0.01, 100.0);
+        let sql = format!(
+            "SELECT count(*), count(*) FILTER (WHERE {condition}) FROM {s}.customer_profiles TABLESAMPLE SYSTEM ({percent:.4}) WHERE workspace = $1"
+        );
+        let row = self.client.query_one(&sql, count_args).ok()?;
+        let (seen, matched): (i64, i64) = (row.get(0), row.get(1));
+        (seen > 0).then(|| matched as f64 / seen as f64 * size)
+    }
+}
+
 /// The attributes a filter names, in the order they appear, once each.
 fn filter_fields(filter: &Value, out: &mut Vec<String>) {
     match filter {
@@ -1240,15 +1277,21 @@ impl Control {
                 if capped <= EXACT_UP_TO {
                     (Some(capped), true)
                 } else {
-                    let plan = self.client.query_one(
-                        &format!(
-                            "EXPLAIN (FORMAT JSON) SELECT 1 FROM {s}.customer_profiles WHERE workspace = $1 AND {condition}"
-                        ),
-                        &count_args,
-                    );
-                    let rows = plan.ok().and_then(|r| {
-                        let doc: Value = r.get(0);
-                        doc[0]["Plan"]["Plan Rows"].as_f64()
+                    // The planner knows nothing about the inside of a JSON attribute (it assumes
+                    // half a percent match), so a big match set is estimated from a random
+                    // sample of pages instead; the planner's own figure is the fallback.
+                    let sampled = self.sampled_total(&s, workspace, &condition, &count_args);
+                    let rows = sampled.or_else(|| {
+                        let plan = self.client.query_one(
+                            &format!(
+                                "EXPLAIN (FORMAT JSON) SELECT 1 FROM {s}.customer_profiles WHERE workspace = $1 AND {condition}"
+                            ),
+                            &count_args,
+                        );
+                        plan.ok().and_then(|r| {
+                            let doc: Value = r.get(0);
+                            doc[0]["Plan"]["Plan Rows"].as_f64()
+                        })
                     });
                     if let Some(estimate) = rows {
                         #[allow(clippy::cast_possible_truncation)] // far below 2^63
