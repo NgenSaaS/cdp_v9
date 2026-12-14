@@ -360,6 +360,15 @@ fn archive_by_policy(control: &mut control::Control) {
             Err(error) => eprintln!("warning: could not archive events of {workspace}: {error}"),
         }
     }
+    // What every workspace has archived leaves empty day partitions; drop them.
+    match control.drop_empty_event_partitions_before(cutoff) {
+        Ok(days) if days.is_empty() => {}
+        Ok(days) => eprintln!(
+            "event archive: dropped {} empty day partition(s)",
+            days.len()
+        ),
+        Err(error) => eprintln!("warning: could not drop empty event partitions: {error}"),
+    }
 }
 
 /// Ticks the scheduler every `interval` (once with `once`); returns the

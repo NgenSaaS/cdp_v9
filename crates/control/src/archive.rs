@@ -477,6 +477,68 @@ impl Control {
             .collect())
     }
 
+    /// Drops the day partitions before `day` that no longer hold any event,
+    /// whichever workspace's: what is left once every workspace's days are
+    /// archived. Returns the days dropped.
+    ///
+    /// # Errors
+    /// A database diagnostic.
+    pub fn drop_empty_event_partitions_before(
+        &mut self,
+        day: NaiveDate,
+    ) -> Result<Vec<NaiveDate>, Diagnostic> {
+        let s = self.s().to_owned();
+        self.client
+            .execute("SELECT set_config('cdp.scheduler', 'on', false)", &[])
+            .map_err(|e| db_error("scheduler scope", &e))?;
+        let outcome = self.drop_empty_before(&s, day);
+        let _ = self
+            .client
+            .execute("SELECT set_config('cdp.scheduler', 'off', false)", &[]);
+        outcome
+    }
+
+    fn drop_empty_before(&mut self, s: &str, day: NaiveDate) -> Result<Vec<NaiveDate>, Diagnostic> {
+        let names: Vec<String> = self
+            .client
+            .query(
+                "SELECT c.relname FROM pg_inherits i
+                 JOIN pg_class c ON c.oid = i.inhrelid
+                 JOIN pg_class p ON p.oid = i.inhparent
+                 JOIN pg_namespace n ON n.oid = p.relnamespace
+                 WHERE p.relname = 'customer_events' AND n.nspname = $1",
+                &[&s],
+            )
+            .map_err(|e| db_error("list event partitions", &e))?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let mut dropped = Vec::new();
+        for name in names {
+            let Some(d) = name
+                .strip_prefix("customer_events_")
+                .and_then(|d| NaiveDate::parse_from_str(d, "%Y%m%d").ok())
+            else {
+                continue;
+            };
+            if d >= day {
+                continue;
+            }
+            let held = self
+                .client
+                .query_opt(&format!("SELECT 1 FROM {s}.{name} LIMIT 1"), &[])
+                .map_err(|e| db_error("look in an event partition", &e))?;
+            if held.is_none() {
+                self.client
+                    .batch_execute(&format!("DROP TABLE {s}.{name}"))
+                    .map_err(|e| db_error("drop an event partition", &e))?;
+                dropped.push(d);
+            }
+        }
+        dropped.sort();
+        Ok(dropped)
+    }
+
     /// The archives of a workspace, oldest first.
     ///
     /// # Errors
