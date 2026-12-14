@@ -64,6 +64,7 @@ pub mod segments;
 pub mod segsnap;
 pub mod sources;
 pub mod suggest;
+pub mod transforms;
 pub mod writekeys;
 
 use platform_core::Diagnostic;

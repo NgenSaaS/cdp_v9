@@ -498,44 +498,14 @@ enum Selection<'a> {
     Ids(&'a [String]),
 }
 
-fn read_rows(
-    source: &Source,
+/// Every named column must exist in the table; all the misses are listed at once.
+fn check_columns(
+    client: &mut postgres::Client,
+    (schema, name): (&str, &str),
+    table: &str,
     id_column: &str,
-    mapping: &Map<String, Value>,
-    selection: &Selection<'_>,
-    secrets: &PlatformSecrets,
-) -> Result<Vec<PreviewRow>, Diagnostic> {
-    let table = source.config.get("table").and_then(Value::as_str);
-    let (true, Some(table)) = (source.connector == "postgresql", table) else {
-        return Err(failure(
-            "PLAT-DSRC-100",
-            "a preview needs a PostgreSQL source with a configured table",
-            "set config.table to a table name, or schema.table",
-        ));
-    };
-    let (schema, name) = table
-        .split_once('.')
-        .map_or(("public", table), |(s, t)| (s, t));
-    let columns: Vec<(&String, &str)> = mapping
-        .iter()
-        .filter_map(|(a, c)| c.as_str().map(|c| (a, c)))
-        .collect();
-    if !plain(schema) || !plain(name) || !plain(id_column) || columns.iter().any(|(_, c)| !plain(c))
-    {
-        return Err(failure(
-            "PLAT-DSRC-101",
-            "table and column names: use letters, digits and underscores",
-            "name them plainly",
-        ));
-    }
-    let list = columns
-        .iter()
-        .map(|(_, c)| format!(", \"{c}\"::text"))
-        .collect::<Vec<_>>()
-        .concat();
-    let url = config_text(&source.config, "url", secrets)?;
-    let (mut client, _) = connectors::pg::connect(&url, &source.config)?;
-    // Every named column must exist in the table; all the misses are listed at once.
+    columns: &[String],
+) -> Result<(), Diagnostic> {
     let present: Vec<String> = client
         .query(
             "SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2",
@@ -554,7 +524,7 @@ fn read_rows(
         .collect();
     if !present.is_empty() {
         let mut missing: Vec<String> = Vec::new();
-        for c in std::iter::once(id_column).chain(columns.iter().map(|(_, c)| *c)) {
+        for c in std::iter::once(id_column).chain(columns.iter().map(String::as_str)) {
             if !present.iter().any(|p| p == c) && !missing.iter().any(|m| m == c) {
                 missing.push(c.to_owned());
             }
@@ -571,6 +541,60 @@ fn read_rows(
             ));
         }
     }
+    Ok(())
+}
+
+fn read_rows(
+    source: &Source,
+    id_column: &str,
+    mapping: &Map<String, Value>,
+    selection: &Selection<'_>,
+    secrets: &PlatformSecrets,
+) -> Result<Vec<PreviewRow>, Diagnostic> {
+    let table = source.config.get("table").and_then(Value::as_str);
+    let (true, Some(table)) = (source.connector == "postgresql", table) else {
+        return Err(failure(
+            "PLAT-DSRC-100",
+            "a preview needs a PostgreSQL source with a configured table",
+            "set config.table to a table name, or schema.table",
+        ));
+    };
+    let (schema, name) = table
+        .split_once('.')
+        .map_or(("public", table), |(s, t)| (s, t));
+    // Each attribute is a column or a transform over columns (E20-2); the columns they read are
+    // fetched once each and the transforms run here, as the pipeline's would.
+    let entries: Vec<(&String, control::transforms::Expr)> = mapping
+        .iter()
+        .filter_map(|(a, c)| {
+            c.as_str()
+                .and_then(|c| control::transforms::parse(c).ok())
+                .map(|e| (a, e))
+        })
+        .collect();
+    let mut columns: Vec<String> = Vec::new();
+    for (_, e) in &entries {
+        for c in e.columns() {
+            if !columns.contains(&c) {
+                columns.push(c);
+            }
+        }
+    }
+    if !plain(schema) || !plain(name) || !plain(id_column) || columns.iter().any(|c| !plain(c)) {
+        return Err(failure(
+            "PLAT-DSRC-101",
+            "table and column names: use letters, digits and underscores",
+            "name them plainly",
+        ));
+    }
+    let list = columns
+        .iter()
+        .map(|c| format!(", \"{c}\"::text"))
+        .collect::<Vec<_>>()
+        .concat();
+    let url = config_text(&source.config, "url", secrets)?;
+    let (mut client, _) = connectors::pg::connect(&url, &source.config)?;
+    check_columns(&mut client, (schema, name), table, id_column, &columns)?;
     let outcome = match selection {
         Selection::First(limit) => client.query(
             &format!(
@@ -596,9 +620,16 @@ fn read_rows(
     Ok(rows
         .iter()
         .map(|r| {
+            let cells: Vec<Option<String>> = (0..columns.len()).map(|i| r.get(i + 1)).collect();
+            let get = |name: &str| {
+                columns
+                    .iter()
+                    .position(|c| c == name)
+                    .and_then(|i| cells[i].clone())
+            };
             let mut values = Map::new();
-            for (i, (attribute, _)) in columns.iter().enumerate() {
-                if let Some(v) = r.get::<_, Option<String>>(i + 1) {
+            for (attribute, entry) in &entries {
+                if let Some(v) = entry.eval(&get) {
                     values.insert((*attribute).clone(), Value::String(v));
                 }
             }
