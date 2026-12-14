@@ -169,6 +169,13 @@ impl Control {
             &[w, i],
         )?;
         run(
+            "source_profiles",
+            format!(
+                "DELETE FROM {s}.source_profiles WHERE workspace = $1 AND profile_id = ANY($2)"
+            ),
+            &[w, i],
+        )?;
+        run(
             "profile_changes",
             format!(
                 "DELETE FROM {s}.profile_changes WHERE workspace = $1 AND profile_id = ANY($2)"
