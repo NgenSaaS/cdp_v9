@@ -311,13 +311,18 @@ impl Control {
                 )
                 .map_err(db("erase exports"))?;
         }
+        // Archived events (E16-4): the files are rewritten before this commits, so an
+        // archive that cannot be rewritten stops the erasure instead of keeping the data.
+        let archived = crate::archive::erase_from_archives(&mut tx, &s, workspace, &ids)?;
         counts.insert("identity_keys".to_owned(), json!(keys));
+        counts.insert("archived_events".to_owned(), json!(archived));
         counts.insert("rejected_rows".to_owned(), json!(rejects));
         counts.insert("landing_rows".to_owned(), json!(landed));
         counts.insert("exports_cleared".to_owned(), json!(exports));
         let erased: u64 = counts.get("profiles").and_then(Value::as_u64).unwrap_or(0)
             + counts.get("records").and_then(Value::as_u64).unwrap_or(0)
             + counts.get("events").and_then(Value::as_u64).unwrap_or(0)
+            + archived
             + rejects
             + landed;
         if erased == 0 {

@@ -28,6 +28,7 @@
 //! Every table lives in one schema (default `cdp_control`), created and
 //! migrated on connect.
 pub mod activity;
+pub mod archive;
 pub mod audiences;
 pub mod audit;
 pub mod backfills;
@@ -1112,6 +1113,24 @@ ALTER TABLE {s}.activity_seen FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.activity_seen
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Parquet archives of old event days (E16-4): one file per workspace and day.
+    r"
+CREATE TABLE {s}.event_archives (
+    workspace text NOT NULL,
+    day date NOT NULL,
+    path text NOT NULL,
+    rows bigint NOT NULL,
+    bytes bigint NOT NULL,
+    sha256 text NOT NULL,
+    archived_at timestamptz NOT NULL,
+    PRIMARY KEY (workspace, day)
+);
+ALTER TABLE {s}.event_archives ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.event_archives FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.event_archives
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
 ",
 ];
 

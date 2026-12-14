@@ -1402,10 +1402,12 @@ dependencies = [
 name = "control"
 version = "0.1.0"
 dependencies = [
+ "arrow",
  "chrono",
  "chrono-tz",
  "connectors",
  "croner",
+ "parquet 60.2.0",
  "pipeline-model",
  "platform-core",
  "postgres",

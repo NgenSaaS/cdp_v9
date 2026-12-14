@@ -103,3 +103,7 @@ Then install with Compose or Helm as above. With `--registry`, the installer pri
 ## File source discovery
 
 `GET /v1/sources/{name}/schema` for a CSV source reads the file's header and first rows. It only reads files under the directory named by `CDP_SOURCE_FILE_ROOT`; when the variable is unset the endpoint refuses (`PLAT-DSRC-100`). Mount the files you want discovered there.
+
+## Event archive
+
+Set `CDP_ARCHIVE_DIR` to a directory on durable storage to turn event archiving on. `POST /v1/events/archive` (`{"before": "YYYY-MM-DD"}`) moves whole days of one workspace to Parquet files there; set `CDP_ARCHIVE_AFTER_DAYS` as well and the scheduler does it for every workspace daily. Erasing a customer rewrites the archive files of the workspace, so keep the directory writable by the server and back it up like the database: an erasure refuses to complete if a file cannot be rewritten.
