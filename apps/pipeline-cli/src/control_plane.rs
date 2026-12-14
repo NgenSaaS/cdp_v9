@@ -506,6 +506,9 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             Err(error) => eprintln!("warning: could not prune ingestion stats: {error}"),
         }
         archive_by_policy(&mut control);
+        if let Err(error) = control.prune_rate_buckets() {
+            eprintln!("warning: could not prune rate buckets: {error}");
+        }
         run_due_erasures(&mut control);
         deliver_activity(&mut control);
         match control.recover_exports() {
