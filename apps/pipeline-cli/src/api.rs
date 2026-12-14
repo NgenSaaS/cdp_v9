@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 162] = [
+pub const ROUTES: [Route; 171] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -468,6 +468,50 @@ pub const ROUTES: [Route; 162] = [
         "/v1/quality/custom-rules/{name}",
         Permission::SourceManage,
         Some("quality.custom_rule_delete"),
+    ),
+    route("get", "/v1/event-streams", Permission::Read, None),
+    route(
+        "put",
+        "/v1/event-streams/{name}",
+        Permission::SourceManage,
+        Some("stream.put"),
+    ),
+    route("get", "/v1/event-streams/{name}", Permission::Read, None),
+    route(
+        "delete",
+        "/v1/event-streams/{name}",
+        Permission::SourceManage,
+        Some("stream.delete"),
+    ),
+    route(
+        "post",
+        "/v1/event-streams/{name}/poll",
+        Permission::SourceManage,
+        Some("stream.poll"),
+    ),
+    route(
+        "post",
+        "/v1/event-streams/{name}/pause",
+        Permission::SourceManage,
+        Some("stream.pause"),
+    ),
+    route(
+        "post",
+        "/v1/event-streams/{name}/resume",
+        Permission::SourceManage,
+        Some("stream.resume"),
+    ),
+    route(
+        "post",
+        "/v1/event-streams/{name}/replay",
+        Permission::SourceManage,
+        Some("stream.replay"),
+    ),
+    route(
+        "get",
+        "/v1/event-streams/{name}/rejects",
+        Permission::Read,
+        None,
     ),
     route("get", "/v1/sources/{name}/rules", Permission::Read, None),
     route(
@@ -975,6 +1019,21 @@ pub fn router(options: &ApiOptions) -> Router {
             axum::routing::delete(revoke_write_key),
         )
         .route("/v1/quality/rule-templates", get(rule_templates))
+        .route("/v1/event-streams", get(list_event_streams))
+        .route(
+            "/v1/event-streams/{name}",
+            get(get_event_stream)
+                .put(put_event_stream)
+                .delete(delete_event_stream),
+        )
+        .route("/v1/event-streams/{name}/poll", post(poll_event_stream))
+        .route("/v1/event-streams/{name}/pause", post(pause_event_stream))
+        .route("/v1/event-streams/{name}/resume", post(resume_event_stream))
+        .route("/v1/event-streams/{name}/replay", post(replay_event_stream))
+        .route(
+            "/v1/event-streams/{name}/rejects",
+            get(event_stream_rejects),
+        )
         .route("/v1/quality/custom-rules", get(list_custom_rules))
         .route(
             "/v1/quality/custom-rules/{name}",
@@ -4351,6 +4410,169 @@ async fn revoke_write_key(
 
 async fn rule_templates() -> ApiResult {
     Ok(ok(control::rules::catalogue()))
+}
+
+/// The workspace's event streams (E19-4).
+async fn list_event_streams(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let streams = with_control(&state, move |c| c.event_streams(&workspace)).await?;
+    Ok(ok(json!({ "streams": streams })))
+}
+
+async fn get_event_stream(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.event_stream(&workspace, &name)
+    })
+    .await?))
+}
+
+async fn put_event_stream(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-STRM-001")?;
+    let kind = document
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let config = document.get("config").cloned().unwrap_or(Value::Null);
+    let mapping = document.get("mapping").cloned().unwrap_or(Value::Null);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: stream {name}");
+    let me = principal.subject;
+    let out = with_control_many(&state, move |c| {
+        c.put_event_stream(&workspace, &name, &kind, &config, &mapping, &me)
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn delete_event_stream(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: stream {name}");
+    let shown = name.clone();
+    with_control(&state, move |c| c.delete_event_stream(&workspace, &name)).await?;
+    Ok(with_detail(ok(json!({ "deleted": shown })), detail))
+}
+
+/// Reads the stream once, now, instead of at the next beat.
+async fn poll_event_stream(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: stream {name}");
+    let out = with_control_many(&state, move |c| {
+        let done = crate::event_streams::poll(
+            c,
+            &workspace,
+            &name,
+            &connectors::secrets::PlatformSecrets::from_env(),
+        )?;
+        Ok(json!({
+            "read": done.read,
+            "accepted": done.accepted,
+            "duplicates": done.duplicates,
+            "rejected": done.rejected,
+            "stream": c.event_stream(&workspace, &name).map_err(|d| vec![d])?,
+        }))
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn pause_event_stream(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    set_stream_paused(&state, name, params, true).await
+}
+
+async fn resume_event_stream(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    set_stream_paused(&state, name, params, false).await
+}
+
+async fn set_stream_paused(
+    state: &Shared,
+    name: String,
+    params: CustomerParams,
+    paused: bool,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: stream {name}");
+    let out = with_control(state, move |c| {
+        c.set_stream_paused(&workspace, &name, paused)
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+/// Sets the checkpoint back (body: `from`, a position; absent for the start) so the stream reads
+/// again from there. Events already stored are recognised and not stored twice.
+async fn replay_event_stream(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = if body.trim().is_empty() {
+        json!({})
+    } else {
+        body_json(&body, "PLAT-STRM-001")?
+    };
+    let from = match document.get("from") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(t)) => Some(t.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(_) => {
+            return Err(ApiError::from(
+                Diagnostic::invalid("from", "a position (an offset or a sequence number)")
+                    .with_code("PLAT-STRM-001"),
+            ));
+        }
+    };
+    let workspace = workspace(params.workspace);
+    let detail = format!(
+        "{workspace}: stream {name} replay from {}",
+        from.as_deref().unwrap_or("the start")
+    );
+    let out = with_control(&state, move |c| {
+        c.replay_event_stream(&workspace, &name, from.as_deref())
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn event_stream_rejects(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let rejects = with_control(&state, move |c| c.event_stream_rejects(&workspace, &name)).await?;
+    Ok(ok(json!({ "rejects": rejects })))
 }
 
 /// The workspace's own rules, written as expressions (E22-3).

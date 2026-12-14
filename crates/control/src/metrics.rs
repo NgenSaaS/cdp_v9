@@ -43,6 +43,8 @@ pub struct Snapshot {
     pub now: f64,
     /// What each workspace's collection channels took in, all time (E19-5).
     pub ingest: Vec<IngestTotals>,
+    /// How far behind the broker each event stream is, in messages (E19-4).
+    pub stream_lags: Vec<(String, String, i64)>,
 }
 
 /// Collection totals for one workspace and channel.
@@ -143,8 +145,10 @@ impl Control {
             .map_err(|e| db_error("metrics", &e))?
             .get(0);
         let ingest = self.ingest_totals()?;
+        let stream_lags = self.stream_lags()?;
         Ok(Snapshot {
             ingest,
+            stream_lags,
             pipelines,
             queued: queue.get(0),
             running: queue.get(1),

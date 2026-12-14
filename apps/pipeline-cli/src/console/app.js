@@ -1961,7 +1961,7 @@ async function ingestionView(minutes) {
   const lag = mon.lag_seconds == null ? 'no events yet' : mon.lag_seconds < 90 ? mon.lag_seconds + ' s' : Math.round(mon.lag_seconds / 60) + ' min';
   const card = (label, value, note) => h('div', { class: 'kpi' }, h('div', { class: 'l' }, label), h('div', { class: 'v' }, value), h('div', { class: 'd' }, note));
   view.replaceChildren(h('h1', {}, 'Data Ingestion'),
-    h('p', { class: 'lead' }, 'Events taken in by the collection API. Collection is synchronous, so a batch is stored or refused and nothing waits: there is no backlog. Streaming sources will add their own lag here.'),
+    h('p', { class: 'lead' }, 'Events taken in by the collection API. Collection is synchronous, so a batch is stored or refused and nothing waits: there is no backlog. Event streams (Kafka and NATS) are read continuously and show their own lag below.'),
     h('div', { class: 'row' }, picker),
     h('div', { class: 'grid g3' },
       card('Accepted', n(t.accepted), n(t.duplicates) + ' duplicates dropped'),
@@ -1974,7 +1974,49 @@ async function ingestionView(minutes) {
       mon.senders.map((x) => ({ cells: [x.actor, x.channel, n(x.accepted), n(x.duplicates), n(x.invalid_batches), n(x.rate_limited), when(x.last_at)] })))
       : h('div', { class: 'empty' }, 'Nothing was received in this window.'));
   await writeKeysPanel();
+  await streamsPanel();
   if (!keyShown) timer = setTimeout(route, 10000);
+}
+
+// Event streams (E19-4): a Kafka topic or NATS subject read continuously into the event store. The
+// lag is how many messages the broker holds beyond the stream's checkpoint. Connection settings are
+// secret references; a message that cannot be mapped is rejected with a reason and its position.
+async function streamsPanel() {
+  const data = await get(ws('/v1/event-streams'));
+  const engineer = can('engineer');
+  const out = h('div', { id: 'stream-out' });
+  const act = (label, run) => {
+    const b = h('button', { class: 'btn', type: 'button' }, label);
+    b.addEventListener('click', async () => {
+      try { await run(); route(); } catch (e) { out.replaceChildren(h('div', { class: 'note err' }, String(e.message || e))); }
+    });
+    return b;
+  };
+  const base = (x) => '/v1/event-streams/' + encodeURIComponent(x.name);
+  const body = [out];
+  if (engineer) {
+    const name = h('input', { type: 'text', placeholder: 'Name, e.g. web', 'aria-label': 'Stream name', maxlength: 64 });
+    const kind = h('select', { 'aria-label': 'Stream kind' }, h('option', { value: 'kafka' }, 'Kafka'), h('option', { value: 'nats' }, 'NATS'));
+    const config = h('textarea', { rows: 4, cols: 44, 'aria-label': 'Stream connection', placeholder: '{"url": "secret://env/KAFKA_URL", "topic": "events"}' });
+    const mapping = h('textarea', { rows: 4, cols: 44, 'aria-label': 'Stream mapping', placeholder: '{"profile_id": "user_id", "type": "event", "properties": ["page"]}' });
+    const save = h('button', { class: 'btn', type: 'button' }, 'Save stream');
+    save.addEventListener('click', async () => {
+      try {
+        await call('PUT', ws('/v1/event-streams/' + encodeURIComponent(name.value.trim())), JSON.stringify({ kind: kind.value, config: JSON.parse(config.value || '{}'), mapping: JSON.parse(mapping.value || '{}') }));
+        route();
+      } catch (e) { out.replaceChildren(h('div', { class: 'note err' }, String(e.message || e))); }
+    });
+    body.push(h('div', { class: 'row' }, name, kind, config, mapping, save));
+  }
+  body.push(data.streams.length ? table(['Stream', 'Kind', 'State', 'Lag', 'Stored', 'Rejected', 'Checkpoint', 'Last poll', ''], data.streams.map((x) => ({
+    cells: [x.name, x.kind, x.state + (x.last_error ? ': ' + x.last_error : ''), x.lag == null ? 'n/a' : n(x.lag), n(x.consumed), n(x.rejected), x.checkpoint == null ? 'start' : x.checkpoint, x.last_polled_at ? when(x.last_polled_at) : 'never',
+      engineer ? h('span', { class: 'row' },
+        act('Poll now', () => call('POST', ws(base(x) + '/poll'))),
+        act(x.paused ? 'Resume' : 'Pause', () => call('POST', ws(base(x) + (x.paused ? '/resume' : '/pause')))),
+        act('Replay', () => call('POST', ws(base(x) + '/replay'), '{}')),
+        act('Delete', () => call('DELETE', ws(base(x))))) : ''],
+  }))) : h('div', { class: 'empty' }, 'No event streams yet.'));
+  view.append(h('div', { class: 'pn', id: 'event-streams' }, h('h3', {}, 'Event streams'), h('div', { class: 'pb' }, body)));
 }
 
 // Write keys (E19-3): credentials that can only send events into this workspace, optionally

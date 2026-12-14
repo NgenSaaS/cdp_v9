@@ -317,6 +317,27 @@ def main():
         check(any("smoke-web" in r and "page_view" in r for r in listed) and shown_key not in "".join(listed),
               f"write keys: listed with its event type, never the key itself ({listed})")
 
+        # Event streams: a stream with a secret reference is saved and listed, an inline password is
+        # refused, a pause shows, and a delete removes it. (No broker is polled here.)
+        open_page("ingestion", "#event-streams")
+        page.fill("input[aria-label='Stream name']", "smoke-bus")
+        page.fill("textarea[aria-label='Stream connection']", '{"url": "secret://env/SMOKE_KAFKA", "topic": "web", "sasl": {"password": "hunter22"}}')
+        page.fill("textarea[aria-label='Stream mapping']", '{"profile_id": "user", "type_value": "seen"}')
+        page.click("button:has-text('Save stream')")
+        page.wait_for_selector("#stream-out .err", timeout=15000)
+        check("smoke-bus" not in page.locator("#event-streams tbody").inner_text() if page.locator("#event-streams tbody").count() else True, "event streams: an inline password is refused and nothing is stored")
+        page.fill("textarea[aria-label='Stream connection']", '{"url": "secret://env/SMOKE_KAFKA", "topic": "web"}')
+        page.click("button:has-text('Save stream')")
+        page.locator("#event-streams td", has_text="smoke-bus").first.wait_for(timeout=15000)
+        row = page.locator("#event-streams tbody tr", has_text="smoke-bus").first
+        check("kafka" in row.inner_text() and "start" in row.inner_text(), f"event streams: listed from the start ({row.inner_text()})")
+        row.locator("button:has-text('Pause')").click()
+        page.locator("#event-streams td", has_text="paused").first.wait_for(timeout=15000)
+        check(True, "event streams: a paused stream says so")
+        page.locator("#event-streams tbody tr", has_text="smoke-bus").first.locator("button:has-text('Delete')").click()
+        page.locator("#event-streams td", has_text="smoke-bus").first.wait_for(state="detached", timeout=15000)
+        check(True, "event streams: a deleted stream leaves the list")
+
         # Bulk erasure: a wrong confirmation erases nothing; the right one erases and reports.
         api("POST", f"/v1/customers/batch?workspace={WS}", {"profiles": [
             {"id": "bulk-a", "attributes": {"city": "Oslo"}}, {"id": "bulk-b", "attributes": {"city": "Oslo"}}]})

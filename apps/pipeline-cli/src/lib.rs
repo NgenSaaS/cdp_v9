@@ -150,6 +150,7 @@ pub mod auth;
 pub mod continuous;
 pub mod control_plane;
 pub mod drift;
+pub mod event_streams;
 pub mod evidence;
 pub mod exit;
 pub mod explain;

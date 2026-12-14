@@ -56,6 +56,7 @@ export OTEL_EXPORTER_OTLP_HEADERS=x-api-key=…                 # if the collect
 | `cdp_ingest_duplicates_total` | workspace, channel | Events skipped as already stored |
 | `cdp_ingest_invalid_batches_total` | workspace, channel | Batches refused as invalid |
 | `cdp_ingest_rate_limited_total` | workspace, channel | Batches refused by the rate limit |
+| `cdp_stream_lag` | workspace, stream | Messages a Kafka or NATS broker holds beyond an event stream's checkpoint (E19-4) |
 
 `deploy/monitoring/prometheus.yml` is an example scrape configuration.
 

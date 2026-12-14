@@ -497,7 +497,7 @@ impl KafkaReader {
     /// the format cannot read.
     pub fn open(config: &Value) -> Result<Self, Diagnostic> {
         let config = KafkaSourceConfig::parse(config)?;
-        let (rows, last) = runtime()?.block_on(read(&config))?;
+        let (rows, last, _) = runtime()?.block_on(read(&config))?;
         let count = rows.len() as u64;
         let mut batches = Vec::new();
         for chunk in rows.chunks(config.batch_size) {
@@ -529,7 +529,29 @@ impl Iterator for KafkaReader {
     }
 }
 
-async fn read(config: &KafkaSourceConfig) -> Result<(Vec<Row>, Option<i64>), Diagnostic> {
+/// What one poll of a topic partition returned (E19-4): the messages as rows, the offset of the
+/// last one read, and the offset the partition ends at, so the caller can say how far behind it is.
+#[derive(Debug)]
+pub struct Fetched {
+    pub rows: Vec<Row>,
+    pub last: Option<i64>,
+    /// The offset the next message will get; a reader that has `last` is `end - 1 - last` behind.
+    pub end: i64,
+}
+
+/// Reads one poll's worth of messages as rows, with `_offset`, `_partition` and `_timestamp`
+/// (the broker's time of the record, RFC 3339) on each.
+///
+/// # Errors
+/// As [`KafkaReader::open`].
+pub fn fetch_rows(config: &Value) -> Result<Fetched, Diagnostic> {
+    let mut config = KafkaSourceConfig::parse(config)?;
+    config.metadata = true;
+    let (rows, last, end) = runtime()?.block_on(read(&config))?;
+    Ok(Fetched { rows, last, end })
+}
+
+async fn read(config: &KafkaSourceConfig) -> Result<(Vec<Row>, Option<i64>, i64), Diagnostic> {
     let client = connect(&config.url, &config.security).await?;
     let target = partition(&client, &config.topic, config.partition, false).await?;
     let fail =
@@ -578,12 +600,16 @@ async fn read(config: &KafkaSourceConfig) -> Result<(Vec<Row>, Option<i64>), Dia
                 if config.metadata {
                     row.insert("_offset".into(), Value::from(entry.offset));
                     row.insert("_partition".into(), Value::from(config.partition));
+                    row.insert(
+                        "_timestamp".into(),
+                        Value::String(entry.record.timestamp.to_rfc3339()),
+                    );
                 }
                 rows.push(row);
             }
         }
     }
-    Ok((rows, last))
+    Ok((rows, last, latest))
 }
 
 #[cfg(test)]

@@ -20,12 +20,13 @@
 //! | `cdp_ingest_duplicates_total` | counter | workspace, channel | events collection skipped as already stored |
 //! | `cdp_ingest_invalid_batches_total` | counter | workspace, channel | batches collection refused as invalid |
 //! | `cdp_ingest_rate_limited_total` | counter | workspace, channel | batches collection refused for rate |
+//! | `cdp_stream_lag` | gauge | workspace, stream | messages the broker holds beyond an event stream's checkpoint |
 use control::metrics::{DURATION_BUCKETS, Snapshot};
 use std::fmt::Write;
 
 /// Every metric name this module writes; alert rules and dashboards may
 /// only use these (tested).
-pub const NAMES: [&str; 18] = [
+pub const NAMES: [&str; 19] = [
     "cdp_up",
     "cdp_runs_total",
     "cdp_rows_read_total",
@@ -44,6 +45,7 @@ pub const NAMES: [&str; 18] = [
     "cdp_ingest_duplicates_total",
     "cdp_ingest_invalid_batches_total",
     "cdp_ingest_rate_limited_total",
+    "cdp_stream_lag",
 ];
 
 /// Escapes a label value.
@@ -309,6 +311,20 @@ pub fn render(snapshot: Option<&Snapshot>, checkpoints: Option<&CheckpointAges>)
             );
         }
     }
+    header(
+        &mut out,
+        "cdp_stream_lag",
+        "gauge",
+        "Messages the broker holds beyond an event stream's checkpoint.",
+    );
+    for (workspace, stream, lag) in &snapshot.stream_lags {
+        let _ = writeln!(
+            out,
+            "cdp_stream_lag{{workspace=\"{}\",stream=\"{}\"}} {lag}",
+            label(workspace),
+            label(stream)
+        );
+    }
     out
 }
 
@@ -343,6 +359,7 @@ mod tests {
                 rate_limited: 2,
                 ..control::metrics::IngestTotals::default()
             }],
+            stream_lags: vec![("acme".into(), "web".into(), 42)],
             ..Snapshot::default()
         };
         let text = render(Some(&snapshot), Some(&vec![("orders\"x".into(), 30.0)]));
@@ -359,6 +376,7 @@ mod tests {
             "cdp_checkpoint_age_seconds{pipeline=\"orders\\\"x\"} 30",
             "cdp_ingest_accepted_total{workspace=\"acme\",channel=\"http\"} 9",
             "cdp_ingest_rate_limited_total{workspace=\"acme\",channel=\"http\"} 2",
+            "cdp_stream_lag{workspace=\"acme\",stream=\"web\"} 42",
         ] {
             assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
         }
