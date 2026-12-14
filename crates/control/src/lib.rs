@@ -67,6 +67,7 @@ pub mod segments;
 pub mod segsnap;
 pub mod sources;
 pub mod suggest;
+pub mod suggestlog;
 pub mod transforms;
 pub mod writekeys;
 
@@ -1191,6 +1192,38 @@ CREATE TABLE {s}.rate_buckets (
     tokens double precision NOT NULL,
     updated_at timestamptz NOT NULL
 );
+",
+    // How suggested mappings fared against what people saved (E20-3): the latest suggestion per
+    // source, and one row per suggested or saved attribute once a mapping is saved. Attribute
+    // names, column names of the suggestion and confidences only: no value.
+    r"
+CREATE TABLE {s}.suggestion_pending (
+    workspace text NOT NULL,
+    source text NOT NULL,
+    links jsonb NOT NULL,
+    at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, source)
+);
+CREATE TABLE {s}.suggestion_outcomes (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    source text NOT NULL,
+    at timestamptz NOT NULL DEFAULT now(),
+    attribute text NOT NULL,
+    confidence double precision,
+    outcome text NOT NULL CHECK (outcome IN ('kept', 'changed', 'dropped', 'added'))
+);
+CREATE INDEX suggestion_outcomes_workspace ON {s}.suggestion_outcomes (workspace, id DESC);
+ALTER TABLE {s}.suggestion_pending ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.suggestion_pending FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.suggestion_pending
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.suggestion_outcomes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.suggestion_outcomes FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.suggestion_outcomes
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 

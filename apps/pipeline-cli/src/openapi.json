@@ -7472,6 +7472,16 @@
         }
       }
     },
+    "/v1/mapping/suggestions/accuracy": {
+      "get": {
+        "summary": "How suggested mappings fared against the mappings people saved, overall and by confidence band (this workspace's own use)",
+        "responses": {
+          "200": {
+            "description": "Precision, recall and counts"
+          }
+        }
+      }
+    },
     "/v1/customers/{id}/unmerge-history": {
       "post": {
         "summary": "Undo every merge that formed this customer, newest first, in one transaction (body: reason of 8+ characters)",

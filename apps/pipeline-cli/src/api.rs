@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 158] = [
+pub const ROUTES: [Route; 159] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -309,6 +309,12 @@ pub const ROUTES: [Route; 158] = [
         "/v1/sources/{name}/mapping/suggest",
         Permission::SourceManage,
         Some("mapping.suggest"),
+    ),
+    route(
+        "get",
+        "/v1/mapping/suggestions/accuracy",
+        Permission::Read,
+        None,
     ),
     route(
         "get",
@@ -904,6 +910,7 @@ pub fn router(options: &ApiOptions) -> Router {
             post(rollback_mapping),
         )
         .route("/v1/sources/{name}/mapping/suggest", post(suggest_mapping))
+        .route("/v1/mapping/suggestions/accuracy", get(suggestion_accuracy))
         .route("/v1/sources/{name}/mapping/preview", post(preview_mapping))
         .route(
             "/v1/sources/{name}/mapping/workbook",
@@ -3767,6 +3774,19 @@ async fn import_mapping(
     ))
 }
 
+/// How suggestions have fared against the mappings people saved (E20-3), on this workspace's
+/// own use.
+async fn suggestion_accuracy(
+    State(state): State<Shared>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.suggestion_accuracy(&workspace)
+    })
+    .await?))
+}
+
 async fn suggest_mapping(
     State(state): State<Shared>,
     Path(name): Path<String>,
@@ -3787,7 +3807,12 @@ async fn suggest_mapping(
                 &source,
                 &connectors::secrets::PlatformSecrets::from_env(),
             )?;
-            Ok(control::suggest::suggest(&columns))
+            let answer = control::suggest::suggest(&columns);
+            // Remembered so the next save can be compared with it (E20-3); never fails the call.
+            let _ = state2
+                .pool
+                .with(|c| c.record_suggestion(&workspace, &name, &answer));
+            Ok(answer)
         }
     })
     .await?;

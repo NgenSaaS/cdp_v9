@@ -61,7 +61,11 @@ fn row(r: &postgres::Row) -> Mapping {
 }
 
 impl Control {
-    fn scope_mappings(&mut self, workspace: &str, source: &str) -> Result<(), Diagnostic> {
+    pub(crate) fn scope_mappings(
+        &mut self,
+        workspace: &str,
+        source: &str,
+    ) -> Result<(), Diagnostic> {
         if !valid_workspace(workspace) || !valid_name(source) {
             return Err(invalid(
                 "workspace and source: lower-case letters, digits, '-' or '_'",
@@ -132,6 +136,8 @@ impl Control {
                 ],
             )
             .map_err(|e| vec![db_error("save mapping", &e)])?;
+        // How the last suggestion fared is recorded; failing to record never fails a save.
+        let _ = self.record_suggestion_outcome(workspace, source, mapping);
         Ok((row(&rows[0]), true))
     }
 
