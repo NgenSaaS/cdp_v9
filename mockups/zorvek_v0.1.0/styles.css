@@ -4,7 +4,7 @@ body{margin:0;background:#000;color:#fff;font:13px/1.5 Geist,Inter,system-ui,san
 .side{flex:1 1 220px;max-width:240px;min-width:200px;background:#101010;border-right:1px solid #292929}
 .main{flex:999 1 560px;min-width:0}
 .brand{height:48px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid #292929;font-size:15px;font-weight:600}
-.brand img{height:34px;max-width:190px;display:block}
+.brand .mk{display:block;flex:none;width:34px;height:auto}.brand .word{font-size:15px;line-height:1.1;white-space:nowrap}.brand .word b{font-weight:600}.brand .word i{font-style:normal;font-weight:600;color:#a8f000}.brand .word small{display:block;font-size:8px;letter-spacing:.24em;color:#a0a0a0;font-weight:300;margin-top:2px}
 .ng{font-size:10px;letter-spacing:.16em;color:#a0a0a0;padding:16px 16px 6px}
 .ni{display:block;padding:7px 16px;color:#a0a0a0;text-decoration:none;border-left:2px solid transparent}
 .ni.on{color:#fff;background:#181818;border-left-color:#a8f000}
