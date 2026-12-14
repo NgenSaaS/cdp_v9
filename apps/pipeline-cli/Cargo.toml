@@ -58,6 +58,8 @@ tokio = { workspace = true, features = ["net", "signal", "sync"] }
 # Fetches the OIDC issuer's discovery document and keys, as the secret managers do.
 ureq = { version = "2", default-features = false, features = ["native-tls"] }
 url = "2"
+# Sends the activity digest by email (E17-7); TLS through the system library like ureq.
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls"] }
 serde_json.workspace = true
 # Writes the mapping workbook (E20-5); reading uses calamine in the connectors.
 rust_xlsxwriter = { version = "0.105", default-features = false }

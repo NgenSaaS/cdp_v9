@@ -28,6 +28,7 @@
 //! Every table lives in one schema (default `cdp_control`), created and
 //! migrated on connect.
 pub mod activity;
+pub mod activity_delivery;
 pub mod archive;
 pub mod audiences;
 pub mod audit;
@@ -1166,6 +1167,21 @@ ALTER TABLE {s}.erasure_requests FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.erasure_requests
     USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
+",
+    // What has been sent of the activity feed, per workspace and channel (E17-7).
+    r"
+CREATE TABLE {s}.activity_delivery (
+    workspace text NOT NULL,
+    channel text NOT NULL,
+    delivered_until timestamptz NOT NULL,
+    last_sent_at timestamptz NOT NULL,
+    PRIMARY KEY (workspace, channel)
+);
+ALTER TABLE {s}.activity_delivery ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.activity_delivery FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.activity_delivery
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 

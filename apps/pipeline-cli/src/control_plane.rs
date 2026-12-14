@@ -328,6 +328,55 @@ fn evidence_artifacts(directory: &std::path::Path) -> Vec<Artifact> {
     .collect()
 }
 
+/// Sends the activity digests that are due (E17-7). A digest counts as delivered only when the
+/// channel took it, so a failed send is tried again on the next pass.
+fn deliver_activity(control: &mut control::Control) {
+    use crate::notify;
+    let every = chrono::Duration::minutes(notify::activity_every_minutes());
+    for channel in notify::activity_channels() {
+        let digests = match control.due_activity_digests(
+            channel,
+            Utc::now(),
+            every,
+            notify::activity_level(),
+        ) {
+            Ok(d) => d,
+            Err(error) => {
+                eprintln!("warning: could not prepare activity digests: {error}");
+                continue;
+            }
+        };
+        for digest in digests {
+            let sent = if channel == notify::CHANNEL_EMAIL {
+                notify::send_activity_email(&digest.workspace, &digest.items)
+            } else {
+                notify::send_activity_webhook(&digest.workspace, &digest.items)
+            };
+            match sent {
+                Ok(()) => {
+                    eprintln!(
+                        "activity digest: {} item(s) of {} sent by {channel}",
+                        digest.items.len(),
+                        digest.workspace
+                    );
+                    if let Err(error) = control.activity_delivered(
+                        &digest.workspace,
+                        channel,
+                        digest.newest,
+                        Utc::now(),
+                    ) {
+                        eprintln!("warning: could not record the digest as sent: {error}");
+                    }
+                }
+                Err(reason) => eprintln!(
+                    "warning: activity digest of {} by {channel} not sent: {reason}",
+                    digest.workspace
+                ),
+            }
+        }
+    }
+}
+
 /// Scheduled erasures (E16-9) that have fallen due run here, each recorded in the audit log.
 fn run_due_erasures(control: &mut control::Control) {
     let due = match control.run_due_erasures(Utc::now()) {
@@ -458,6 +507,7 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
         }
         archive_by_policy(&mut control);
         run_due_erasures(&mut control);
+        deliver_activity(&mut control);
         match control.recover_exports() {
             Ok(again) => {
                 for (workspace, id) in again {

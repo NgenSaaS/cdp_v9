@@ -107,3 +107,12 @@ Then install with Compose or Helm as above. With `--registry`, the installer pri
 ## Event archive
 
 Set `CDP_ARCHIVE_DIR` to a directory on durable storage to turn event archiving on. `POST /v1/events/archive` (`{"before": "YYYY-MM-DD"}`) moves whole days of one workspace to Parquet files there; set `CDP_ARCHIVE_AFTER_DAYS` as well and the scheduler does it for every workspace daily. Erasing a customer rewrites the archive files of the workspace, so keep the directory writable by the server and back it up like the database: an erasure refuses to complete if a file cannot be rewritten.
+
+## Activity alerts
+
+The activity feed (Overview) can also be pushed. The scheduler sends one digest per workspace and channel, at most every `CDP_ACTIVITY_NOTIFY_MINUTES` (default 5), holding the warnings and errors that are new since the last one (`CDP_ACTIVITY_NOTIFY_LEVEL=error` keeps only errors). Delivery starts when a workspace is first seen; the existing feed is not replayed. A digest carries the feed's one-line texts, never an error message, a record or a person. A failed send is logged without the address and tried again on the next pass.
+
+- Webhook: `CDP_ACTIVITY_WEBHOOK` (a URL or a `secret://` reference). The body is `{"event": "activity_digest", "workspace", "count", "items": [{kind, level, at, text}]}`.
+- Email: `CDP_SMTP_URL` (`smtps://user:pass@host` or `smtp://user:pass@host` with STARTTLS; plain `smtp://` is accepted only for a relay on this machine; use a `secret://` reference so the password is not in the environment), `CDP_ACTIVITY_EMAIL_FROM` and `CDP_ACTIVITY_EMAIL_TO` (comma-separated). One message goes to all recipients.
+
+Recipients and the webhook are the same for every workspace; the subject and body name the workspace.
