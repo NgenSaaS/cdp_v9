@@ -38,6 +38,7 @@ pub mod consent;
 pub mod customers;
 pub mod customfields;
 pub mod erasure;
+pub mod erasure_requests;
 pub mod events;
 pub mod exports;
 pub mod identity;
@@ -1139,6 +1140,32 @@ DROP POLICY workspace_isolation ON {s}.customer_events;
 CREATE POLICY workspace_isolation ON {s}.customer_events
     USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Scheduled erasure (E16-9): a request to erase a customer once a grace period has passed.
+    // The id is kept only while the request is pending; the scheduler clears it when it runs
+    // or when the request is cancelled.
+    r"
+CREATE TABLE {s}.erasure_requests (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    subject_hash text NOT NULL,
+    customer_id text,
+    reason text NOT NULL,
+    requested_by text NOT NULL,
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    due_at timestamptz NOT NULL,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'done', 'cancelled', 'failed')),
+    erasure_id bigint,
+    note text,
+    finished_at timestamptz
+);
+CREATE INDEX erasure_requests_due ON {s}.erasure_requests (due_at) WHERE state = 'pending';
+CREATE INDEX erasure_requests_workspace ON {s}.erasure_requests (workspace, id DESC);
+ALTER TABLE {s}.erasure_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.erasure_requests FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.erasure_requests
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
 ",
 ];
 

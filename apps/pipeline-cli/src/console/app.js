@@ -1066,6 +1066,15 @@ async function customer360(id) {
         eraseMsg.textContent = 'Erased (record ' + r.erasure_id + '). Not covered: ' + r.not_covered.join('; ');
       } catch (err) { eraseMsg.textContent = err.message; e.target.disabled = false; }
     } }, 'Erase this customer');
+    const afterDays = h('input', { type: 'number', min: '1', max: '365', value: '30', 'aria-label': 'Days to wait before erasing', style: 'width:5em' });
+    const schedule = h('button', { onclick: async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await post(ws('/v1/customers/' + encodeURIComponent(agg.id) + '/erase/schedule'), JSON.stringify({ confirm: confirmId.value.trim(), reason: eraseWhy.value.trim(), after_days: Number(afterDays.value) }));
+        eraseMsg.textContent = 'Scheduled for ' + when(r.due_at) + ' (request ' + r.request_id + '). Cancel it on the Erasures page.';
+      } catch (err) { eraseMsg.textContent = err.message; }
+      e.target.disabled = false;
+    } }, 'Erase after the days on the left');
     // What changed and when: open values with old and new, personal ones only as changed (E24-1).
     const history = h('div', {});
     try {
@@ -1077,7 +1086,7 @@ async function customer360(id) {
     } catch (e) { history.replaceChildren(h('div', { class: 'error' }, e.message)); }
     return h('div', {}, grid, h('div', { class: 'pn' }, h('h3', {}, 'Change history'), h('div', { class: 'pb' }, history)), can('admin')
       ? h('div', {}, h('div', { class: 'pn' }, h('h3', {}, 'Reveal personal data'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Every reveal is written to the audit log with your reason.'), h('div', { class: 'row' }, reason, go, msg))),
-        h('div', { class: 'pn' }, h('h3', {}, 'Erase this customer'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Removes the profile, its records, events, consent and memberships, and everyone merged into it. This cannot be undone.'), h('div', { class: 'row' }, confirmId, eraseWhy, erase), eraseMsg)))
+        h('div', { class: 'pn' }, h('h3', {}, 'Erase this customer'), h('div', { class: 'pb' }, h('p', { class: 'mute' }, 'Removes the profile, its records, events, consent and memberships, and everyone merged into it. This cannot be undone.'), h('div', { class: 'row' }, confirmId, eraseWhy, erase), h('div', { class: 'row' }, afterDays, schedule), eraseMsg)))
       : h('p', { class: 'mute' }, 'Personal data stays masked. Revealing or erasing it needs the admin role.'));
   };
 
@@ -2397,12 +2406,23 @@ async function exportsView() {
 // The erasure record: when, who, why and what was removed. Never the customer's id (E16-9).
 async function erasuresView() {
   const out = await get(ws('/v1/erasures?limit=100'));
+  const queued = await get(ws('/v1/erasure-requests?limit=100'));
+  const requestsPanel = h('div', { class: 'pn', id: 'erasure-requests' }, h('h3', {}, 'Scheduled erasures'), h('div', { class: 'pb' },
+    h('p', { class: 'mute' }, 'Queued from a customer\u2019s page with a waiting period. When one falls due the scheduler erases the customer; until then it can be cancelled. The customer id is not shown here.'),
+    queued.requests.length ? table(['#', 'Due', 'State', 'By', 'Reason', 'Customer (hash)', ''], queued.requests.map((x) => ({ cells: [
+      x.id, when(x.due_at), x.state + (x.note ? ' (' + x.note + ')' : ''), x.requested_by, x.reason, x.subject.slice(0, 12) + '…',
+      x.state === 'pending' ? h('button', { type: 'button', onclick: async (e) => {
+        e.target.disabled = true;
+        try { await post(ws('/v1/erasure-requests/' + x.id + '/cancel'), ''); route(); } catch (err) { showError(err); }
+      } }, 'Cancel') : '',
+    ] }))) : h('div', { class: 'empty' }, 'Nothing scheduled.')));
   view.replaceChildren(h('h1', {}, 'Erasures'),
     h('p', { class: 'lead' }, 'Customers erased on request. The record keeps a one-way hash of the customer, never the id, and counts of what was removed.'),
     out.erasures.length ? table(['#', 'When', 'By', 'Reason', 'Customer (hash)', 'Removed'], out.erasures.map((x) => ({ cells: [
       x.id, when(x.at), x.actor, x.reason, x.subject.slice(0, 12) + '…',
       Object.entries(x.erased).filter(([, n]) => n).map(([k, n]) => k + ' ' + n).join(', '),
     ] }))) : h('div', { class: 'empty' }, 'No erasures.'),
+    requestsPanel,
     bulkErasePanel());
 }
 

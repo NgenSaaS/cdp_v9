@@ -326,6 +326,17 @@ def main():
         check("console smoke erasure" in text and "smoke-erase" not in text,
               "erasures: record listed, customer id not shown")
 
+        # Scheduled erasure: queued with a grace period, listed without the id, cancelled in the page.
+        api("POST", f"/v1/customers/batch?workspace={WS}", {"profiles": [{"id": "sched-a", "attributes": {"city": "Oslo"}}]})
+        api("POST", f"/v1/customers/sched-a/erase/schedule?workspace={WS}",
+            {"confirm": "sched-a", "reason": "console smoke scheduled erasure", "after_days": 30})
+        open_page("erasures", "#erasure-requests tbody tr")
+        pending = page.locator("#erasure-requests").inner_text()
+        check("pending" in pending and "sched-a" not in pending, "scheduled erasure: listed as pending, customer id not shown")
+        page.click("#erasure-requests button:has-text('Cancel')")
+        page.locator("#erasure-requests td", has_text="cancelled").first.wait_for(timeout=15000)
+        check(api("GET", f"/v1/customers/sched-a?workspace={WS}") is not None, "scheduled erasure: cancelled, the customer is still there")
+
         # Data Quality: the profile panel names the attributes.
         open_page("quality", "h3:text-is('What the attributes hold')")
         page.get_by_text("Sampled").wait_for(timeout=15000)

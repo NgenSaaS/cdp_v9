@@ -328,6 +328,37 @@ fn evidence_artifacts(directory: &std::path::Path) -> Vec<Artifact> {
     .collect()
 }
 
+/// Scheduled erasures (E16-9) that have fallen due run here, each recorded in the audit log.
+fn run_due_erasures(control: &mut control::Control) {
+    let due = match control.run_due_erasures(Utc::now()) {
+        Ok(due) => due,
+        Err(error) => {
+            eprintln!("warning: could not run scheduled erasures: {error}");
+            return;
+        }
+    };
+    for run in due {
+        let resource = format!("{}/erasure-request/{}", run.workspace, run.request);
+        let (outcome, detail) = match run.outcome {
+            Ok(record) => (AuditOutcome::Succeeded, format!("erasure {record}")),
+            Err(reason) => (AuditOutcome::Failed, reason),
+        };
+        eprintln!("scheduled erasure {resource}: {detail}");
+        let entry = AuditEntry {
+            actor: "scheduler".to_owned(),
+            role: None,
+            action: "customer.erase_scheduled".to_owned(),
+            resource: resource.clone(),
+            outcome,
+            detail: Some(detail),
+            source: "scheduler".to_owned(),
+        };
+        if let Err(error) = control.audit(&entry) {
+            eprintln!("warning: {resource} was not audited: {error}");
+        }
+    }
+}
+
 /// Archive policy (E16-4): with `CDP_ARCHIVE_DIR` and `CDP_ARCHIVE_AFTER_DAYS` set, whole days
 /// older than that move to Parquet files, for every workspace.
 fn archive_by_policy(control: &mut control::Control) {
@@ -426,6 +457,7 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             Err(error) => eprintln!("warning: could not prune ingestion stats: {error}"),
         }
         archive_by_policy(&mut control);
+        run_due_erasures(&mut control);
         match control.recover_exports() {
             Ok(again) => {
                 for (workspace, id) in again {
