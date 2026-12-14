@@ -418,6 +418,49 @@ impl Control {
             .collect())
     }
 
+    /// The datasets one pipeline reads and writes: its own edges and the
+    /// datasets they join (E13-2).
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn pipeline_lineage(&mut self, pipeline: &str) -> Result<Graph, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT DISTINCT input_id, output_id, pipeline FROM {s}.dataset_lineage
+                     WHERE pipeline = $1 ORDER BY 1, 2, 3"
+                ),
+                &[&pipeline],
+            )
+            .map_err(|e| db_error("lineage", &e))?;
+        let edges: Vec<Edge> = rows
+            .iter()
+            .map(|row| Edge {
+                input: row.get(0),
+                output: row.get(1),
+                pipeline: row.get(2),
+            })
+            .collect();
+        let mut ids: Vec<i64> = edges.iter().flat_map(|e| [e.input, e.output]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT {DATASET_COLUMNS} FROM {s}.datasets WHERE id = ANY ($1) ORDER BY id"
+                ),
+                &[&ids],
+            )
+            .map_err(|e| db_error("lineage", &e))?;
+        Ok(Graph {
+            datasets: rows.iter().map(dataset).collect(),
+            edges,
+        })
+    }
+
     /// The lineage graph up to `depth` hops upstream and downstream.
     ///
     /// # Errors
