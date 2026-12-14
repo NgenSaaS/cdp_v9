@@ -50,7 +50,9 @@ def main():
 
     lock = threading.Lock()
     lat, sent, accepted, dupes, errors = [], [0], [0], [0], []
-    stop = time.time() + a.seconds
+    done = []  # (seconds since start, latency, accepted) per request, for the per-minute windows
+    started = time.time()
+    stop = started + a.seconds
     first = {}
 
     base_ts = time.time() - 3600
@@ -80,6 +82,7 @@ def main():
             dt = time.time() - t0
             with lock:
                 lat.append(dt)
+                done.append((time.time() - started, dt, out.get("accepted", 0) if s in (200, 202) else 0))
                 sent[0] += len(events)
                 if s == 200 or s == 202:
                     accepted[0] += out.get("accepted", 0)
@@ -88,7 +91,6 @@ def main():
                     errors.append(f"{s} {str(out)[:300]}")
             n += 1
 
-    started = time.time()
     ts = [threading.Thread(target=worker, args=(t,)) for t in range(a.threads)]
     [t.start() for t in ts]
     [t.join() for t in ts]
@@ -102,6 +104,15 @@ def main():
         again_dup += out.get("duplicates", 0)
 
     s, mon = get(c, "/v1/ingestion/monitor?minutes=60&workspace=" + a.workspace, a.token)
+    # Per-minute windows: a soak is about whether the rate and the tail hold, not the average.
+    windows = []
+    for w in range(int(elapsed // 60) + 1):
+        rows = [d for d in done if w * 60 <= d[0] < (w + 1) * 60]
+        if not rows:
+            continue
+        ls = sorted(r[1] for r in rows)
+        windows.append({"minute": w + 1, "events_per_second": round(sum(r[2] for r in rows) / 60, 1),
+                        "p99_ms": round(ls[min(len(ls) - 1, int(len(ls) * .99))] * 1000, 1)})
     lat.sort()
     q = lambda p: lat[min(len(lat) - 1, int(len(lat) * p))] * 1000 if lat else float("nan")
     report = {
@@ -111,6 +122,7 @@ def main():
         "latency_ms": {"p50": round(q(.5), 1), "p95": round(q(.95), 1), "p99": round(q(.99), 1),
                        "max": round(lat[-1] * 1000, 1) if lat else None,
                        "mean": round(statistics.mean(lat) * 1000, 1) if lat else None},
+        "per_minute": windows,
         "resend_first_batches": {"accepted": again_acc, "duplicates": again_dup},
         "monitor_total_events": (mon or {}).get("totals") if s == 200 else None,
         "checks": {
