@@ -166,7 +166,12 @@ fn records_that_share_a_key_become_one_profile_and_the_guards_hold() {
         "{rules:?}"
     );
     assert!(
-        !why.to_string().contains("example.test") && !why.to_string().contains("415"),
+        // The phone number in full, in the forms it is written in: "415" alone matched the
+        // milliseconds of a timestamp now and then.
+        !why.to_string().contains("example.test")
+            && !why.to_string().contains("4155552671")
+            && !why.to_string().contains("555 2671")
+            && !why.to_string().contains("555-2671"),
         "no value is returned"
     );
 
