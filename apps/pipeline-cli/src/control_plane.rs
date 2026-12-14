@@ -451,6 +451,31 @@ fn archive_by_policy(control: &mut control::Control) {
     }
 }
 
+/// Event streams (E19-4) are polled on their own short beat, apart from the schedule's.
+fn start_stream_poller(db: &ControlDb) {
+    let db = db.clone();
+    std::thread::spawn(move || run_stream_poller(&db));
+}
+
+/// Polls the event streams for as long as the process lives, on its own database connection; a
+/// lost connection is made again on the next beat.
+fn run_stream_poller(db: &ControlDb) {
+    let secrets = connectors::secrets::PlatformSecrets::from_env();
+    let mut control = None;
+    loop {
+        if control.is_none() {
+            control = db.connect().ok();
+        }
+        if let Some(c) = control.as_mut() {
+            crate::event_streams::poll_all(c, &secrets);
+            if c.ping().is_err() {
+                control = None;
+            }
+        }
+        std::thread::sleep(crate::event_streams::poll_interval());
+    }
+}
+
 /// Ticks the scheduler every `interval` (once with `once`); returns the
 /// number of jobs queued.
 ///
@@ -459,6 +484,9 @@ fn archive_by_policy(control: &mut control::Control) {
 pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<usize, Diagnostic> {
     let mut control = db.connect()?;
     let mut queued = 0;
+    if !once {
+        start_stream_poller(db);
+    }
     loop {
         let tick = control.tick(Utc::now())?;
         for (pipeline, at) in &tick.queued {

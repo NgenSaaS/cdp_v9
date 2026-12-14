@@ -7538,6 +7538,122 @@
           }
         }
       }
+    },
+    "/v1/event-streams": {
+      "get": {
+        "summary": "The workspace's event streams: position, lag, counters and last error",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/event-streams/{name}": {
+      "get": {
+        "summary": "One event stream",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such stream"
+          }
+        }
+      },
+      "put": {
+        "summary": "Create or replace an event stream reading a Kafka topic or NATS subject (body: kind, config with secret:// references, mapping)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "422": {
+            "description": "Bad name, kind, mapping or an inline credential"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a stream and its rejects; events already stored stay",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such stream"
+          }
+        }
+      }
+    },
+    "/v1/event-streams/{name}/poll": {
+      "post": {
+        "summary": "Read the stream once now and store what is new",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such stream"
+          },
+          "422": {
+            "description": "The broker could not be read"
+          }
+        }
+      }
+    },
+    "/v1/event-streams/{name}/pause": {
+      "post": {
+        "summary": "Stop polling the stream; its lag grows",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such stream"
+          }
+        }
+      }
+    },
+    "/v1/event-streams/{name}/resume": {
+      "post": {
+        "summary": "Start polling the stream again from its checkpoint",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such stream"
+          }
+        }
+      }
+    },
+    "/v1/event-streams/{name}/replay": {
+      "post": {
+        "summary": "Set the checkpoint back (body: from, a position; absent for the start); stored events are recognised and not stored twice",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such stream"
+          },
+          "422": {
+            "description": "Bad position"
+          }
+        }
+      }
+    },
+    "/v1/event-streams/{name}/rejects": {
+      "get": {
+        "summary": "Recent messages the stream could not map: position and reason, never the message",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such stream"
+          }
+        }
+      }
     }
   },
   "components": {

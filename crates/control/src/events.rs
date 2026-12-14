@@ -79,7 +79,7 @@ pub fn valid_kind(kind: &str) -> bool {
 }
 
 /// Checks one event; returns what the problems are, in the client's words.
-fn check(event: &EventInput, now: DateTime<Utc>) -> Vec<String> {
+pub(crate) fn check(event: &EventInput, now: DateTime<Utc>) -> Vec<String> {
     let mut out = Vec::new();
     if event.profile_id.is_empty() || event.profile_id.len() > 128 {
         out.push("profile_id: 1-128 characters".to_owned());

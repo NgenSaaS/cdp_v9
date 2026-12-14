@@ -67,6 +67,7 @@ pub mod searches;
 pub mod segments;
 pub mod segsnap;
 pub mod sources;
+pub mod streams;
 pub mod suggest;
 pub mod suggestlog;
 pub mod transforms;
@@ -1258,6 +1259,49 @@ CREATE TABLE {s}.custom_rules (
 ALTER TABLE {s}.custom_rules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.custom_rules FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.custom_rules
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Event streams (E19-4): a Kafka topic or NATS subject read continuously into the event
+    // store. The configuration holds secret references only; the checkpoint is the last
+    // position stored, so a restart resumes and a redelivery is recognised. Rejects keep the
+    // position and the reason, never the message.
+    r"
+CREATE TABLE {s}.event_streams (
+    workspace text NOT NULL,
+    name text NOT NULL,
+    kind text NOT NULL,
+    config jsonb NOT NULL,
+    mapping jsonb NOT NULL,
+    checkpoint text,
+    paused boolean NOT NULL DEFAULT false,
+    state text NOT NULL DEFAULT 'idle',
+    lag bigint,
+    consumed bigint NOT NULL DEFAULT 0,
+    duplicates bigint NOT NULL DEFAULT 0,
+    rejected bigint NOT NULL DEFAULT 0,
+    last_error text,
+    last_polled_at timestamptz,
+    updated_by text NOT NULL DEFAULT '',
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, name)
+);
+CREATE TABLE {s}.event_stream_rejects (
+    workspace text NOT NULL,
+    stream text NOT NULL,
+    position text NOT NULL,
+    reason text NOT NULL,
+    at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX event_stream_rejects_by_stream ON {s}.event_stream_rejects (workspace, stream, at DESC);
+ALTER TABLE {s}.event_streams ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.event_streams FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.event_streams
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.event_stream_rejects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.event_stream_rejects FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.event_stream_rejects
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",

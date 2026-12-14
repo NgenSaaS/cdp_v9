@@ -313,7 +313,7 @@ impl NatsReader {
             .enable_all()
             .build()
             .map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?;
-        let (rows, last) = runtime.block_on(read(&config))?;
+        let (rows, last, _) = runtime.block_on(read(&config))?;
         let count = rows.len() as u64;
         let mut batches = Vec::new();
         for chunk in rows.chunks(config.batch_size) {
@@ -374,7 +374,32 @@ fn start_sequence(
     })
 }
 
-async fn read(config: &NatsSourceConfig) -> Result<(Vec<Row>, Option<u64>), Diagnostic> {
+/// What one poll of a stream returned (E19-4): the messages as rows, the sequence of the last one
+/// read, and the last sequence in the stream, so the caller can say how far behind it is.
+#[derive(Debug)]
+pub struct Fetched {
+    pub rows: Vec<Row>,
+    pub last: Option<u64>,
+    pub end: u64,
+}
+
+/// Reads one poll's worth of messages as rows, with `_stream_sequence`, `_subject` and
+/// `_timestamp` (when the stream stored the message, RFC 3339) on each.
+///
+/// # Errors
+/// As [`NatsReader::open`].
+pub fn fetch_rows(config: &Value) -> Result<Fetched, Diagnostic> {
+    let mut config = NatsSourceConfig::parse(config)?;
+    config.metadata = true;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?;
+    let (rows, last, end) = runtime.block_on(read(&config))?;
+    Ok(Fetched { rows, last, end })
+}
+
+async fn read(config: &NatsSourceConfig) -> Result<(Vec<Row>, Option<u64>, u64), Diagnostic> {
     let options = match &config.token {
         Some(token) => ConnectOptions::with_token(token.clone()),
         None => ConnectOptions::new(),
@@ -399,7 +424,7 @@ async fn read(config: &NatsSourceConfig) -> Result<(Vec<Row>, Option<u64>), Diag
         .clone();
     let start = start_sequence(config, &state)?;
     if state.messages == 0 || start > state.last_sequence {
-        return Ok((Vec::new(), None));
+        return Ok((Vec::new(), None, state.last_sequence));
     }
     let consumer = stream
         .create_consumer(jetstream::consumer::pull::Config {
@@ -430,10 +455,14 @@ async fn read(config: &NatsSourceConfig) -> Result<(Vec<Row>, Option<u64>), Diag
     let mut last = None;
     while let Some(next) = messages.next().await {
         let message = next.map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?;
-        let sequence = message
+        let info = message
             .info()
-            .map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?
-            .stream_sequence;
+            .map_err(|e| problem("PLAT-NATS-002", "source", e.to_string()))?;
+        let sequence = info.stream_sequence;
+        let stored_at = chrono::DateTime::from_timestamp(
+            info.published.unix_timestamp(),
+            info.published.nanosecond(),
+        );
         last = Some(sequence);
         let Some(mut row) = config
             .format
@@ -450,11 +479,14 @@ async fn read(config: &NatsSourceConfig) -> Result<(Vec<Row>, Option<u64>), Diag
                 "_subject".into(),
                 Value::String(message.subject.to_string()),
             );
+            if let Some(at) = stored_at {
+                row.insert("_timestamp".into(), Value::String(at.to_rfc3339()));
+            }
         }
         rows.push(row);
         if sequence >= state.last_sequence || rows.len() >= config.max_messages {
             break;
         }
     }
-    Ok((rows, last))
+    Ok((rows, last, state.last_sequence))
 }
