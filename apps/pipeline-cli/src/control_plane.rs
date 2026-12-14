@@ -328,6 +328,40 @@ fn evidence_artifacts(directory: &std::path::Path) -> Vec<Artifact> {
     .collect()
 }
 
+/// Archive policy (E16-4): with `CDP_ARCHIVE_DIR` and `CDP_ARCHIVE_AFTER_DAYS` set, whole days
+/// older than that move to Parquet files, for every workspace.
+fn archive_by_policy(control: &mut control::Control) {
+    let (Some(dir), Some(after)) = (
+        std::env::var("CDP_ARCHIVE_DIR")
+            .ok()
+            .filter(|d| !d.is_empty()),
+        std::env::var("CDP_ARCHIVE_AFTER_DAYS")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|d| *d >= 1),
+    ) else {
+        return;
+    };
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(after)).date_naive();
+    let workspaces = match control.event_workspaces() {
+        Ok(w) => w,
+        Err(error) => {
+            eprintln!("warning: could not list workspaces to archive: {error}");
+            return;
+        }
+    };
+    for workspace in workspaces {
+        match control.archive_events(&workspace, std::path::Path::new(&dir), cutoff) {
+            Ok(days) if days.is_empty() => {}
+            Ok(days) => eprintln!(
+                "event archive: {} day(s) of {workspace} moved to Parquet",
+                days.len()
+            ),
+            Err(error) => eprintln!("warning: could not archive events of {workspace}: {error}"),
+        }
+    }
+}
+
 /// Ticks the scheduler every `interval` (once with `once`); returns the
 /// number of jobs queued.
 ///
@@ -382,6 +416,7 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             }
             Err(error) => eprintln!("warning: could not prune ingestion stats: {error}"),
         }
+        archive_by_policy(&mut control);
         match control.recover_exports() {
             Ok(again) => {
                 for (workspace, id) in again {

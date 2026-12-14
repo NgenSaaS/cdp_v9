@@ -7376,6 +7376,39 @@
           }
         }
       }
+    },
+    "/v1/customers/{id}/events/archived": {
+      "get": {
+        "summary": "A customer's events that were moved to the Parquet archive, newest first (reads the workspace's archives)",
+        "responses": {
+          "200": {
+            "description": "Events"
+          }
+        }
+      }
+    },
+    "/v1/events/archive": {
+      "post": {
+        "summary": "Move the workspace's events before a day (body: before, YYYY-MM-DD) into Parquet files under CDP_ARCHIVE_DIR (admin); audited",
+        "responses": {
+          "200": {
+            "description": "One entry per day archived"
+          },
+          "422": {
+            "description": "Archiving is off or the day is invalid"
+          }
+        }
+      }
+    },
+    "/v1/events/archives": {
+      "get": {
+        "summary": "The workspace's event archives: day, rows, bytes, hash",
+        "responses": {
+          "200": {
+            "description": "Archives, oldest first"
+          }
+        }
+      }
     }
   },
   "components": {

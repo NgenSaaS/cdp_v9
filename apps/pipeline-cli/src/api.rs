@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 148] = [
+pub const ROUTES: [Route; 151] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -259,6 +259,19 @@ pub const ROUTES: [Route; 148] = [
         Some("customer.batch"),
     ),
     route("get", "/v1/customers/{id}/events", Permission::Read, None),
+    route(
+        "get",
+        "/v1/customers/{id}/events/archived",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "post",
+        "/v1/events/archive",
+        Permission::Tune,
+        Some("events.archive"),
+    ),
+    route("get", "/v1/events/archives", Permission::Read, None),
     route("get", "/v1/sources/{name}/mapping", Permission::Read, None),
     route(
         "put",
@@ -843,6 +856,9 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/events", post(append_events))
         .route("/v1/customers/batch", post(batch_customers))
         .route("/v1/customers/{id}/events", get(customer_events))
+        .route("/v1/customers/{id}/events/archived", get(archived_events))
+        .route("/v1/events/archive", post(archive_events))
+        .route("/v1/events/archives", get(list_archives))
         .route(
             "/v1/sources/{name}/mapping",
             get(get_mapping).put(put_mapping),
@@ -2419,6 +2435,77 @@ async fn customer_events(
         "events": events.iter().map(control::events::Event::view).collect::<Vec<_>>(),
         "next_before": events.last().filter(|_| next).map(|e| e.ts),
         "next_before_id": events.last().filter(|_| next).map(|e| e.id.clone()),
+    })))
+}
+
+/// The directory archives are written to (E16-4).
+fn archive_dir() -> Result<std::path::PathBuf, ApiError> {
+    std::env::var("CDP_ARCHIVE_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| {
+            ApiError::from(
+                Diagnostic::invalid(
+                    "archive",
+                    "event archiving is off: CDP_ARCHIVE_DIR is not set",
+                )
+                .with_code("PLAT-ARC-003")
+                .with_remediation("set it to a directory on durable storage"),
+            )
+        })
+}
+
+/// Moves a workspace's events before a day into Parquet files (E16-4).
+async fn archive_events(
+    State(state): State<Shared>,
+    Query(params): Query<EventParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-ARC-001")?;
+    let before = d
+        .get("before")
+        .and_then(Value::as_str)
+        .and_then(|t| chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d").ok())
+        .ok_or_else(|| {
+            ApiError::from(
+                Diagnostic::invalid("archive", "before: a day, as YYYY-MM-DD")
+                    .with_code("PLAT-ARC-001"),
+            )
+        })?;
+    // Only complete days: today and the future are never archived.
+    if before > chrono::Utc::now().date_naive() {
+        return Err(ApiError::from(
+            Diagnostic::invalid("archive", "before: not after today").with_code("PLAT-ARC-001"),
+        ));
+    }
+    let dir = archive_dir()?;
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace} before {before}");
+    let days = with_control(&state, move |c| c.archive_events(&workspace, &dir, before)).await?;
+    Ok(with_detail(ok(json!({ "archived": days })), detail))
+}
+
+async fn list_archives(
+    State(state): State<Shared>,
+    Query(params): Query<EventParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let out = with_control(&state, move |c| c.event_archives(&workspace)).await?;
+    Ok(ok(json!({ "archives": out })))
+}
+
+/// A customer's events that were moved to the archive, newest first.
+async fn archived_events(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<EventParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = usize::try_from(params.limit.unwrap_or(100)).unwrap_or(100);
+    let events = with_control(&state, move |c| c.archived_events(&workspace, &id, limit)).await?;
+    Ok(ok(json!({
+        "events": events.iter().map(control::events::Event::view).collect::<Vec<_>>(),
     })))
 }
 
