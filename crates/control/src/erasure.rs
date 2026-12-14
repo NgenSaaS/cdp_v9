@@ -225,6 +225,25 @@ impl Control {
             ),
             &[w, i],
         )?;
+        // A push destination holds a copy of whoever was a member; it is told to remove them. The ids
+        // wait in audience_removals only until that delivery is done.
+        run(
+            "audience_removals_queued",
+            format!(
+                "WITH gone AS (
+                     SELECT a.audience, a.profile_id, d.destination, d.purpose
+                     FROM {s}.audience_members a
+                     JOIN {s}.audiences d ON d.workspace = a.workspace AND d.name = a.audience
+                     WHERE a.workspace = $1 AND a.profile_id = ANY($2) AND d.destination ->> 'kind' <> 'pull'),
+                 made AS (
+                     INSERT INTO {s}.audience_deliveries (workspace, audience, reason, destination, purpose)
+                     SELECT DISTINCT $1::text, audience, 'erasure', destination, purpose FROM gone
+                     RETURNING id, audience)
+                 INSERT INTO {s}.audience_removals (delivery_id, workspace, audience, profile_id)
+                 SELECT made.id, $1::text, gone.audience, gone.profile_id FROM gone JOIN made ON made.audience = gone.audience"
+            ),
+            &[w, i],
+        )?;
         run(
             "audience_members",
             format!(
@@ -351,7 +370,7 @@ impl Control {
             "subject": hash, "profiles_covered": ids.len(), "erased": counts,
             "not_covered": [
                 "audit log entries written before the erasure still name the opaque profile id (append-only by design; they hold no values)",
-                "copies already delivered to a destination an audience was synced to",
+                "copies a pull destination already read from an audience (the destination must remove them); a push destination is sent a removal",
                 "a source that still holds the record will land it again on the next load",
             ],
         }))

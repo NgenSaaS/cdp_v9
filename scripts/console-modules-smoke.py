@@ -533,6 +533,30 @@ def main():
               "audiences: a refused sync shows as a failed run with its reason")
 
 
+        # Push audiences: a REST destination (its address is a secret that is not set here) queues a
+        # delivery with a plan; sending it now fails with the reason and waits to be tried again.
+        api("PUT", f"/v1/segments/push-seg?workspace={WS}",
+            {"definition": {"filter": {"field": "city", "op": "eq", "value": "Pune"}}})
+        api("POST", f"/v1/segments/push-seg/publish?workspace={WS}", {})
+        api("PUT", f"/v1/customers/smoke1/consent/push_purpose?workspace={WS}", {"status": "granted"})
+        api("PUT", f"/v1/audiences/push-aud?workspace={WS}",
+            {"segment": "push-seg", "purpose": "push_purpose",
+             "destination": {"kind": "rest", "url": "secret://env/SMOKE_NO_SUCH_HOOK"}})
+        open_page("audience/push-aud", "button:has-text('Sync now')")
+        check(page.locator("select[aria-label='Destination kind']").input_value() == "rest",
+              "push audiences: the destination kind is shown")
+        page.click("button:has-text('Sync now')")
+        page.wait_for_selector("#deliveries", timeout=15000)
+        page.locator("#deliveries td", has_text="queued").first.wait_for(timeout=15000)
+        check(True, "push audiences: a sync queues a delivery")
+        page.click("#deliveries button:text-is('Plan')")
+        page.wait_for_function("() => document.querySelector('#delivery-detail').innerText.includes('repeat_safety')", timeout=15000)
+        check(True, "push audiences: the plan says what is sent and why a repeat is safe")
+        page.click("#deliveries button:text-is('Send now')")
+        page.locator("#deliveries td", has_text="retrying").first.wait_for(timeout=15000)
+        check("secret" in page.locator("#deliveries").inner_text().lower(),
+              "push audiences: a delivery that cannot start waits with the reason")
+
         # Customer Explorer: 10,000 rows scroll without 10,000 rows in the page, and groups nest.
         schema = os.environ["SMOKE_SCHEMA"]
         subprocess.run(["psql", os.environ["SMOKE_PG_URL"], "-v", "ON_ERROR_STOP=1", "-q", "-c",

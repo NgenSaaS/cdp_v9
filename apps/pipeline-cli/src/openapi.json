@@ -7654,6 +7654,71 @@
           }
         }
       }
+    },
+    "/v1/audiences/{name}/deliveries": {
+      "get": {
+        "summary": "Deliveries of a push audience, newest first: sync or erasure, status, attempts and evidence",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/audiences/{name}/syncs/{id}/delivery": {
+      "get": {
+        "summary": "The delivery of one sync with its evidence (counts, checksum, attempts; never a customer id)",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such audience, sync or delivery"
+          }
+        }
+      }
+    },
+    "/v1/audiences/{name}/syncs/{id}/delivery/run": {
+      "post": {
+        "summary": "Send a sync's delivery now (a failed one starts again); the answer is the delivery with its status and last error",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No delivery for the sync"
+          },
+          "422": {
+            "description": "Already delivered or being sent"
+          }
+        }
+      }
+    },
+    "/v1/audiences/{name}/syncs/{id}/plan": {
+      "get": {
+        "summary": "The plan of a sync: what was decided, what is sent where, and why sending again is safe",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such audience or sync"
+          }
+        }
+      }
+    },
+    "/v1/audiences/{name}/syncs/{id}/lineage": {
+      "get": {
+        "summary": "The lineage of a sync as an OpenLineage run event: segment in, destination out, counts and checksum",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such audience or sync"
+          }
+        }
+      }
     }
   },
   "components": {

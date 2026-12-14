@@ -202,6 +202,16 @@ pub struct PlatformSecrets {
 }
 
 impl PlatformSecrets {
+    /// The environment's providers, with `secret://file/<name>` reading from `directory`
+    /// instead of `CDP_SECRET_DIR` (for tests, which cannot set the environment).
+    #[must_use]
+    pub fn with_file_directory(directory: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            file: FileSecretProvider::in_directory(directory),
+            ..Self::from_env()
+        }
+    }
+
     #[must_use]
     pub fn from_env() -> Self {
         Self {

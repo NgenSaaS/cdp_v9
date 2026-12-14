@@ -1546,6 +1546,15 @@ async function audienceView(name) {
   const msg = h('p', { class: 'mute', id: 'aud-status' });
   const segSel = h('select', { 'aria-label': 'Segment', disabled: !engineer }, segments.map((x) => h('option', { value: x.name, selected: aud && aud.segment === x.name }, x.name + (x.published_version ? '' : ' (draft)'))));
   const purpose = h('input', { type: 'text', value: aud ? aud.purpose : '', placeholder: 'marketing_email', 'aria-label': 'Consent purpose', disabled: !engineer });
+  // The destination: how the audience's changes leave the platform. Pull is read through the API;
+  // the others are sent by a delivery. Connection settings are secret:// references only.
+  const dest = aud ? aud.destination : { kind: 'pull' };
+  const kindSel = h('select', { 'aria-label': 'Destination kind', disabled: !engineer },
+    ['pull', 'file', 'sftp', 'postgresql', 'kafka', 'rest'].map((k) => h('option', { value: k, selected: dest.kind === k }, k)));
+  const rest = Object.assign({}, dest); delete rest.kind;
+  const destBox = h('textarea', { rows: 4, cols: 52, 'aria-label': 'Destination settings', disabled: !engineer,
+    placeholder: '{"url": "secret://env/HOOK_URL", "headers": {"Authorization": "secret://env/HOOK_TOKEN"}}' }, dest.kind === 'pull' ? '' : JSON.stringify(rest, null, 2));
+  const destination = () => Object.assign({ kind: kindSel.value }, kindSel.value === 'pull' || !destBox.value.trim() ? {} : JSON.parse(destBox.value));
   const act = async (label, fn) => {
     msg.textContent = '';
     let note;
@@ -1564,7 +1573,7 @@ async function audienceView(name) {
     if (p && typeof note === 'string') p.textContent = note;
   };
   const save = h('button', { class: 'primary', onclick: () => act('Save', () => call('PUT', ws('/v1/audiences/' + encodeURIComponent(name)),
-    JSON.stringify({ segment: segSel.value, purpose: purpose.value.trim(), destination: { kind: 'pull' } }))) }, aud ? 'Save as new version' : 'Create audience');
+    JSON.stringify({ segment: segSel.value, purpose: purpose.value.trim(), destination: destination() }))) }, aud ? 'Save as new version' : 'Create audience');
   const sync = aud ? h('button', { onclick: () => act('Sync', async () => {
     const r = await post(ws('/v1/audiences/' + encodeURIComponent(name) + '/sync'), JSON.stringify({}));
     return r.added + ' to add, ' + r.removed + ' to remove, ' + r.excluded_no_consent + ' left out for no consent; the destination should now hold ' + r.held + '.';
@@ -1577,14 +1586,38 @@ async function audienceView(name) {
     x.status !== 'succeeded' ? (x.error || 'failed') : (x.received == null ? 'not reported' : (x.reconciled ? 'matches (' + n(x.received) + ')' : 'MISMATCH: destination holds ' + n(x.received))),
   ] })) : [];
   view.replaceChildren(h('h1', {}, name),
-    h('p', { class: 'lead' }, aud ? 'Version ' + aud.version + ' · holds ' + n(aud.held) + ' · destination: read the changes through the API (pull)' : 'New audience, not saved yet.'),
+    h('p', { class: 'lead' }, aud ? 'Version ' + aud.version + ' · holds ' + n(aud.held) + ' · destination: ' + (aud.destination.kind === 'pull' ? 'read the changes through the API (pull)' : 'pushed to ' + aud.destination.kind) : 'New audience, not saved yet.'),
     !engineer ? h('p', { class: 'mute' }, 'Editing an audience needs the engineer role.') : null,
-    h('div', { class: 'pn' }, h('h3', {}, 'Definition'), h('div', { class: 'pb' }, h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Segment '), segSel, h('label', { class: 'mute' }, ' Purpose '), purpose), engineer ? h('div', { class: 'row' }, save) : null)),
+    h('div', { class: 'pn' }, h('h3', {}, 'Definition'), h('div', { class: 'pb' }, h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Segment '), segSel, h('label', { class: 'mute' }, ' Purpose '), purpose), h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Destination '), kindSel, destBox), engineer ? h('div', { class: 'row' }, save) : null)),
     aud ? h('div', { class: 'row' }, admin ? sync : h('span', { class: 'mute' }, 'Syncing needs the admin role.')) : null,
     msg,
     aud ? h('div', { class: 'pn' }, h('h3', {}, 'Sync history'), syncRows.length ? table(['Sync', 'Result', 'Started', 'Changes', 'No consent', 'Holds', 'Reason or reconciliation'], syncRows) : h('div', { class: 'empty' }, 'Never synced.')) : null,
     aud ? h('div', { class: 'pn' }, h('h3', {}, 'Versions'), table(['Version', 'Segment', 'Purpose', 'By', 'When'], aud.versions.map((v) => ({ cells: ['v' + v.version, v.segment, v.purpose, v.created_by, when(v.created_at)] })))) : null);
+  if (aud && aud.destination.kind !== 'pull') view.append(await deliveriesPanel(name, admin));
   if (aud) view.append(await schedulePanel('audience', name));
+}
+
+// Deliveries of a push audience (E26-3): what each sync sent where, with its plan, lineage and evidence.
+// Evidence is counts, a checksum and the attempts; it never holds a customer id.
+async function deliveriesPanel(name, admin) {
+  const base = '/v1/audiences/' + encodeURIComponent(name);
+  const r = await get(ws(base + '/deliveries?limit=20'));
+  const shown = h('pre', { id: 'delivery-detail' });
+  const show = (label, path) => h('button', { class: 'btn', type: 'button', onclick: async () => {
+    try { shown.textContent = JSON.stringify(await get(ws(path)), null, 2); } catch (e) { shown.textContent = e.message; }
+  } }, label);
+  const sendNow = (d) => h('button', { class: 'btn', type: 'button', onclick: async () => {
+    try { await post(ws(base + '/syncs/' + d.sync_id + '/delivery/run'), ''); await audienceView(name); } catch (e) { shown.textContent = e.message; }
+  } }, d.status === 'failed' ? 'Try again' : 'Send now');
+  const rows = r.deliveries.map((d) => ({ cells: [
+    d.sync_id == null ? 'erasure' : '#' + d.sync_id,
+    h('span', { class: 'badge ' + (d.status === 'delivered' ? 'succeeded' : d.status === 'failed' ? 'failed' : 'queued') }, d.status),
+    n(d.attempts) + '/' + n(d.max_attempts),
+    d.status === 'delivered' ? '+' + n(d.adds_sent) + ' / −' + n(d.removes_sent) + (d.withheld_no_consent ? ' (' + n(d.withheld_no_consent) + ' withheld)' : '') : '',
+    d.last_error || (d.evidence && d.evidence.target) || '',
+    h('span', { class: 'row' }, d.sync_id == null ? null : show('Plan', base + '/syncs/' + d.sync_id + '/plan'), d.sync_id == null ? null : show('Lineage', base + '/syncs/' + d.sync_id + '/lineage'), d.sync_id == null ? null : show('Evidence', base + '/syncs/' + d.sync_id + '/delivery'), admin && d.sync_id != null && d.status !== 'delivered' && d.status !== 'sending' ? sendNow(d) : null),
+  ] }));
+  return h('div', { class: 'pn', id: 'deliveries' }, h('h3', {}, 'Deliveries'), h('div', { class: 'pb' }, rows.length ? table(['Sync', 'Status', 'Attempts', 'Sent', 'Target or last error', ''], rows) : h('div', { class: 'empty' }, 'Nothing queued yet: sync the audience.'), shown));
 }
 
 async function overviewView() {

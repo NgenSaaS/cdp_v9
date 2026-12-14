@@ -253,6 +253,14 @@ pub struct FileSecretProvider {
 }
 
 impl FileSecretProvider {
+    /// A provider reading the files of `directory`.
+    #[must_use]
+    pub fn in_directory(directory: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            directory: directory.into(),
+        }
+    }
+
     #[must_use]
     pub fn from_env() -> Self {
         Self {

@@ -457,8 +457,8 @@ fn start_stream_poller(db: &ControlDb) {
     std::thread::spawn(move || run_stream_poller(&db));
 }
 
-/// Polls the event streams for as long as the process lives, on its own database connection; a
-/// lost connection is made again on the next beat.
+/// Polls the event streams and sends the audience deliveries that are due, for as long as the
+/// process lives, on its own database connection; a lost connection is made again on the next beat.
 fn run_stream_poller(db: &ControlDb) {
     let secrets = connectors::secrets::PlatformSecrets::from_env();
     let mut control = None;
@@ -468,6 +468,7 @@ fn run_stream_poller(db: &ControlDb) {
         }
         if let Some(c) = control.as_mut() {
             crate::event_streams::poll_all(c, &secrets);
+            crate::audience_delivery::deliver_all(c, &secrets);
             if c.ping().is_err() {
                 control = None;
             }
