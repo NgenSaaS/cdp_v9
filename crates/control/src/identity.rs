@@ -1098,6 +1098,27 @@ impl Control {
         actor: &str,
         reason: &str,
     ) -> Result<Value, Vec<Diagnostic>> {
+        let s = self.begin_identity_change(workspace, reason)?;
+        let fail = |what: &str, e: &postgres::Error| vec![db_error(what, e)];
+        let mut tx = self.client.transaction().map_err(|e| fail("begin", &e))?;
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtext($1))",
+            &[&format!("identity:{workspace}")],
+        )
+        .map_err(|e| fail("lock", &e))?;
+        let out = unmerge_in(&mut tx, &s, workspace, merge_id, actor, reason)?;
+        tx.commit().map_err(|e| fail("commit", &e))?;
+        Ok(out)
+    }
+}
+
+impl Control {
+    /// Checks a request to change identities and scopes the connection to the workspace.
+    fn begin_identity_change(
+        &mut self,
+        workspace: &str,
+        reason: &str,
+    ) -> Result<String, Vec<Diagnostic>> {
         if !valid_workspace(workspace) {
             return Err(vec![invalid(
                 "workspace: lower-case letters, digits, '-' or '_'",
@@ -1112,15 +1133,22 @@ impl Control {
                 &[&workspace],
             )
             .map_err(|e| vec![db_error("set workspace", &e)])?;
-        let s = self.s().to_owned();
-        let fail = |what: &str, e: &postgres::Error| vec![db_error(what, e)];
-        let mut tx = self.client.transaction().map_err(|e| fail("begin", &e))?;
-        tx.execute(
-            "SELECT pg_advisory_xact_lock(hashtext($1))",
-            &[&format!("identity:{workspace}")],
-        )
-        .map_err(|e| fail("lock", &e))?;
-        let merge = tx
+        Ok(self.s().to_owned())
+    }
+}
+
+/// One merge undone inside the caller's transaction (which holds the identity lock).
+#[allow(clippy::too_many_lines)] // one transaction, read top to bottom
+fn unmerge_in(
+    tx: &mut postgres::Transaction<'_>,
+    s: &str,
+    workspace: &str,
+    merge_id: i64,
+    actor: &str,
+    reason: &str,
+) -> Result<Value, Vec<Diagnostic>> {
+    let fail = |what: &str, e: &postgres::Error| vec![db_error(what, e)];
+    let merge = tx
             .query_opt(
                 &format!("SELECT action, absorbed, members FROM {s}.identity_merges WHERE workspace = $1 AND id = $2"),
                 &[&workspace, &merge_id],
@@ -1130,26 +1158,26 @@ impl Control {
             .ok_or_else(|| {
                 vec![Diagnostic::invalid("identity", format!("no merge {merge_id}")).with_code("PLAT-CTL-003")]
             })?;
-        let absorbed: String = merge.get::<_, Option<String>>(1).unwrap_or_default();
-        let members: Value = merge.get(2);
-        let done = tx
+    let absorbed: String = merge.get::<_, Option<String>>(1).unwrap_or_default();
+    let members: Value = merge.get(2);
+    let done = tx
             .query_opt(
                 &format!("SELECT 1 FROM {s}.identity_merges WHERE workspace = $1 AND action = 'unmerge' AND rule = $2"),
                 &[&workspace, &format!("merge:{merge_id}")],
             )
             .map_err(|e| fail("read log", &e))?;
-        if done.is_some() {
-            return Err(vec![invalid(format!(
-                "merge {merge_id} was already undone"
-            ))]);
-        }
-        let mut found: Vec<(String, String)> = Vec::new();
-        let mut now_in = std::collections::BTreeSet::new();
-        for m in members.as_array().into_iter().flatten() {
-            let (Some(source), Some(record)) = (m[0].as_str(), m[1].as_str()) else {
-                continue;
-            };
-            if let Some(r) = tx
+    if done.is_some() {
+        return Err(vec![invalid(format!(
+            "merge {merge_id} was already undone"
+        ))]);
+    }
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut now_in = std::collections::BTreeSet::new();
+    for m in members.as_array().into_iter().flatten() {
+        let (Some(source), Some(record)) = (m[0].as_str(), m[1].as_str()) else {
+            continue;
+        };
+        if let Some(r) = tx
                 .query_opt(
                     &format!("SELECT profile_id FROM {s}.customer_records WHERE workspace = $1 AND source = $2 AND record_id = $3"),
                     &[&workspace, &source, &record],
@@ -1159,39 +1187,39 @@ impl Control {
                 now_in.insert(r.get::<_, String>(0));
                 found.push((source.to_owned(), record.to_owned()));
             }
-        }
-        if found.is_empty() {
-            return Err(vec![invalid("the records of this merge no longer exist")]);
-        }
-        if now_in.len() != 1 {
-            return Err(vec![invalid(
-                "the records of this merge now sit in different profiles; undo the later merges first",
-            )]);
-        }
-        let other = now_in.into_iter().next().unwrap_or_default();
-        if other == absorbed {
-            return Err(vec![invalid(format!(
-                "merge {merge_id} was already undone"
-            ))]);
-        }
-        for (source, record) in &found {
-            tx.execute(
+    }
+    if found.is_empty() {
+        return Err(vec![invalid("the records of this merge no longer exist")]);
+    }
+    if now_in.len() != 1 {
+        return Err(vec![invalid(
+            "the records of this merge now sit in different profiles; undo the later merges first",
+        )]);
+    }
+    let other = now_in.into_iter().next().unwrap_or_default();
+    if other == absorbed {
+        return Err(vec![invalid(format!(
+            "merge {merge_id} was already undone"
+        ))]);
+    }
+    for (source, record) in &found {
+        tx.execute(
                 &format!("UPDATE {s}.customer_records SET profile_id = $4 WHERE workspace = $1 AND source = $2 AND record_id = $3"),
                 &[&workspace, source, record, &absorbed],
             )
             .map_err(|e| fail("move record", &e))?;
-        }
-        tx.execute(
-            &format!("DELETE FROM {s}.profile_aliases WHERE workspace = $1 AND alias_id = $2"),
-            &[&workspace, &absorbed],
-        )
-        .map_err(|e| fail("remove alias", &e))?;
-        // Aliases the absorbed profile held before this merge were re-pointed to
-        // the survivor; the earlier merges that made them say which ones, so they
-        // go back (unless that earlier merge was itself undone).
-        tx.execute(
-            &format!(
-                "UPDATE {s}.profile_aliases a SET profile_id = $3
+    }
+    tx.execute(
+        &format!("DELETE FROM {s}.profile_aliases WHERE workspace = $1 AND alias_id = $2"),
+        &[&workspace, &absorbed],
+    )
+    .map_err(|e| fail("remove alias", &e))?;
+    // Aliases the absorbed profile held before this merge were re-pointed to
+    // the survivor; the earlier merges that made them say which ones, so they
+    // go back (unless that earlier merge was itself undone).
+    tx.execute(
+        &format!(
+            "UPDATE {s}.profile_aliases a SET profile_id = $3
                   WHERE a.workspace = $1 AND a.profile_id = $4
                     AND a.alias_id IN (
                       SELECT m.absorbed FROM {s}.identity_merges m
@@ -1200,30 +1228,196 @@ impl Control {
                          AND NOT EXISTS (SELECT 1 FROM {s}.identity_merges u
                                           WHERE u.workspace = $1 AND u.action = 'unmerge'
                                             AND u.rule = 'merge:' || m.id::text))"
-            ),
-            &[&workspace, &merge_id, &absorbed, &other],
-        )
-        .map_err(|e| fail("split aliases", &e))?;
-        let (lo, hi) = if absorbed < other {
-            (&absorbed, &other)
-        } else {
-            (&other, &absorbed)
-        };
-        tx.execute(
+        ),
+        &[&workspace, &merge_id, &absorbed, &other],
+    )
+    .map_err(|e| fail("split aliases", &e))?;
+    let (lo, hi) = if absorbed < other {
+        (&absorbed, &other)
+    } else {
+        (&other, &absorbed)
+    };
+    tx.execute(
             &format!("INSERT INTO {s}.identity_separations (workspace, a, b, actor, reason) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING"),
             &[&workspace, lo, hi, &actor, &reason.trim()],
         )
         .map_err(|e| fail("separate", &e))?;
-        rebuild_profile(&mut tx, &s, workspace, &absorbed)?;
-        rebuild_profile(&mut tx, &s, workspace, &other)?;
-        let moved: Vec<Value> = found.iter().map(|(a, b)| json!([a, b])).collect();
-        tx.execute(
+    rebuild_profile(tx, s, workspace, &absorbed)?;
+    rebuild_profile(tx, s, workspace, &other)?;
+    let moved: Vec<Value> = found.iter().map(|(a, b)| json!([a, b])).collect();
+    tx.execute(
             &format!("INSERT INTO {s}.identity_merges (workspace, action, rule, survivor, absorbed, members) VALUES ($1, 'unmerge', $2, $3, $4, $5)"),
             &[&workspace, &format!("merge:{merge_id}"), &other, &absorbed, &Value::Array(moved)],
         )
         .map_err(|e| fail("log unmerge", &e))?;
+    Ok(json!({"merge": merge_id, "restored": absorbed, "from": other, "records": found.len()}))
+}
+
+impl Control {
+    /// Undoes every merge that formed a profile, newest first, in one transaction (E21-7): the
+    /// profiles that were merged into it, and the ones merged into those, all come back with
+    /// their own records and values, each pair is kept apart for good, and the decision log
+    /// names every merge undone. All or nothing: if one merge cannot be undone, none is.
+    ///
+    /// # Errors
+    /// `PLAT-ID-001` for a bad workspace or a reason under 8 characters, a profile with no merge
+    /// left to undo, or a merge whose records no longer sit together.
+    pub fn unmerge_history(
+        &mut self,
+        workspace: &str,
+        profile: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<Value, Vec<Diagnostic>> {
+        let s = self.begin_identity_change(workspace, reason)?;
+        let fail = |what: &str, e: &postgres::Error| vec![db_error(what, e)];
+        let mut tx = self.client.transaction().map_err(|e| fail("begin", &e))?;
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtext($1))",
+            &[&format!("identity:{workspace}")],
+        )
+        .map_err(|e| fail("lock", &e))?;
+        // A profile that was absorbed is read through its alias.
+        let root = tx
+            .query_opt(
+                &format!("SELECT profile_id FROM {s}.profile_aliases WHERE workspace = $1 AND alias_id = $2"),
+                &[&workspace, &profile],
+            )
+            .map_err(|e| fail("resolve alias", &e))?
+            .map_or_else(|| profile.to_owned(), |r| r.get::<_, String>(0));
+        let rows = tx
+            .query(
+                &format!("SELECT id, action, rule, survivor, absorbed FROM {s}.identity_merges WHERE workspace = $1 AND action IN ('merge', 'unmerge') ORDER BY id"),
+                &[&workspace],
+            )
+            .map_err(|e| fail("read log", &e))?;
+        let undone: std::collections::BTreeSet<String> = rows
+            .iter()
+            .filter(|r| r.get::<_, String>(1) == "unmerge")
+            .map(|r| r.get::<_, String>(2))
+            .collect();
+        // Every merge still in force whose survivor is this profile, or a profile it absorbed.
+        let active: Vec<(i64, String, String)> = rows
+            .iter()
+            .filter(|r| {
+                r.get::<_, String>(1) == "merge"
+                    && !undone.contains(&format!("merge:{}", r.get::<_, i64>(0)))
+            })
+            .filter_map(|r| {
+                Some((
+                    r.get::<_, i64>(0),
+                    r.get::<_, String>(3),
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .collect();
+        let mut tree = std::collections::BTreeSet::from([root.clone()]);
+        let mut chosen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+        loop {
+            let before = chosen.len();
+            for (id, survivor, absorbed) in &active {
+                if tree.contains(survivor) {
+                    chosen.insert(*id);
+                    tree.insert(absorbed.clone());
+                }
+            }
+            if chosen.len() == before {
+                break;
+            }
+        }
+        if chosen.is_empty() {
+            return Err(vec![invalid("this profile has no merge left to undo")]);
+        }
+        let mut merges = Vec::new();
+        let mut restored = Vec::new();
+        let mut records = 0;
+        for id in chosen.iter().rev() {
+            let out = unmerge_in(&mut tx, &s, workspace, *id, actor, reason)?;
+            records += out["records"].as_u64().unwrap_or(0);
+            restored.push(out["restored"].clone());
+            merges.push(*id);
+        }
         tx.commit().map_err(|e| fail("commit", &e))?;
-        Ok(json!({"merge": merge_id, "restored": absorbed, "from": other, "records": found.len()}))
+        Ok(json!({"profile": root, "undone": merges, "restored": restored, "records": records}))
+    }
+
+    /// Replays the decision log from the beginning and compares where it puts every record it
+    /// names with where the record is now (E21-7). The log is append-only and each merge and
+    /// unmerge line names the records it moved, so the two agree unless something changed a
+    /// record's profile without a log line. Read-only; it names profiles, never values.
+    ///
+    /// # Errors
+    /// `PLAT-ID-001` for a bad workspace; a database diagnostic.
+    pub fn replay_identity(&mut self, workspace: &str) -> Result<Value, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let db = |what: &'static str| move |e: postgres::Error| db_error(what, &e);
+        let log = self
+            .client
+            .query(
+                &format!("SELECT action, survivor, absorbed, members FROM {s}.identity_merges WHERE workspace = $1 AND action IN ('merge', 'unmerge') ORDER BY id"),
+                &[&workspace],
+            )
+            .map_err(db("read log"))?;
+        // Where the log leaves each record it names.
+        let mut holder: std::collections::BTreeMap<(String, String), String> =
+            std::collections::BTreeMap::new();
+        let (mut merges, mut unmerges) = (0_u64, 0_u64);
+        for line in &log {
+            let action: String = line.get(0);
+            let (survivor, absorbed): (String, Option<String>) = (line.get(1), line.get(2));
+            let target = if action == "merge" {
+                merges += 1;
+                survivor
+            } else {
+                unmerges += 1;
+                absorbed.unwrap_or_default()
+            };
+            let members: Value = line.get(3);
+            for m in members.as_array().into_iter().flatten() {
+                if let (Some(source), Some(record)) = (m[0].as_str(), m[1].as_str()) {
+                    holder.insert((source.to_owned(), record.to_owned()), target.clone());
+                }
+            }
+        }
+        let now: std::collections::BTreeMap<(String, String), String> = self
+            .client
+            .query(
+                &format!("SELECT source, record_id, profile_id FROM {s}.customer_records WHERE workspace = $1"),
+                &[&workspace],
+            )
+            .map_err(db("read records"))?
+            .iter()
+            .map(|r| ((r.get(0), r.get(1)), r.get(2)))
+            .collect();
+        let mut differences = Vec::new();
+        let mut differing = 0_u64;
+        let mut erased = 0_u64;
+        for (key, expected) in &holder {
+            match now.get(key) {
+                Some(actual) if actual == expected => {}
+                Some(actual) => {
+                    differing += 1;
+                    if differences.len() < 20 {
+                        differences.push(json!({"source": key.0, "expected_profile": expected, "actual_profile": actual}));
+                    }
+                }
+                None => erased += 1,
+            }
+        }
+        let checked = u64::try_from(holder.len()).unwrap_or(u64::MAX);
+        Ok(json!({
+            "merges": merges, "unmerges": unmerges,
+            "records_checked": checked,
+            "records_no_longer_held": erased,
+            "differences": differing,
+            "first_differences": differences,
+            "consistent": differing == 0,
+            "note": "records erased since are not compared",
+        }))
     }
 }
 
