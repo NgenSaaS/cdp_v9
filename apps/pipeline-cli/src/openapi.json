@@ -7409,6 +7409,29 @@
           }
         }
       }
+    },
+    "/v1/pipelines/{name}/lineage": {
+      "get": {
+        "summary": "The datasets this pipeline reads and writes, with its lineage edges",
+        "responses": {
+          "200": {
+            "description": "Datasets and edges"
+          }
+        }
+      }
+    },
+    "/v1/pipelines/{name}/diff": {
+      "get": {
+        "summary": "A line diff of two registered versions of the pipeline document (query: from, to)",
+        "responses": {
+          "200": {
+            "description": "Added and removed counts and the changed lines"
+          },
+          "404": {
+            "description": "No such version"
+          }
+        }
+      }
     }
   },
   "components": {

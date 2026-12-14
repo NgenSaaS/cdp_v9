@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 151] = [
+pub const ROUTES: [Route; 153] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -120,6 +120,13 @@ pub const ROUTES: [Route; 151] = [
     route("get", "/v1/datasets", Permission::Read, None),
     route("get", "/v1/datasets/{id}", Permission::Read, None),
     route("get", "/v1/datasets/{id}/lineage", Permission::Read, None),
+    route(
+        "get",
+        "/v1/pipelines/{name}/lineage",
+        Permission::Read,
+        None,
+    ),
+    route("get", "/v1/pipelines/{name}/diff", Permission::Read, None),
     route("get", "/v1/overview", Permission::Read, None),
     route("get", "/v1/sources", Permission::Read, None),
     route("get", "/v1/activity", Permission::Read, None),
@@ -810,6 +817,8 @@ pub fn router(options: &ApiOptions) -> Router {
         .route("/v1/datasets", get(datasets))
         .route("/v1/datasets/{id}", get(dataset))
         .route("/v1/datasets/{id}/lineage", get(lineage))
+        .route("/v1/pipelines/{name}/lineage", get(pipeline_lineage))
+        .route("/v1/pipelines/{name}/diff", get(pipeline_diff))
         .route("/v1/overview", get(overview))
         .route("/v1/sources", get(sources))
         .route(
@@ -1328,6 +1337,85 @@ async fn lineage(
     let depth = params.depth.unwrap_or(3);
     let graph = with_control(&state, move |c| c.lineage(id, depth)).await?;
     Ok(ok(views::graph(&graph)))
+}
+
+/// The datasets a pipeline reads and writes (E13-2).
+async fn pipeline_lineage(State(state): State<Shared>, Path(name): Path<String>) -> ApiResult {
+    let graph = with_control(&state, move |c| c.pipeline_lineage(&name)).await?;
+    Ok(ok(views::graph(&graph)))
+}
+
+#[derive(serde::Deserialize)]
+struct DiffParams {
+    from: i32,
+    to: i32,
+}
+
+/// The most lines of a version the diff compares.
+const MAX_DIFF_LINES: usize = 3000;
+
+/// A line diff of two lists of lines: (marker, line), marker one of ' ', '+', '-'.
+fn line_diff(old: &[&str], new: &[&str]) -> Vec<(char, String)> {
+    // Longest common subsequence by dynamic programming over the lines.
+    let (rows, cols) = (old.len(), new.len());
+    let mut table = vec![vec![0_u16; cols + 1]; rows + 1];
+    for r in (0..rows).rev() {
+        for c in (0..cols).rev() {
+            table[r][c] = if old[r] == new[c] {
+                table[r + 1][c + 1] + 1
+            } else {
+                table[r + 1][c].max(table[r][c + 1])
+            };
+        }
+    }
+    let (mut r, mut c) = (0, 0);
+    let mut out = Vec::new();
+    while r < rows && c < cols {
+        if old[r] == new[c] {
+            out.push((' ', old[r].to_owned()));
+            r += 1;
+            c += 1;
+        } else if table[r + 1][c] >= table[r][c + 1] {
+            out.push(('-', old[r].to_owned()));
+            r += 1;
+        } else {
+            out.push(('+', new[c].to_owned()));
+            c += 1;
+        }
+    }
+    out.extend(old[r..].iter().map(|l| ('-', (*l).to_owned())));
+    out.extend(new[c..].iter().map(|l| ('+', (*l).to_owned())));
+    out
+}
+
+/// What changed between two registered versions of a pipeline's document (E13-2).
+async fn pipeline_diff(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<DiffParams>,
+) -> ApiResult {
+    let (from, to) = (params.from, params.to);
+    let (a, b) = with_control(&state, move |c| {
+        Ok((c.version(&name, from)?, c.version(&name, to)?))
+    })
+    .await?;
+    let (la, lb): (Vec<&str>, Vec<&str>) = (a.yaml.lines().collect(), b.yaml.lines().collect());
+    if la.len() > MAX_DIFF_LINES || lb.len() > MAX_DIFF_LINES {
+        return Err(ApiError::from(
+            Diagnostic::invalid(
+                "diff",
+                format!("a version longer than {MAX_DIFF_LINES} lines is not compared"),
+            )
+            .with_code("PLAT-API-501"),
+        ));
+    }
+    let changes = line_diff(&la, &lb);
+    let added = changes.iter().filter(|(m, _)| *m == '+').count();
+    let removed = changes.iter().filter(|(m, _)| *m == '-').count();
+    Ok(ok(json!({
+        "from": from, "to": to, "added": added, "removed": removed,
+        "changes": changes.iter().map(|(m, l)| json!({ "op": m.to_string(), "line": l })).collect::<Vec<_>>(),
+    })))
 }
 
 #[derive(serde::Deserialize)]

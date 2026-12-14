@@ -132,3 +132,7 @@ svg text.gl{fill:var(--ink);stroke:none;font-size:12px}
 
 .row.unread b { font-weight: 700; }
 .row:not(.unread) b { font-weight: 500; }
+
+pre.diff { padding: 8px; overflow: auto; }
+pre.diff .add { background: #e6f4ea; color: #137333; }
+pre.diff .del { background: #fce8e6; color: #a50e0e; }

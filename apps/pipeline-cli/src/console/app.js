@@ -313,6 +313,44 @@ function planGraph(ir) {
   return svg;
 }
 
+// A pipeline between the datasets it reads and writes (E13-2).
+function pipelineLineage(name, graph) {
+  const byId = Object.fromEntries(graph.datasets.map((d) => [d.id, d]));
+  const reads = [...new Set(graph.edges.map((e) => e.input))].map((i) => byId[i]).filter(Boolean);
+  const writes = [...new Set(graph.edges.map((e) => e.output))].map((i) => byId[i]).filter(Boolean);
+  const w = 260, hgt = 34, rows = Math.max(reads.length, writes.length, 1);
+  const H = rows * (hgt + 14) + 10, W = 3 * w + 120;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  svg.setAttribute('width', '100%');
+  const el = (tag, attrs, text) => {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (text != null) e.textContent = text;
+    return e;
+  };
+  const box = (x, y, label, strong, href) => {
+    const g = el('g', {});
+    g.append(el('rect', { x, y, width: w, height: hgt, class: strong ? 'node strong' : 'node' }));
+    g.append(el('text', { x: x + 8, y: y + 21 }, label.length > 34 ? '…' + label.slice(-33) : label));
+    if (href) { g.style.cursor = 'pointer'; g.addEventListener('click', () => { location.hash = href; }); }
+    return g;
+  };
+  const cy = H / 2 - hgt / 2;
+  reads.forEach((d, i) => {
+    const y = i * (hgt + 14) + 5;
+    svg.append(el('line', { x1: w, y1: y + hgt / 2, x2: w + 60, y2: cy + hgt / 2, class: 'edge' }));
+    svg.append(box(0, y, d.name, false, '#/datasets/' + d.id));
+  });
+  svg.append(box(w + 60, cy, name, true, null));
+  writes.forEach((d, i) => {
+    const y = i * (hgt + 14) + 5;
+    svg.append(el('line', { x1: 2 * w + 60, y1: cy + hgt / 2, x2: 2 * w + 120, y2: y + hgt / 2, class: 'edge' }));
+    svg.append(box(2 * w + 120, y, d.name, false, '#/datasets/' + d.id));
+  });
+  return svg;
+}
+
 async function pipelineView(name) {
   const p = await get('/v1/pipelines/' + encodeURIComponent(name));
   const doc = await get('/v1/pipelines/' + encodeURIComponent(name) + '/versions/' + p.version);
@@ -387,8 +425,36 @@ async function pipelineView(name) {
   }
   parts.push(h('h2', {}, 'Recent runs'));
   parts.push(runs.length ? table(['Run', 'State', 'Rows written', 'Started'], runs.map((r) => ({ id: r.id, cells: ['#' + r.id, badge(r.state), n(r.rows_written), when(r.started_at || r.created_at)] })), (r) => { location.hash = '#/run/' + r.id; }) : h('p', { class: 'mute' }, 'Not run yet.'));
+  parts.push(h('h2', {}, 'Lineage'));
+  try {
+    const graph = await get('/v1/pipelines/' + encodeURIComponent(name) + '/lineage');
+    parts.push(graph.edges.length ? pipelineLineage(name, graph) : h('p', { class: 'mute' }, 'No lineage recorded yet: it appears after a worker runs this pipeline.'));
+  } catch (e) { parts.push(h('div', { class: 'error' }, e.message)); }
   parts.push(h('h2', {}, 'Versions'));
-  parts.push(table(['Version', 'Registered', 'Hash'], (p.versions || []).map((v) => ({ cells: ['v' + v.version, when(v.registered_at), v.hash.slice(0, 16)] }))));
+  const versionPanel = h('div', { 'data-role': 'version-panel' });
+  const showVersion = async (v, previous) => {
+    const detail = [h('h3', {}, 'v' + v.version)];
+    try {
+      const old = await get('/v1/pipelines/' + encodeURIComponent(name) + '/versions/' + v.version);
+      let explain = null;
+      try { explain = await post('/v1/plan', old.yaml); } catch (e) { explain = { error: e.message }; }
+      detail.push(h('h4', {}, 'Explain'));
+      detail.push(explain.error ? h('div', { class: 'error' }, explain.error)
+        : h('pre', {}, 'executor ' + (explain.plan && explain.plan.executor) + '\n' + ((explain.plan && explain.plan.explain) || []).join('\n')));
+      if (previous) {
+        const d = await get('/v1/pipelines/' + encodeURIComponent(name) + '/diff?from=' + previous.version + '&to=' + v.version);
+        detail.push(h('h4', {}, 'Changes since v' + previous.version + ' (+' + d.added + ' −' + d.removed + ')'));
+        detail.push(d.added + d.removed === 0 ? h('p', { class: 'mute' }, 'The document is the same.')
+          : h('pre', { class: 'diff' }, ...d.changes.filter((c, i, all) => c.op !== ' ' || all.slice(Math.max(0, i - 2), i + 3).some((x) => x.op !== ' '))
+            .map((c) => h('div', { class: c.op === '+' ? 'add' : c.op === '-' ? 'del' : '' }, (c.op === ' ' ? '  ' : c.op + ' ') + c.line))));
+      } else detail.push(h('p', { class: 'mute' }, 'The first version.'));
+    } catch (e) { detail.push(h('div', { class: 'error' }, e.message)); }
+    versionPanel.replaceChildren(...detail);
+  };
+  const vs = p.versions || [];
+  parts.push(table(['Version', 'Registered', 'Hash'], vs.map((v, i) => ({ cells: ['v' + v.version, when(v.registered_at), v.hash.slice(0, 16)], version: v, previous: vs[i + 1] })),
+    (r) => showVersion(r.version, r.previous)));
+  parts.push(versionPanel);
   parts.push(h('h2', {}, 'Document'));
   parts.push(h('pre', {}, doc.yaml));
   view.replaceChildren(...parts.filter(Boolean));
