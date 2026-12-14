@@ -59,6 +59,7 @@ pub mod query;
 pub mod queue;
 pub mod refresh;
 pub mod registry;
+pub mod rule_expr;
 pub mod rules;
 pub mod runs;
 pub mod schedule;
@@ -1238,6 +1239,25 @@ CREATE TABLE {s}.source_profiles (
 ALTER TABLE {s}.source_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.source_profiles FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.source_profiles
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Rules a workspace wrote as expressions (E22-3): a name, a note and the condition a row must
+    // meet, in the segment filter language. The condition names attributes and compares them
+    // with the rule author's own constants.
+    r"
+CREATE TABLE {s}.custom_rules (
+    workspace text NOT NULL,
+    name text NOT NULL,
+    description text NOT NULL DEFAULT '',
+    expression jsonb NOT NULL,
+    updated_by text NOT NULL DEFAULT '',
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, name)
+);
+ALTER TABLE {s}.custom_rules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.custom_rules FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.custom_rules
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
