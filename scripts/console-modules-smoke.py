@@ -237,6 +237,22 @@ def main():
         page.get_by_text("v4 (latest)").wait_for(timeout=15000)
         check(True, "mapping: changes shown and a rollback saved as v4")
 
+        # Mapping editor: a transform is typed, wrapped from the picker, checked and saved (E20-2, E20-4).
+        page.wait_for_selector("input[aria-label='Source column or transform for city']")
+        check(page.locator("span.badge[draggable='true']").count() > 0, "mapping editor: source columns are draggable chips")
+        city = page.locator("input[aria-label='Source column or transform for city']")
+        city.fill("town")
+        city.dispatch_event("change")
+        page.select_option("select[aria-label='Transform for city']", "lower case")
+        check(city.input_value() == "lower(trim(town))", "mapping editor: the picker wraps the column in a transform")
+        page.click("button:has-text('Save mapping')")
+        page.get_by_text("Saved as version 5").wait_for(timeout=15000)
+        city.fill("sqrt(town)")
+        city.dispatch_event("change")
+        page.click("button:has-text('Save mapping')")
+        page.get_by_text("not a transform").wait_for(timeout=15000)
+        check(True, "mapping editor: a transform is saved, a mistake is refused with the reason")
+
         # Approvals: the pending export is listed in one place, with a count on the menu.
         open_page("approvals", "button:has-text('Approve')")
         check("console smoke export" in page.inner_text("#view"), "approvals: the pending export is listed")

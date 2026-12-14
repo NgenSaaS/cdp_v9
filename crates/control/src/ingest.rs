@@ -66,8 +66,15 @@ pub fn check_mapping(
             problems.push(invalid(format!(
                 "mapping: '{attribute}' is not in the customer model v1 or this workspace's custom attributes"
             )));
-        } else if !column.as_str().is_some_and(identifier) {
-            problems.push(invalid(format!("mapping.{attribute}: not a column name")));
+        } else {
+            // A column name, or a transform over columns (E20-2).
+            match column.as_str().map(crate::transforms::parse) {
+                Some(Ok(_)) => {}
+                Some(Err(why)) => problems.push(invalid(format!("mapping.{attribute}: {why}"))),
+                None => problems.push(invalid(format!(
+                    "mapping.{attribute}: a column name or a transform, as text"
+                ))),
+            }
         }
     }
     problems
@@ -121,16 +128,14 @@ pub fn ingest_pipeline(
         let Some(kind) = kind_of(attribute, custom) else {
             continue;
         };
-        match column.as_str() {
-            Some(c) if identifier(c) => {
-                let expression = if matches!(kind, Kind::Number | Kind::Bool | Kind::Date) {
-                    json!({ "expression": format!("cast({c} as string)") })
+        if let Some(Ok(entry)) = column.as_str().map(crate::transforms::parse) {
+            let expression =
+                if entry.is_column() && !matches!(kind, Kind::Number | Kind::Bool | Kind::Date) {
+                    json!(entry.sql())
                 } else {
-                    json!(c)
+                    json!({ "expression": format!("cast({} as string)", entry.sql()) })
                 };
-                columns.insert(attribute.clone(), expression);
-            }
-            _ => {}
+            columns.insert(attribute.clone(), expression);
         }
     }
     if !problems.is_empty() {

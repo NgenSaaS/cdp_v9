@@ -1643,27 +1643,55 @@ async function lifecyclePanel(name, engineer) {
 
 // The mapping editor (E20-4): which source column feeds each customer
 // attribute. Suggestions are only suggestions; nothing is saved until Save.
+// Transform templates for the mapping editor (E20-2); the server checks what is typed.
+const TRANSFORMS = {
+  'trim spaces': 'trim(COL)',
+  'lower case': 'lower(trim(COL))',
+  'upper case': 'upper(trim(COL))',
+  'default if empty': "coalesce(nullif(trim(COL), ''), 'default')",
+  'join columns': "concat_ws(' ', COL, other_column)",
+  'replace text': "replace(COL, 'from', 'to')",
+  'first characters': 'left(COL, 3)',
+  'last characters': 'right(COL, 3)',
+};
+
 async function mappingPanel(name, connector, engineer) {
   const base = '/v1/sources/' + encodeURIComponent(name) + '/mapping';
   const model = (await get(ws('/v1/customer-model'))).attributes;
   let saved = null;
   try { saved = await get(ws(base)); } catch (e) { if (e.status !== 404) throw e; }
   const state = { id: saved ? saved.id_column : '', links: Object.assign({}, saved ? saved.mapping : {}), hints: {} };
-  const columns = new Set(Object.values(state.links).concat(state.id ? [state.id] : []));
+  const columns = new Set(Object.values(state.links).filter((v) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)).concat(state.id ? [state.id] : []));
   const listId = 'cols-' + name.replace(/[^a-z0-9_-]/gi, '');
   const datalist = h('datalist', { id: listId });
-  const refreshList = () => datalist.replaceChildren(...[...columns].sort().map((c) => h('option', { value: c })));
+  const chips = h('div', { class: 'row', 'aria-label': 'Columns of the source: drag one onto an attribute' });
+  const refreshList = () => {
+    datalist.replaceChildren(...[...columns].sort().map((c) => h('option', { value: c })));
+    chips.replaceChildren(...[...columns].sort().map((c) => h('span', { class: 'badge', draggable: 'true', title: 'Drag onto an attribute to link it',
+      ondragstart: (e) => e.dataTransfer.setData('text/plain', c) }, c)));
+  };
   const status = h('div', {});
   const preview = h('div', {});
   const idInput = h('input', { type: 'text', list: listId, value: state.id, placeholder: 'profile id column', 'aria-label': 'Profile id column', onchange: (e) => { state.id = e.target.value.trim(); } });
   const inputs = {};
   const rows = model.map((a) => {
-    const input = h('input', { type: 'text', list: listId, value: state.links[a.name] || '', placeholder: '(not mapped)', 'aria-label': 'Source column for ' + a.name, disabled: !engineer,
-      onchange: (e) => { const v = e.target.value.trim(); if (v) state.links[a.name] = v; else delete state.links[a.name]; delete state.hints[a.name]; hint(a.name); } });
+    const apply = (v) => { v = v.trim(); if (v) state.links[a.name] = v; else delete state.links[a.name]; delete state.hints[a.name]; hint(a.name); };
+    const input = h('input', { type: 'text', list: listId, value: state.links[a.name] || '', placeholder: '(not mapped)', 'aria-label': 'Source column or transform for ' + a.name, disabled: !engineer,
+      onchange: (e) => apply(e.target.value),
+      // A column chip can be dropped on the box to link it (E20-4).
+      ondragover: (e) => { if (engineer) e.preventDefault(); },
+      ondrop: (e) => { e.preventDefault(); const c = e.dataTransfer.getData('text/plain'); if (engineer && /^[A-Za-z_][A-Za-z0-9_]*$/.test(c)) { input.value = c; apply(c); } } });
     inputs[a.name] = input;
+    // Wrap what is in the box in a transform; the person edits the rest.
+    const wrap = h('select', { 'aria-label': 'Transform for ' + a.name, disabled: !engineer, onchange: (e) => {
+      const t = TRANSFORMS[e.target.value]; e.target.value = '';
+      if (!t) return;
+      const col = input.value.trim() || 'column';
+      input.value = t.replace('COL', col); apply(input.value);
+    } }, h('option', { value: '' }, 'transform…'), ...Object.keys(TRANSFORMS).map((k) => h('option', { value: k }, k)));
     const note = h('span', { class: 'mute' });
     note.dataset.for = a.name;
-    return { cells: [a.name, a.classification === 'pii' ? 'personal' : 'open', a.type, input, note] };
+    return { cells: [a.name, a.classification === 'pii' ? 'personal' : 'open', a.type, h('span', { class: 'row' }, input, wrap), note] };
   });
   const hint = (attribute) => {
     const el = view.querySelector('[data-for="' + attribute + '"]');
@@ -1717,8 +1745,8 @@ async function mappingPanel(name, connector, engineer) {
   } }, 'Save mapping');
   refreshList();
   const tbl = table(['Attribute', 'Class', 'Type', 'Source column', 'Suggestion'], rows);
-  return h('div', {}, h('h2', {}, 'Mapping'), h('p', { class: 'mute' }, 'Link each customer attribute to a column of the source table. Saving creates a new version only when something changed.'),
-    datalist,
+  return h('div', {}, h('h2', {}, 'Mapping'), h('p', { class: 'mute' }, 'Link each customer attribute to a column of the source table: type a column, drag a column chip onto it, or pick a transform (for example trim(email) or concat_ws(\' \', first_name, last_name)). Preview shows what the pipeline will produce. Saving creates a new version only when something changed.'),
+    datalist, chips,
     h('div', { class: 'row' }, h('label', {}, 'Profile id column '), idInput),
     tbl,
     engineer ? h('div', { class: 'row' }, connector === 'postgresql' ? suggestBtn : null, connector === 'postgresql' ? previewBtn : null, saveBtn) : h('p', { class: 'mute' }, 'Editing a mapping needs the engineer role.'),
