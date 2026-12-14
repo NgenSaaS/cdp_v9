@@ -7,7 +7,7 @@
 #   VPS_SSH_KEY      private key for that login (a key made only for this)
 #   VPS_KNOWN_HOSTS  the server's host key line, from:  ssh-keyscan -t ed25519 <host>
 # Optional secret: VPS_SSH_PORT (default 22).
-# Put the "production" environment under Settings > Environments to require a
+# Put the "qa" environment under Settings > Environments to require a
 # reviewer before this runs.
 name: Deploy to VPS
 
@@ -33,7 +33,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: production
+    environment: qa
     env:
       DOMAIN: ${{ inputs.domain }}
       VERSION: ${{ inputs.version }}

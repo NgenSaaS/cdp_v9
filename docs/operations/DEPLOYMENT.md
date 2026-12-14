@@ -144,7 +144,7 @@ SSH, with Caddy getting the certificate. The API listens on 127.0.0.1 only;
 
 1. Point an A record for the name (for example `cdp.ngensaas.shop`) at the server and open ports 80 and 443.
 2. Make a key for deployments only: `ssh-keygen -t ed25519 -f cdp-deploy -N ""`; add `cdp-deploy.pub` to the server login's `~/.ssh/authorized_keys`.
-3. Add repository secrets: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (the private key), `VPS_KNOWN_HOSTS` (output of `ssh-keyscan -t ed25519 <host>`), and `VPS_SSH_PORT` if not 22. Create a `production` environment with a required reviewer if you want an approval step.
+3. Add repository secrets: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (the private key), `VPS_KNOWN_HOSTS` (output of `ssh-keyscan -t ed25519 <host>`), and `VPS_SSH_PORT` if not 22. Create a `qa` environment with a required reviewer if you want an approval step.
 4. Actions > Deploy to VPS > Run workflow, with the name and the released version.
 
 The first run installs Docker if it is missing and writes `/opt/cdp/.env` with
