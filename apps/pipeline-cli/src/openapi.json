@@ -7481,6 +7481,29 @@
           }
         }
       }
+    },
+    "/v1/customers/{id}/unmerge-history": {
+      "post": {
+        "summary": "Undo every merge that formed this customer, newest first, in one transaction (body: reason of 8+ characters)",
+        "responses": {
+          "200": {
+            "description": "The merges undone and the profiles restored"
+          },
+          "422": {
+            "description": "No merge left to undo, or a record no longer sits where the merge left it"
+          }
+        }
+      }
+    },
+    "/v1/identity/replay": {
+      "get": {
+        "summary": "Replay the identity decision log and compare it with where records are now",
+        "responses": {
+          "200": {
+            "description": "Counts and the first differences"
+          }
+        }
+      }
     }
   },
   "components": {

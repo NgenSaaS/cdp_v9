@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 157] = [
+pub const ROUTES: [Route; 159] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -469,6 +469,13 @@ pub const ROUTES: [Route; 157] = [
         Permission::CustomerWrite,
         Some("identity.unmerge"),
     ),
+    route(
+        "post",
+        "/v1/customers/{id}/unmerge-history",
+        Permission::CustomerWrite,
+        Some("identity.unmerge_history"),
+    ),
+    route("get", "/v1/identity/replay", Permission::Read, None),
     route(
         "post",
         "/v1/exports",
@@ -960,6 +967,8 @@ pub fn router(options: &ApiOptions) -> Router {
             get(get_source_rules).put(put_source_rules),
         )
         .route("/v1/identity/merges/{id}/unmerge", post(unmerge))
+        .route("/v1/customers/{id}/unmerge-history", post(unmerge_history))
+        .route("/v1/identity/replay", get(identity_replay))
         .route("/v1/exports", get(list_exports).post(create_export))
         .route("/v1/approvals", get(list_approvals))
         .route("/v1/backfills", get(list_backfills).post(request_backfill))
@@ -4735,6 +4744,50 @@ async fn unmerge(
     })
     .await?;
     Ok(with_detail(ok(out), detail))
+}
+
+/// Undoes every merge that formed a customer, newest first, in one transaction (E21-7).
+async fn unmerge_history(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ID-001")?;
+    let reason = document
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    let out = blocking({
+        let state = state.clone();
+        move || {
+            state
+                .pool
+                .with(|c| Ok(c.unmerge_history(&ws, &id, &me, &reason)))
+                .map_err(ApiError::from)?
+                .map_err(ApiError::from)
+        }
+    })
+    .await?;
+    let detail = format!("{workspace}: merges {}", out["undone"]);
+    Ok(with_detail(ok(out), detail))
+}
+
+/// Replays the identity decision log and compares it with where records are now (E21-7).
+async fn identity_replay(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.replay_identity(&workspace)
+    })
+    .await?))
 }
 
 /// Runs a queued export on its own thread; the caller does not wait.
