@@ -161,11 +161,10 @@ fn old_days_are_archived_read_back_and_erased_from_the_files() {
         .drop_empty_event_partitions_before(chrono::Utc::now().date_naive())
         .unwrap();
     assert_eq!(rest.len(), 1, "now the 10-days-ago day goes: {rest:?}");
-    assert!(
-        c.drop_empty_event_partitions_before(chrono::Utc::now().date_naive())
-            .unwrap()
-            .is_empty()
-    );
+    let again = c
+        .drop_empty_event_partitions_before(chrono::Utc::now().date_naive())
+        .unwrap();
+    assert_eq!(again.len(), 0, "{again:?}");
 
     // The catalog's hash matches the rewritten file.
     let sum = left[0]["sha256"].as_str().unwrap().to_owned();
