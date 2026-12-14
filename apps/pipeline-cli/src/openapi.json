@@ -7504,6 +7504,40 @@
           }
         }
       }
+    },
+    "/v1/quality/custom-rules": {
+      "get": {
+        "summary": "The workspace's own rules, written as expressions, with the sources that use each",
+        "responses": {
+          "200": {
+            "description": "Rules"
+          }
+        }
+      }
+    },
+    "/v1/quality/custom-rules/{name}": {
+      "put": {
+        "summary": "Create or replace a rule written as an expression (body: description, expression in the segment filter language)",
+        "responses": {
+          "200": {
+            "description": "The rule"
+          },
+          "422": {
+            "description": "Bad name or expression"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a rule that no source has switched on",
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          },
+          "422": {
+            "description": "No such rule, or a source still uses it"
+          }
+        }
+      }
     }
   },
   "components": {

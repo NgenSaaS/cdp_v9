@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 159] = [
+pub const ROUTES: [Route; 162] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -456,6 +456,19 @@ pub const ROUTES: [Route; 159] = [
         Some("writekey.revoke"),
     ),
     route("get", "/v1/quality/rule-templates", Permission::Read, None),
+    route("get", "/v1/quality/custom-rules", Permission::Read, None),
+    route(
+        "put",
+        "/v1/quality/custom-rules/{name}",
+        Permission::SourceManage,
+        Some("quality.custom_rule"),
+    ),
+    route(
+        "delete",
+        "/v1/quality/custom-rules/{name}",
+        Permission::SourceManage,
+        Some("quality.custom_rule_delete"),
+    ),
     route("get", "/v1/sources/{name}/rules", Permission::Read, None),
     route(
         "put",
@@ -962,6 +975,11 @@ pub fn router(options: &ApiOptions) -> Router {
             axum::routing::delete(revoke_write_key),
         )
         .route("/v1/quality/rule-templates", get(rule_templates))
+        .route("/v1/quality/custom-rules", get(list_custom_rules))
+        .route(
+            "/v1/quality/custom-rules/{name}",
+            put(put_custom_rule).delete(delete_custom_rule),
+        )
         .route(
             "/v1/sources/{name}/rules",
             get(get_source_rules).put(put_source_rules),
@@ -3652,6 +3670,14 @@ async fn preview_mapping(
                 .pool
                 .with(|c| c.source_rules(&workspace, &name))
                 .map_err(ApiError::from)?;
+            let warn_rules = state2
+                .pool
+                .with(|c| c.source_warn_rules(&workspace, &name))
+                .map_err(ApiError::from)?;
+            let expressions = state2
+                .pool
+                .with(|c| c.custom_rule_map(&workspace))
+                .map_err(ApiError::from)?;
             let today = chrono::Utc::now().date_naive();
             let rows = crate::sources::preview_rows(
                 &source,
@@ -3669,8 +3695,19 @@ async fn preview_mapping(
                         values.get(n).and_then(Value::as_str).map(str::to_owned)
                     });
                     if reasons.is_empty() {
-                        reasons.extend(control::rules::check(&rules, &attributes, today));
+                        reasons.extend(control::rules::check_custom(
+                            &rules,
+                            &expressions,
+                            &attributes,
+                            today,
+                        ));
                     }
+                    // Rules in warn mode: the row would land, and these are the warnings it would keep.
+                    let warnings = if reasons.is_empty() {
+                        control::rules::check_custom(&warn_rules, &expressions, &attributes, today)
+                    } else {
+                        Vec::new()
+                    };
                     if id.as_deref().is_none_or(str::is_empty) {
                         reasons.push("profile_id: missing".to_owned());
                     }
@@ -3679,6 +3716,7 @@ async fn preview_mapping(
                         "ok": reasons.is_empty(),
                         "attributes": control::customers::mask_attributes(&attributes),
                         "reasons": reasons,
+                        "warnings": warnings,
                     })
                 })
                 .collect();
@@ -4313,6 +4351,52 @@ async fn revoke_write_key(
 
 async fn rule_templates() -> ApiResult {
     Ok(ok(control::rules::catalogue()))
+}
+
+/// The workspace's own rules, written as expressions (E22-3).
+async fn list_custom_rules(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let rules = with_control(&state, move |c| c.custom_rules(&workspace)).await?;
+    Ok(ok(json!({ "rules": rules })))
+}
+
+async fn put_custom_rule(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-DSRC-001")?;
+    let description = document
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let expression = document.get("expression").cloned().unwrap_or(Value::Null);
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: rule {name}");
+    let me = principal.subject;
+    let out = with_control(&state, move |c| {
+        c.put_custom_rule(&workspace, &name, &description, &expression, &me)
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn delete_custom_rule(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: rule {name}");
+    let shown = name.clone();
+    with_control(&state, move |c| c.delete_custom_rule(&workspace, &name)).await?;
+    Ok(with_detail(ok(json!({ "deleted": shown })), detail))
 }
 
 async fn get_source_rules(
