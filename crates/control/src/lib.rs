@@ -1225,6 +1225,22 @@ CREATE POLICY workspace_isolation ON {s}.suggestion_outcomes
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // Which profiles a source wrote when it was promoted without identity resolution (E22-2), so
+    // quality scores can cover them. Ids and times only.
+    r"
+CREATE TABLE {s}.source_profiles (
+    workspace text NOT NULL,
+    source text NOT NULL,
+    profile_id text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, source, profile_id)
+);
+ALTER TABLE {s}.source_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.source_profiles FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.source_profiles
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {

@@ -431,6 +431,27 @@ impl Control {
         Ok(out)
     }
 
+    /// Remembers that `source` wrote this profile without identity resolution, so its quality
+    /// scores can cover it (E22-2).
+    fn note_source_profile(
+        &mut self,
+        workspace: &str,
+        source: &str,
+        id: &str,
+    ) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {s}.source_profiles (workspace, source, profile_id) VALUES ($1, $2, $3)
+                     ON CONFLICT (workspace, source, profile_id) DO UPDATE SET updated_at = now()"
+                ),
+                &[&workspace, &source, &id],
+            )
+            .map_err(|e| db_error("note source profile", &e))?;
+        Ok(())
+    }
+
     /// One row through the same checks, write and reject path, whether it came from a landing
     /// table or was read again from the source.
     fn promote_row(
@@ -475,7 +496,11 @@ impl Control {
             let before = self
                 .profile(workspace, &id)?
                 .map(|p| (p.version, p.attributes));
-            match self.put_profile(workspace, &id, &attributes) {
+            let written = self.put_profile(workspace, &id, &attributes);
+            if written.is_ok() {
+                self.note_source_profile(workspace, source, &id)?;
+            }
+            match written {
                 Ok((_, true)) => out.created += 1,
                 Ok((profile, false)) => match before {
                     Some((v, _)) if v == profile.version => out.unchanged += 1,

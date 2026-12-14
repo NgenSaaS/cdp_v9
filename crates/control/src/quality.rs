@@ -1,9 +1,9 @@
 //! Quality scores for a customer source (E22-2).
 //!
 //! Five dimensions, each a number from 0 to 1 (1 is best) or `null` when
-//! there is nothing to measure. They are computed only from records the
-//! source has landed *and resolved* (`promote?resolve=true`) and from its
-//! rejected rows, so a score can be reproduced by re-running the same queries.
+//! there is nothing to measure. They are computed from the records the source
+//! has landed (resolved ones, and profiles written without resolution, which
+//! are counted through `source_profiles`) and from its rejected rows, so a score can be reproduced by re-running the same queries.
 //!
 //! * **validity**: records / (records + distinct rejected rows not since fixed).
 //! * **completeness**: the mean, over the attributes that appear in at least
@@ -104,13 +104,50 @@ impl Control {
                 &[&workspace, &source],
             )
             .map_err(db)?;
-        let records: i64 = row.get(0);
+        // Profiles this source wrote without identity resolution (migration 54): they have no
+        // customer record and no identity keys, so they are counted from the profile itself.
+        let loose = self
+            .client
+            .query_one(
+                &format!(
+                    "SELECT count(*),
+                            count(p.attributes->>'email') + count(p.attributes->>'phone'),
+                            count(DISTINCT p.attributes->>'email') + count(DISTINCT p.attributes->>'phone'),
+                            (extract(epoch FROM now() - max(sp.updated_at)) / 3600.0)::float8
+                     FROM {s}.source_profiles sp
+                     JOIN {s}.customer_profiles p ON p.workspace = sp.workspace AND p.profile_id = sp.profile_id
+                     WHERE sp.workspace = $1 AND sp.source = $2"
+                ),
+                &[&workspace, &source],
+            )
+            .map_err(db)?;
+        let (loose_n, loose_keys, loose_distinct): (i64, i64, i64) =
+            (loose.get(0), loose.get(1), loose.get(2));
+        let loose_age: Option<f64> = loose.get(3);
+        let loose_fills = self
+            .client
+            .query(
+                &format!(
+                    "SELECT k, count(*) FROM {s}.source_profiles sp
+                     JOIN {s}.customer_profiles p ON p.workspace = sp.workspace AND p.profile_id = sp.profile_id,
+                          jsonb_object_keys(p.attributes) k
+                     WHERE sp.workspace = $1 AND sp.source = $2 GROUP BY k"
+                ),
+                &[&workspace, &source],
+            )
+            .map_err(db)?;
+        let resolved_records: i64 = row.get(0);
+        let records = resolved_records + loose_n;
         let rejected: i64 = row.get(1);
-        let key_rows: i64 = row.get(2);
-        let key_distinct: i64 = row.get(3);
-        let profiles: i64 = row.get(4);
+        let key_rows: i64 = row.get::<_, i64>(2) + loose_keys;
+        let key_distinct: i64 = row.get::<_, i64>(3) + loose_distinct;
+        let resolved_profiles: i64 = row.get(4);
+        let profiles = resolved_profiles + loose_n;
         let blocked: i64 = row.get(5);
-        let age: Option<f64> = row.get(6);
+        let age: Option<f64> = match (row.get::<_, Option<f64>>(6), loose_age) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
 
         let fills = self
             .client
@@ -120,14 +157,21 @@ impl Control {
             )
             .map_err(db)?;
 
+        let mut merged_fills: std::collections::BTreeMap<String, i64> = fills
+            .iter()
+            .map(|r| (r.get::<_, String>(0), r.get::<_, i64>(1)))
+            .collect();
+        for r in &loose_fills {
+            *merged_fills.entry(r.get::<_, String>(0)).or_default() += r.get::<_, i64>(1);
+        }
         let validity =
             (records + rejected > 0).then(|| records as f64 / (records + rejected) as f64);
-        let completeness = (records > 0 && !fills.is_empty()).then(|| {
-            fills
-                .iter()
-                .map(|r| r.get::<_, i64>(1) as f64 / records as f64)
+        let completeness = (records > 0 && !merged_fills.is_empty()).then(|| {
+            merged_fills
+                .values()
+                .map(|n| *n as f64 / records as f64)
                 .sum::<f64>()
-                / fills.len() as f64
+                / merged_fills.len() as f64
         });
         let uniqueness = (key_rows > 0).then(|| key_distinct as f64 / key_rows as f64);
         let consistency = (profiles > 0).then(|| 1.0 - blocked as f64 / profiles as f64);
@@ -142,13 +186,14 @@ impl Control {
         Ok(json!({
             "source": source,
             "records": records,
+            "records_without_resolution": loose_n,
             "overall": overall.map(round),
             "dimensions": {
                 "validity": dim(validity, json!({"records": records, "rejected_rows": rejected})),
                 "completeness": dim(completeness, json!({
-                    "attributes": fills.iter().map(|r| json!({
-                        "attribute": r.get::<_, String>(0),
-                        "filled": r.get::<_, i64>(1),
+                    "attributes": merged_fills.iter().map(|(name, n)| json!({
+                        "attribute": name,
+                        "filled": n,
                     })).collect::<Vec<_>>(),
                 })),
                 "uniqueness": dim(uniqueness, json!({"keys": key_rows, "distinct_keys": key_distinct})),
