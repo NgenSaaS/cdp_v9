@@ -146,6 +146,27 @@ fn old_days_are_archived_read_back_and_erased_from_the_files() {
     ));
     assert!(!gone.exists(), "the emptied archive file is removed");
 
+    // Both workspaces' old days are archived or gone, so the emptied partitions can be dropped;
+    // a partition that still holds another workspace's event stays.
+    let nothing_yet = c
+        .drop_empty_event_partitions_before(chrono::Utc::now().date_naive())
+        .unwrap();
+    assert_eq!(
+        nothing_yet.len(),
+        1,
+        "the 9-days-ago day is empty, the 10-days-ago day still holds 'other': {nothing_yet:?}"
+    );
+    c.archive_events("other", &dir, cutoff).unwrap();
+    let rest = c
+        .drop_empty_event_partitions_before(chrono::Utc::now().date_naive())
+        .unwrap();
+    assert_eq!(rest.len(), 1, "now the 10-days-ago day goes: {rest:?}");
+    assert!(
+        c.drop_empty_event_partitions_before(chrono::Utc::now().date_naive())
+            .unwrap()
+            .is_empty()
+    );
+
     // The catalog's hash matches the rewritten file.
     let sum = left[0]["sha256"].as_str().unwrap().to_owned();
     assert_eq!(sum.len(), 64);

@@ -1132,6 +1132,14 @@ CREATE POLICY workspace_isolation ON {s}.event_archives
     USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
 ",
+    // The scheduler may look across workspaces to drop a day partition once every workspace's
+    // events for it have been archived (E16-4); it reads and deletes nothing else.
+    r"
+DROP POLICY workspace_isolation ON {s}.customer_events;
+CREATE POLICY workspace_isolation ON {s}.customer_events
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
 ];
 
 impl Control {
