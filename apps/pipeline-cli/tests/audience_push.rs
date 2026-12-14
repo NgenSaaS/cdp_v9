@@ -1,0 +1,506 @@
+//! Pushing audiences (E26-3) against `PostgreSQL`, a folder and a small local web server: every
+//! sync of a push audience is delivered with evidence, changes are checked again when sent, a
+//! failed delivery waits and is tried again with the same idempotency key, erasing a customer
+//! tells the destination to remove them, and no customer id or credential is in the evidence.
+#![cfg(feature = "it")]
+use connectors::secrets::PlatformSecrets;
+use control::Control;
+use pipeline_cli::audience_delivery::{deliver_now, lineage, plan, run_one};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+type Seen = Arc<Mutex<Vec<(u16, HashMap<String, String>, Value)>>>;
+
+/// A web server that answers 500 to its first `fail_first` requests and 200 after, and keeps
+/// what it was sent.
+fn hook(fail_first: usize) -> (String, Seen) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let keep = seen.clone();
+    std::thread::spawn(move || {
+        let mut failing = fail_first;
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let (head, mut body) = loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break (
+                        String::from_utf8_lossy(&raw[..at]).into_owned(),
+                        raw[at + 4..].to_vec(),
+                    );
+                }
+                if n == 0 {
+                    break (String::new(), Vec::new());
+                }
+            };
+            let headers: HashMap<String, String> = head
+                .lines()
+                .skip(1)
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+                .collect();
+            let length: usize = headers
+                .get("content-length")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            while body.len() < length {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&buf[..n]);
+            }
+            let status = if failing > 0 {
+                failing -= 1;
+                500
+            } else {
+                200
+            };
+            keep.lock().unwrap().push((
+                status,
+                headers,
+                serde_json::from_slice(&body).unwrap_or(Value::Null),
+            ));
+            let _ = stream.write_all(
+                format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            );
+        }
+    });
+    (url, seen)
+}
+
+fn env(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok().filter(|u| !u.is_empty());
+    if value.is_none() {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "{name} is required"
+        );
+    }
+    value
+}
+
+fn put(c: &mut Control, id: &str) {
+    let map: Map<String, Value> = json!({"city": "Pune"}).as_object().unwrap().clone();
+    c.put_profile("acme", id, &map)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+fn n(v: &Value, key: &str) -> i64 {
+    v[key].as_i64().unwrap_or_else(|| panic!("{key} in {v}"))
+}
+
+fn secrets_in(dir: &std::path::Path, files: &[(&str, &str)]) -> PlatformSecrets {
+    std::fs::create_dir_all(dir).unwrap();
+    for (name, value) in files {
+        std::fs::write(dir.join(name), value).unwrap();
+    }
+    PlatformSecrets::with_file_directory(dir)
+}
+
+fn lines(path: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// A raw connection with the workspace set, for looking at tables the API does not show.
+fn raw(url: &str) -> postgres::Client {
+    let (mut client, _) = connectors::pg::connect(url, &Value::Null).unwrap();
+    client
+        .execute("SELECT set_config('cdp.workspace', 'acme', false)", &[])
+        .unwrap();
+    client
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn a_push_audience_delivers_each_sync_with_evidence_and_checks_again_when_sending() {
+    let (Some(url), Some(root)) = (env("CDP_IT_PG_URL"), env("CDP_AUDIENCE_FILE_ROOT")) else {
+        return;
+    };
+    let tag = std::process::id();
+    let schema = format!("cdp_it_push_{tag}");
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let (hook_url, seen) = hook(1);
+    let secrets_dir = std::env::temp_dir().join(format!("cdp-push-secrets-{tag}"));
+    let secrets = secrets_in(
+        &secrets_dir,
+        &[("hook-url", &hook_url), ("hook-token", "Bearer tok-123456")],
+    );
+    let ids: Vec<String> = (1..=6).map(|i| format!("cust-{i:03}")).collect();
+    for id in &ids {
+        put(&mut c, id);
+        c.set_consent("acme", id, "ads", "granted", "ana", None)
+            .unwrap();
+    }
+    c.put_segment(
+        "acme",
+        "pune",
+        "ana",
+        None,
+        &json!({"filter": {"field": "city", "op": "eq", "value": "Pune"}}),
+    )
+    .unwrap();
+    c.publish_segment("acme", "pune", "eve", None).unwrap();
+
+    let dir = format!("push-{tag}/files");
+    let file_dest = json!({"kind": "file", "directory": dir});
+    let rest_dest = json!({"kind": "rest", "url": "secret://file/hook-url",
+        "headers": {"Authorization": "secret://file/hook-token"}, "batch_size": 4});
+    // Refused: an inline token, a folder that leaves the root, an unknown setting.
+    for bad in [
+        json!({"kind": "rest", "url": "secret://file/hook-url", "headers": {"Authorization": "Bearer abc"}}),
+        json!({"kind": "file", "directory": "../outside"}),
+        json!({"kind": "file", "directory": "x", "owner": "me"}),
+    ] {
+        assert!(
+            c.put_audience("acme", "files", "ana", None, "pune", "ads", &bad)
+                .is_err(),
+            "{bad}"
+        );
+    }
+    c.put_audience("acme", "files", "ana", None, "pune", "ads", &file_dest)
+        .unwrap();
+    c.put_audience("acme", "hook", "ana", None, "pune", "ads", &rest_dest)
+        .unwrap();
+    c.put_audience(
+        "acme",
+        "pulled",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &json!({"kind": "pull"}),
+    )
+    .unwrap();
+
+    // Sync 1 queues a delivery for each push audience and none for the pull one.
+    let first = c.sync_audience("acme", "files", "eve", None).unwrap();
+    let sync1 = n(&first, "id");
+    let hook_sync = n(&c.sync_audience("acme", "hook", "eve", None).unwrap(), "id");
+    let pulled = n(
+        &c.sync_audience("acme", "pulled", "eve", None).unwrap(),
+        "id",
+    );
+    assert!(c.sync_delivery("acme", "pulled", pulled).unwrap().is_none());
+    assert_eq!(
+        c.sync_delivery("acme", "files", sync1).unwrap().unwrap()["status"],
+        "queued"
+    );
+
+    // The plan is there before anything is sent.
+    let facts = c.sync_facts("acme", "files", sync1).unwrap().unwrap();
+    let planned = plan(&facts);
+    assert_eq!(planned["expected"]["adds"], 6);
+    assert_eq!(planned["delivery_status"], "queued");
+    assert!(planned["steps"].as_array().unwrap().len() >= 4);
+
+    // Deliver the file. Everything is sent, the checksum is of what was sent, no id is in the evidence.
+    let delivery = loop {
+        let d = c.claim_delivery().unwrap().expect("a delivery is due");
+        if d.audience == "files" {
+            break d;
+        }
+        // The REST one is taken later, on purpose: put it back as it was.
+        c.fail_delivery(&d, "held back by the test").unwrap();
+    };
+    let sent = run_one(&mut c, &delivery, &secrets).unwrap();
+    assert_eq!((sent.adds, sent.removes, sent.withheld), (6, 0, 0));
+    let file = std::path::Path::new(&root)
+        .join(&dir)
+        .join(format!("files-{sync1}.ndjson"));
+    let written = lines(&file);
+    assert_eq!(written.len(), 6);
+    assert!(
+        written
+            .iter()
+            .all(|l| l["change"] == "add" && l["audience"] == "files")
+    );
+    let mut hasher = Sha256::new();
+    for id in &ids {
+        hasher.update(format!("add\t{id}\n"));
+    }
+    let expected = hasher.finalize().iter().fold(String::new(), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    });
+    let done = c.sync_delivery("acme", "files", sync1).unwrap().unwrap();
+    assert_eq!(done["status"], "delivered");
+    assert_eq!(done["checksum"], expected.as_str());
+    let shown = done.to_string();
+    assert!(!shown.contains("cust-"), "evidence holds no id: {shown}");
+    let line = lineage(&c.sync_facts("acme", "files", sync1).unwrap().unwrap());
+    assert_eq!(line["eventType"], "COMPLETE");
+    assert!(
+        line["outputs"][0]["namespace"]
+            .as_str()
+            .unwrap()
+            .ends_with(".destination.file")
+    );
+    assert_eq!(
+        line["outputs"][0]["outputFacets"]["outputStatistics"]["rowCount"],
+        6
+    );
+    assert_eq!(line["run"]["runId"].as_str().unwrap().len(), 36);
+    assert!(
+        deliver_now(&mut c, "acme", "files", sync1, &secrets).is_err(),
+        "already delivered"
+    );
+
+    // Consent is checked again when sending. Sync 2 adds cust-007; cust-007 withdraws before it is sent.
+    put(&mut c, "cust-007");
+    c.set_consent("acme", "cust-007", "ads", "granted", "ana", None)
+        .unwrap();
+    c.set_consent("acme", "cust-006", "ads", "withdrawn", "ana", None)
+        .unwrap();
+    c.evaluate_segment("acme", "pune").unwrap();
+    let second = c.sync_audience("acme", "files", "eve", None).unwrap();
+    assert_eq!((n(&second, "added"), n(&second, "removed")), (1, 1));
+    c.set_consent("acme", "cust-007", "ads", "withdrawn", "ana", None)
+        .unwrap();
+    let sync2 = n(&second, "id");
+    let late = deliver_now(&mut c, "acme", "files", sync2, &secrets).unwrap();
+    assert_eq!(late["status"], "delivered");
+    assert_eq!(
+        (
+            n(&late, "adds_sent"),
+            n(&late, "removes_sent"),
+            n(&late, "withheld_no_consent")
+        ),
+        (0, 1, 1)
+    );
+    let second_file = lines(
+        &std::path::Path::new(&root)
+            .join(&dir)
+            .join(format!("files-{sync2}.ndjson")),
+    );
+    assert_eq!(second_file.len(), 1);
+    assert_eq!(
+        (&second_file[0]["id"], &second_file[0]["change"]),
+        (&json!("cust-006"), &json!("remove"))
+    );
+
+    // REST: the first request is refused (500), so the delivery waits; the retry sends the same
+    // batches under the same idempotency keys.
+    let waiting = deliver_now(&mut c, "acme", "hook", hook_sync, &secrets).unwrap();
+    assert_eq!(waiting["status"], "retrying", "{waiting}");
+    assert!(waiting["last_error"].as_str().unwrap().contains("500"));
+    assert_eq!(waiting["evidence"]["attempts"].as_array().unwrap().len(), 1);
+    let finished = deliver_now(&mut c, "acme", "hook", hook_sync, &secrets).unwrap();
+    assert_eq!(finished["status"], "delivered", "{finished}");
+    // cust-006 withdrew after this sync was made, so they are not added: checked again when sending.
+    assert_eq!(
+        (
+            n(&finished, "adds_sent"),
+            n(&finished, "withheld_no_consent"),
+            n(&finished, "batches")
+        ),
+        (5, 1, 2)
+    );
+    {
+        let log = seen.lock().unwrap();
+        let ok: Vec<_> = log.iter().filter(|(s, _, _)| *s == 200).collect();
+        assert_eq!(ok.len(), 2, "two batches: 4 changes, then 1 of the next 2");
+        let key = |h: &HashMap<String, String>| h["idempotency-key"].clone();
+        assert_eq!(key(&log[0].1), key(&ok[0].1), "a retry repeats the key");
+        assert_ne!(key(&ok[0].1), key(&ok[1].1));
+        assert_eq!(ok[0].1["authorization"], "Bearer tok-123456");
+        let total: usize = ok
+            .iter()
+            .map(|(_, _, b)| b["changes"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(total, 5);
+    }
+    assert!(
+        !finished.to_string().contains("tok-123456"),
+        "no credential in the evidence"
+    );
+
+    // Erasing a customer tells both push destinations to remove them; the id is kept only until then.
+    c.erase_customer("acme", "cust-001", "cust-001", "ana", "right to erasure")
+        .unwrap();
+    let mut db = raw(&url);
+    let held = |db: &mut postgres::Client| -> i64 {
+        db.query_one(
+            &format!("SELECT count(*) FROM {schema}.audience_removals"),
+            &[],
+        )
+        .unwrap()
+        .get(0)
+    };
+    assert_eq!(held(&mut db), 2);
+    let mut told = 0;
+    while let Some(d) = c.claim_delivery().unwrap() {
+        assert_eq!(d.reason, "erasure");
+        let sent = run_one(&mut c, &d, &secrets).unwrap();
+        assert_eq!((sent.adds, sent.removes), (0, 1));
+        told += 1;
+    }
+    assert_eq!(told, 2);
+    assert_eq!(
+        held(&mut db),
+        0,
+        "the erased id is dropped once the destination has been told"
+    );
+    let removal_file = std::fs::read_dir(std::path::Path::new(&root).join(&dir))
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|f| f.file_name().to_string_lossy().contains("erasure"))
+        .expect("an erasure file");
+    let removal = lines(&removal_file.path());
+    assert_eq!(
+        (&removal[0]["id"], &removal[0]["change"]),
+        (&json!("cust-001"), &json!("remove"))
+    );
+    assert!(seen.lock().unwrap().iter().any(|(s, _, b)| *s == 200
+        && b["changes"][0]["id"] == "cust-001"
+        && b["changes"][0]["change"] == "remove"));
+
+    // A destination that cannot be reached ends failed after its attempts; running it again starts over.
+    c.put_audience(
+        "acme",
+        "dead",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &json!({"kind": "rest", "url": "secret://file/dead-url", "max_attempts": 1}),
+    )
+    .unwrap();
+    let dead_secrets = secrets_in(&secrets_dir, &[("dead-url", "http://127.0.0.1:1/none")]);
+    let dead = n(&c.sync_audience("acme", "dead", "eve", None).unwrap(), "id");
+    let failed = deliver_now(&mut c, "acme", "dead", dead, &dead_secrets).unwrap();
+    assert_eq!(
+        (failed["status"].as_str().unwrap(), n(&failed, "attempts")),
+        ("failed", 1),
+        "{failed}"
+    );
+    let again = deliver_now(&mut c, "acme", "dead", dead, &dead_secrets).unwrap();
+    assert_eq!(
+        (again["status"].as_str().unwrap(), n(&again, "attempts")),
+        ("failed", 1)
+    );
+    assert_eq!(
+        lineage(&c.sync_facts("acme", "dead", dead).unwrap().unwrap())["eventType"],
+        "FAIL"
+    );
+
+    // Another workspace sees none of it.
+    assert_eq!(
+        c.audience_deliveries("other", "files", 10).unwrap().len(),
+        0
+    );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&secrets_dir);
+    let _ = std::fs::remove_dir_all(std::path::Path::new(&root).join(format!("push-{tag}")));
+    raw(&url)
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn a_postgresql_destination_is_changed_by_adds_and_removes_and_repeats_are_harmless() {
+    let Some(url) = env("CDP_IT_PG_URL") else {
+        return;
+    };
+    let tag = std::process::id();
+    let schema = format!("cdp_it_pgpush_{tag}");
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let secrets_dir = std::env::temp_dir().join(format!("cdp-pgpush-secrets-{tag}"));
+    let secrets = secrets_in(&secrets_dir, &[("dest-url", &url)]);
+    let mut db = raw(&url);
+    db.batch_execute(&format!(
+        "CREATE TABLE {schema}.members_out (profile_id text, audience text)"
+    ))
+    .unwrap();
+    for id in ["p1", "p2", "p3"] {
+        put(&mut c, id);
+        c.set_consent("acme", id, "ads", "granted", "ana", None)
+            .unwrap();
+    }
+    c.put_segment(
+        "acme",
+        "pune",
+        "ana",
+        None,
+        &json!({"filter": {"field": "city", "op": "eq", "value": "Pune"}}),
+    )
+    .unwrap();
+    c.publish_segment("acme", "pune", "eve", None).unwrap();
+    // Refused: a table name that is not a name.
+    assert!(c.put_audience("acme", "pg", "ana", None, "pune", "ads",
+        &json!({"kind": "postgresql", "url": "secret://file/dest-url", "table": "a; drop table b"})).is_err());
+    c.put_audience(
+        "acme",
+        "pg",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &json!({"kind": "postgresql", "url": "secret://file/dest-url",
+                "table": format!("{schema}.members_out"), "audience_column": "audience"}),
+    )
+    .unwrap();
+    let rows = |db: &mut postgres::Client| -> Vec<String> {
+        db.query(
+            &format!("SELECT profile_id FROM {schema}.members_out ORDER BY 1"),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+    };
+
+    let one = n(&c.sync_audience("acme", "pg", "eve", None).unwrap(), "id");
+    let done = deliver_now(&mut c, "acme", "pg", one, &secrets).unwrap();
+    assert_eq!(
+        (done["status"].as_str().unwrap(), n(&done, "adds_sent")),
+        ("delivered", 3),
+        "{done}"
+    );
+    assert_eq!(rows(&mut db), ["p1", "p2", "p3"]);
+
+    // Sent again (as after a crash before it was recorded): nothing is duplicated.
+    db.execute(
+        &format!("UPDATE {schema}.audience_deliveries SET status = 'queued' WHERE sync_id = $1"),
+        &[&one],
+    )
+    .unwrap();
+    let d = c.claim_delivery().unwrap().unwrap();
+    run_one(&mut c, &d, &secrets).unwrap();
+    assert_eq!(rows(&mut db), ["p1", "p2", "p3"], "a repeat adds nothing");
+
+    // A withdrawal becomes a removal in the table.
+    c.set_consent("acme", "p2", "ads", "withdrawn", "ana", None)
+        .unwrap();
+    let two = n(&c.sync_audience("acme", "pg", "eve", None).unwrap(), "id");
+    let done = deliver_now(&mut c, "acme", "pg", two, &secrets).unwrap();
+    assert_eq!((n(&done, "adds_sent"), n(&done, "removes_sent")), (0, 1));
+    assert_eq!(rows(&mut db), ["p1", "p3"]);
+
+    // A sync that changes nothing is delivered at once, with nothing sent.
+    let three = n(&c.sync_audience("acme", "pg", "eve", None).unwrap(), "id");
+    let quiet = c.sync_delivery("acme", "pg", three).unwrap().unwrap();
+    assert_eq!(quiet["status"], "delivered");
+    assert_eq!(quiet["evidence"]["nothing_to_send"], true);
+    drop(c);
+    let _ = std::fs::remove_dir_all(&secrets_dir);
+    drop(db);
+    raw(&url)
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}

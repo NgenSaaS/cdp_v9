@@ -127,6 +127,10 @@ A write key's rate limit is kept in the control database, so every server proces
 
 A web page can send events with a write key when its origin is listed in `CDP_CORS_ORIGINS` (comma-separated, or `*`). Only `POST /v1/events` is opened this way; the console and the rest of the API never answer a page from another origin. Put the key's rate and event types (`kinds`) to work as the limit on what a leaked browser key can do: it can send events to one workspace and nothing else.
 
+### Audience deliveries (push destinations)
+
+An audience whose destination is `file`, `sftp`, `postgresql`, `kafka` or `rest` is sent its changes by the process that runs `pipeline scheduler`, after each sync. File destinations write only under `CDP_AUDIENCE_FILE_ROOT` and are off while it is unset. Addresses and credentials are `secret://` references. A delivery that fails is tried again after 30 seconds, doubling up to an hour, for 5 attempts (`max_attempts` in the destination changes that); a failed delivery stays visible on the audience page and `POST /v1/audiences/{name}/syncs/{id}/delivery/run` sends it again. Kafka destinations need an image built with `--features kafka` (the container image has it). Erasing a customer sends a removal to every push destination they were in.
+
 ### Event streams (Kafka and NATS)
 
 `PUT /v1/event-streams/{name}` (or the Event streams panel on the Data Ingestion page) reads a Kafka topic partition or a NATS stream subject into the event store. The process that runs `pipeline scheduler` polls every stream that is not paused; run it from an image built with `--features kafka,nats` (the container image has both), otherwise a stream's state shows the error and nothing is read. Connection settings are `secret://` references. `CDP_STREAM_POLL_SECONDS` (default 5) is the beat and `CDP_STREAM_BATCH` (default 2000) the most messages one poll takes. A stream's lag is `cdp_stream_lag{workspace,stream}` on `/metrics`; alert on it growing. To read a stream again, `POST /v1/event-streams/{name}/replay`: events already stored are recognised and not stored twice.

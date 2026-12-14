@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 const MAX_AUDIENCES: i64 = 200;
 const MAX_PAGE: i64 = 5000;
 
-fn bad(message: impl Into<String>) -> Diagnostic {
+pub(crate) fn bad(message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("audience", message).with_code("PLAT-QRY-001")
 }
 
@@ -31,7 +31,8 @@ fn gone(name: &str) -> Diagnostic {
     Diagnostic::invalid("audience", format!("no audience '{name}'")).with_code("PLAT-CTL-003")
 }
 
-/// Checks a destination. Only `{"kind": "pull"}` exists so far.
+/// Checks a destination: `{"kind": "pull"}`, or one of the push kinds in
+/// [`crate::audience_delivery::PUSH_KINDS`].
 ///
 /// # Errors
 /// `PLAT-QRY-001` for anything else.
@@ -41,8 +42,11 @@ pub fn clean_destination(destination: &Value) -> Result<Value, Diagnostic> {
             Ok(json!({ "kind": "pull" }))
         }
         Some("pull") => Err(bad("destination: a pull destination has no other settings")),
+        Some(k) if crate::audience_delivery::PUSH_KINDS.contains(&k) => {
+            crate::audience_delivery::clean_push_destination(destination)
+        }
         Some(other) => Err(bad(format!(
-            "destination kind '{other}' is not supported yet: use kind \"pull\" and read the changes through the API"
+            "destination kind '{other}' is not supported: use pull, file, sftp, postgresql, kafka or rest"
         ))),
         None => Err(bad("destination: needs a kind")),
     }
@@ -321,7 +325,7 @@ impl Control {
         }
     }
 
-    #[allow(clippy::too_many_arguments)] // one sync, with what it needs
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one sync, in one transaction
     fn sync_inner(
         &mut self,
         workspace: &str,
@@ -418,6 +422,16 @@ impl Control {
             &[&id, &in_segment, &eligible, &(in_segment - eligible), &added, &removed, &held],
         )
         .map_err(db)?;
+        crate::audience_delivery::queue(
+            &mut tx,
+            s,
+            workspace,
+            name,
+            id,
+            purpose,
+            added + removed == 0,
+        )
+        .map_err(db)?;
         let row = tx
             .query_one(
                 &format!("SELECT {SYNC_COLUMNS} FROM {s}.audience_syncs WHERE id = $1"),
@@ -510,10 +524,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_pull_destination_exists_so_far() {
+    fn a_destination_is_a_pull_or_one_of_the_push_kinds() {
         assert!(clean_destination(&json!({"kind": "pull"})).is_ok());
         assert!(clean_destination(&json!({"kind": "pull", "url": "x"})).is_err());
         assert!(clean_destination(&json!({"kind": "rest"})).is_err());
+        assert!(clean_destination(&json!({"kind": "rest", "url": "secret://env/R"})).is_ok());
+        assert!(clean_destination(&json!({"kind": "carrier-pigeon"})).is_err());
         assert!(clean_destination(&json!({})).is_err());
     }
 }

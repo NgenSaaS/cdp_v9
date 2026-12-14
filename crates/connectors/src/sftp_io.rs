@@ -399,6 +399,30 @@ impl Connection {
             .map_err(|e| transfer_error(remote, &e))
     }
 
+    /// Uploads a local file under a temporary name and renames it into place, so a reader never
+    /// sees half a file and an upload sent again replaces the first.
+    ///
+    /// # Errors
+    /// Returns a transfer diagnostic.
+    pub fn put_file(&self, remote: &str, local: &Path) -> Result<(), Diagnostic> {
+        let temporary = format!("{remote}.part");
+        let mut source = std::fs::File::open(local).map_err(|e| transfer_error(remote, &e))?;
+        {
+            let mut target = self
+                .sftp
+                .create(Path::new(&temporary))
+                .map_err(|e| transfer_error(&temporary, &e))?;
+            std::io::copy(&mut source, &mut target).map_err(|e| transfer_error(remote, &e))?;
+        }
+        self.sftp
+            .rename(
+                Path::new(&temporary),
+                Path::new(remote),
+                Some(ssh2::RenameFlags::OVERWRITE | ssh2::RenameFlags::ATOMIC),
+            )
+            .map_err(|e| transfer_error(remote, &e))
+    }
+
     /// Reads a whole file (tests and tooling).
     ///
     /// # Errors

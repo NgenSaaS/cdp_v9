@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 171] = [
+pub const ROUTES: [Route; 176] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -178,6 +178,36 @@ pub const ROUTES: [Route; 171] = [
         "/v1/audiences/{name}/syncs/{id}/ack",
         Permission::Export,
         Some("audience.ack"),
+    ),
+    route(
+        "get",
+        "/v1/audiences/{name}/deliveries",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "get",
+        "/v1/audiences/{name}/syncs/{id}/delivery",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "post",
+        "/v1/audiences/{name}/syncs/{id}/delivery/run",
+        Permission::Export,
+        Some("audience.deliver"),
+    ),
+    route(
+        "get",
+        "/v1/audiences/{name}/syncs/{id}/plan",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "get",
+        "/v1/audiences/{name}/syncs/{id}/lineage",
+        Permission::Read,
+        None,
     ),
     // A scheduled audience sync sends data out on its own, so scheduling is admin-only (Export).
     route("get", "/v1/refresh-schedules", Permission::Read, None),
@@ -931,6 +961,17 @@ pub fn router(options: &ApiOptions) -> Router {
             get(audience_changes),
         )
         .route("/v1/audiences/{name}/syncs/{id}/ack", post(ack_audience))
+        .route("/v1/audiences/{name}/deliveries", get(audience_deliveries))
+        .route(
+            "/v1/audiences/{name}/syncs/{id}/delivery",
+            get(sync_delivery),
+        )
+        .route(
+            "/v1/audiences/{name}/syncs/{id}/delivery/run",
+            post(run_sync_delivery),
+        )
+        .route("/v1/audiences/{name}/syncs/{id}/plan", get(sync_plan))
+        .route("/v1/audiences/{name}/syncs/{id}/lineage", get(sync_lineage))
         .route("/v1/refresh-schedules", get(list_refresh_schedules))
         .route(
             "/v1/refresh-schedules/{kind}/{name}",
@@ -3279,6 +3320,90 @@ async fn audience_changes(
     })
     .await?;
     found.map(ok).ok_or_else(|| no_audience(&name))
+}
+
+/// The deliveries of an audience, newest first (E26-3).
+async fn audience_deliveries(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(50);
+    let deliveries = with_control(&state, move |c| {
+        c.audience_deliveries(&workspace, &name, limit)
+    })
+    .await?;
+    Ok(ok(json!({ "deliveries": deliveries })))
+}
+
+async fn sync_delivery(
+    State(state): State<Shared>,
+    Path((name, id)): Path<(String, i64)>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.sync_delivery(&workspace, &name, id)
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| no_audience(&name))
+}
+
+/// Sends a sync's delivery now: one that is queued or waiting, or one that failed (its attempts
+/// start again).
+async fn run_sync_delivery(
+    State(state): State<Shared>,
+    Path((name, id)): Path<(String, i64)>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}: sync {id}");
+    let out = with_control(&state, move |c| {
+        crate::audience_delivery::deliver_now(
+            c,
+            &workspace,
+            &name,
+            id,
+            &connectors::secrets::PlatformSecrets::from_env(),
+        )
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn sync_facts(
+    state: &Shared,
+    name: String,
+    id: i64,
+    params: CustomerParams,
+) -> Result<Value, ApiError> {
+    let workspace = workspace(params.workspace);
+    let shown = name.clone();
+    with_control(state, move |c| c.sync_facts(&workspace, &name, id))
+        .await?
+        .ok_or_else(|| no_audience(&shown))
+}
+
+async fn sync_plan(
+    State(state): State<Shared>,
+    Path((name, id)): Path<(String, i64)>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    Ok(ok(crate::audience_delivery::plan(
+        &sync_facts(&state, name, id, params).await?,
+    )))
+}
+
+async fn sync_lineage(
+    State(state): State<Shared>,
+    Path((name, id)): Path<(String, i64)>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    Ok(ok(crate::audience_delivery::lineage(
+        &sync_facts(&state, name, id, params).await?,
+    )))
 }
 
 async fn ack_audience(

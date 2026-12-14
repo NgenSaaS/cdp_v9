@@ -30,6 +30,7 @@
 pub mod activity;
 pub mod activity_delivery;
 pub mod archive;
+pub mod audience_delivery;
 pub mod audiences;
 pub mod audit;
 pub mod backfills;
@@ -1304,6 +1305,59 @@ ALTER TABLE {s}.event_stream_rejects FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.event_stream_rejects
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Audience deliveries (E26-3): pushing the changes of a sync to a file, SFTP, PostgreSQL,
+    // Kafka or REST destination. One delivery per sync (or per erasure), tried with backoff;
+    // the evidence holds counts, a checksum and the attempts, never a customer id. A delivery
+    // for an erasure keeps the erased ids in audience_removals only until the destination has
+    // been told to remove them.
+    r"
+CREATE TABLE {s}.audience_deliveries (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    audience text NOT NULL,
+    sync_id bigint,
+    reason text NOT NULL DEFAULT 'sync' CHECK (reason IN ('sync', 'erasure')),
+    destination jsonb NOT NULL,
+    purpose text NOT NULL,
+    status text NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued', 'sending', 'retrying', 'delivered', 'failed')),
+    attempts integer NOT NULL DEFAULT 0,
+    max_attempts integer NOT NULL DEFAULT 5,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    claimed_at timestamptz,
+    queued_at timestamptz NOT NULL DEFAULT now(),
+    delivered_at timestamptz,
+    adds_sent bigint,
+    removes_sent bigint,
+    withheld bigint,
+    batches integer,
+    bytes bigint,
+    checksum text,
+    last_error text,
+    evidence jsonb NOT NULL DEFAULT '{}'
+);
+CREATE UNIQUE INDEX audience_deliveries_sync ON {s}.audience_deliveries (workspace, audience, sync_id)
+    WHERE sync_id IS NOT NULL;
+CREATE INDEX audience_deliveries_due ON {s}.audience_deliveries (next_attempt_at)
+    WHERE status IN ('queued', 'retrying', 'sending');
+CREATE TABLE {s}.audience_removals (
+    delivery_id bigint NOT NULL REFERENCES {s}.audience_deliveries (id) ON DELETE CASCADE,
+    workspace text NOT NULL,
+    audience text NOT NULL,
+    profile_id text NOT NULL,
+    PRIMARY KEY (delivery_id, profile_id)
+);
+ALTER TABLE {s}.audience_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.audience_deliveries FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.audience_deliveries
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
+ALTER TABLE {s}.audience_removals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.audience_removals FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.audience_removals
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
 ",
 ];
 

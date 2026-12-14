@@ -146,6 +146,7 @@ pub fn plan_yaml_with(input: &str, parameters: &RunParameters) -> Result<Planned
 }
 
 pub mod api;
+pub mod audience_delivery;
 pub mod auth;
 pub mod continuous;
 pub mod control_plane;

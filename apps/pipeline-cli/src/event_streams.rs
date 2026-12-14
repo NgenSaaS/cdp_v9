@@ -17,7 +17,7 @@ fn failure(message: impl Into<String>) -> Diagnostic {
 }
 
 /// The configuration with every `secret://` reference replaced by its value.
-fn resolve(value: &Value, secrets: &PlatformSecrets) -> Result<Value, Diagnostic> {
+pub(crate) fn resolve(value: &Value, secrets: &PlatformSecrets) -> Result<Value, Diagnostic> {
     Ok(match value {
         Value::String(text) if text.starts_with("secret://") => {
             let reference = SecretReference::parse_uri(text)

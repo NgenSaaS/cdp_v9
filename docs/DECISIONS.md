@@ -10,7 +10,7 @@ says what was decided and where it shows up. Source of truth for the stories is
 | 2 | Probabilistic matching: auto-merge or review | Scored matching with a review queue; auto-merge only if a workspace sets a threshold | E21-5/6/8/9; ADR-0014 update |
 | 3 | Failed rows | Keep masked only; no raw retention | E19-7, E22-6 closed as decided |
 | 4 | Kafka / NATS ingestion | Deferred, then reversed on 14 December: build it | E19-4 built (event streams) |
-| 5 | Audiences | Pull-only, then reversed on 14 December: build the push | E26-3 (in progress; see the plan) |
+| 5 | Audiences | Pull-only, then reversed on 14 December: build the push | E26-3 built (push destinations) |
 | 6 | Search over text | Accept the substring ("contains") limit; no OpenSearch | Documented in the explorer report |
 | 7 | Editions | Open core (7.b) | `docs/EDITIONS.md` |
 | 8 | First release | Tag and publish `v0.1.0` now (8.a) | Tagged after CI is green on main |
