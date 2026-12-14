@@ -24,7 +24,7 @@ fn count(url: &str, schema: &str, ws: &str) -> i64 {
     ))
     .unwrap();
     db.query_one(
-        &format!("SELECT count(*) FROM {schema}.customer_events"),
+        &format!("SELECT count(*) FROM {schema}.customer_events WHERE workspace = '{ws}'"),
         &[],
     )
     .unwrap()
