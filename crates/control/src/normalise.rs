@@ -6,366 +6,12 @@
 //! be normalised with confidence is refused with a reason rather than
 //! guessed, because a wrong key can merge two people.
 //!
-//! Phone numbers become E.164 (`+` and at most 15 digits). Numbers written
-//! with a country code (`+` or `00`) are checked for length. National numbers
-//! need a default region, and only the regions in [`REGIONS`] are known; for
-//! any other region a national number is refused, not guessed.
-
-/// A region's calling code, its trunk prefix (dropped from national numbers)
-/// and the allowed length of the national significant number.
-struct Region {
-    code: &'static str,
-    calling: &'static str,
-    trunk: &'static str,
-    nsn: std::ops::RangeInclusive<usize>,
-}
-
-const REGIONS: [Region; 56] = [
-    Region {
-        code: "US",
-        calling: "1",
-        trunk: "1",
-        nsn: 10..=10,
-    },
-    Region {
-        code: "CA",
-        calling: "1",
-        trunk: "1",
-        nsn: 10..=10,
-    },
-    Region {
-        code: "GB",
-        calling: "44",
-        trunk: "0",
-        nsn: 9..=10,
-    },
-    Region {
-        code: "IN",
-        calling: "91",
-        trunk: "0",
-        nsn: 10..=10,
-    },
-    Region {
-        code: "DE",
-        calling: "49",
-        trunk: "0",
-        nsn: 6..=13,
-    },
-    Region {
-        code: "FR",
-        calling: "33",
-        trunk: "0",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "AU",
-        calling: "61",
-        trunk: "0",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "ES",
-        calling: "34",
-        trunk: "",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "IT",
-        calling: "39",
-        trunk: "",
-        nsn: 6..=11,
-    },
-    Region {
-        code: "NL",
-        calling: "31",
-        trunk: "0",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "SG",
-        calling: "65",
-        trunk: "",
-        nsn: 8..=8,
-    },
-    Region {
-        code: "AE",
-        calling: "971",
-        trunk: "0",
-        nsn: 8..=9,
-    },
-    Region {
-        code: "JP",
-        calling: "81",
-        trunk: "0",
-        nsn: 9..=10,
-    },
-    Region {
-        code: "BR",
-        calling: "55",
-        trunk: "0",
-        nsn: 10..=11,
-    },
-    Region {
-        code: "BE",
-        calling: "32",
-        trunk: "0",
-        nsn: 8..=9,
-    },
-    Region {
-        code: "CH",
-        calling: "41",
-        trunk: "0",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "AT",
-        calling: "43",
-        trunk: "0",
-        nsn: 6..=13,
-    },
-    Region {
-        code: "SE",
-        calling: "46",
-        trunk: "0",
-        nsn: 7..=13,
-    },
-    Region {
-        code: "NO",
-        calling: "47",
-        trunk: "",
-        nsn: 8..=8,
-    },
-    Region {
-        code: "DK",
-        calling: "45",
-        trunk: "",
-        nsn: 8..=8,
-    },
-    Region {
-        code: "FI",
-        calling: "358",
-        trunk: "0",
-        nsn: 6..=11,
-    },
-    Region {
-        code: "IE",
-        calling: "353",
-        trunk: "0",
-        nsn: 7..=11,
-    },
-    Region {
-        code: "PT",
-        calling: "351",
-        trunk: "",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "PL",
-        calling: "48",
-        trunk: "",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "CZ",
-        calling: "420",
-        trunk: "",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "GR",
-        calling: "30",
-        trunk: "",
-        nsn: 10..=10,
-    },
-    Region {
-        code: "RO",
-        calling: "40",
-        trunk: "0",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "HU",
-        calling: "36",
-        trunk: "06",
-        nsn: 8..=9,
-    },
-    Region {
-        code: "UA",
-        calling: "380",
-        trunk: "0",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "TR",
-        calling: "90",
-        trunk: "0",
-        nsn: 10..=10,
-    },
-    Region {
-        code: "RU",
-        calling: "7",
-        trunk: "8",
-        nsn: 10..=10,
-    },
-    Region {
-        code: "ZA",
-        calling: "27",
-        trunk: "0",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "NG",
-        calling: "234",
-        trunk: "0",
-        nsn: 7..=10,
-    },
-    Region {
-        code: "EG",
-        calling: "20",
-        trunk: "0",
-        nsn: 8..=10,
-    },
-    Region {
-        code: "KE",
-        calling: "254",
-        trunk: "0",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "KR",
-        calling: "82",
-        trunk: "0",
-        nsn: 8..=10,
-    },
-    Region {
-        code: "CN",
-        calling: "86",
-        trunk: "0",
-        nsn: 10..=11,
-    },
-    Region {
-        code: "HK",
-        calling: "852",
-        trunk: "",
-        nsn: 8..=8,
-    },
-    Region {
-        code: "ID",
-        calling: "62",
-        trunk: "0",
-        nsn: 8..=12,
-    },
-    Region {
-        code: "MY",
-        calling: "60",
-        trunk: "0",
-        nsn: 7..=10,
-    },
-    Region {
-        code: "PH",
-        calling: "63",
-        trunk: "0",
-        nsn: 8..=10,
-    },
-    Region {
-        code: "TH",
-        calling: "66",
-        trunk: "0",
-        nsn: 8..=9,
-    },
-    Region {
-        code: "VN",
-        calling: "84",
-        trunk: "0",
-        nsn: 9..=10,
-    },
-    Region {
-        code: "PK",
-        calling: "92",
-        trunk: "0",
-        nsn: 9..=10,
-    },
-    Region {
-        code: "BD",
-        calling: "880",
-        trunk: "0",
-        nsn: 8..=10,
-    },
-    Region {
-        code: "LK",
-        calling: "94",
-        trunk: "0",
-        nsn: 9..=9,
-    },
-    Region {
-        code: "NZ",
-        calling: "64",
-        trunk: "0",
-        nsn: 8..=10,
-    },
-    Region {
-        code: "MX",
-        calling: "52",
-        trunk: "",
-        nsn: 10..=10,
-    },
-    Region {
-        code: "AR",
-        calling: "54",
-        trunk: "0",
-        nsn: 10..=11,
-    },
-    Region {
-        code: "CL",
-        calling: "56",
-        trunk: "",
-        nsn: 8..=9,
-    },
-    Region {
-        code: "CO",
-        calling: "57",
-        trunk: "",
-        nsn: 8..=10,
-    },
-    Region {
-        code: "PE",
-        calling: "51",
-        trunk: "0",
-        nsn: 8..=9,
-    },
-    Region {
-        code: "SA",
-        calling: "966",
-        trunk: "0",
-        nsn: 8..=9,
-    },
-    Region {
-        code: "IL",
-        calling: "972",
-        trunk: "0",
-        nsn: 8..=9,
-    },
-    Region {
-        code: "QA",
-        calling: "974",
-        trunk: "",
-        nsn: 8..=8,
-    },
-    Region {
-        code: "KW",
-        calling: "965",
-        trunk: "",
-        nsn: 8..=8,
-    },
-];
-
-/// Calling codes of the known regions, longest first so `971` wins over `9`.
-fn region_for_digits(digits: &str) -> Option<&'static Region> {
-    REGIONS
-        .iter()
-        .filter(|r| digits.starts_with(r.calling))
-        .max_by_key(|r| r.calling.len())
-}
+//! Phone numbers become E.164 (`+` and at most 15 digits), read with the numbering plans of
+//! Google's libphonenumber metadata (the `phonenumber` crate): every region it covers, each
+//! with its own valid-number patterns, trunk prefixes and national prefix rules. A number is
+//! kept only if it is valid for its country; numbers written with a country code (`+` or `00`)
+//! need no region, national ones need a default region, and one the library does not know is
+//! refused, not guessed.
 
 /// An email address as a match key: trimmed and lower case, with a
 /// `mailto:` prefix removed. Provider tricks (dots and `+tags` in Gmail) are
@@ -433,6 +79,7 @@ fn placeholder_email(local: &str, domain: &str) -> bool {
 /// # Errors
 /// The reason the value is not a usable key.
 pub fn phone(input: &str, default_region: Option<&str>) -> Result<String, String> {
+    use phonenumber::{Mode, country};
     let text = input.trim();
     // An extension is not part of the number.
     let text = text
@@ -450,53 +97,33 @@ pub fn phone(input: &str, default_region: Option<&str>) -> Result<String, String
     }
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     let international = text.starts_with('+') || digits.starts_with("00");
-    let full = if international {
-        digits.strip_prefix("00").unwrap_or(&digits).to_owned()
+    let parsed = if international {
+        let rest = digits.strip_prefix("00").unwrap_or(&digits);
+        phonenumber::parse(None, format!("+{rest}"))
     } else {
         let region = default_region
-            .and_then(|code| REGIONS.iter().find(|r| r.code.eq_ignore_ascii_case(code)))
+            .and_then(|code| code.trim().to_ascii_uppercase().parse::<country::Id>().ok())
             .ok_or_else(|| {
                 "a national number needs a default region this platform knows; write it with its country code".to_owned()
             })?;
-        // The trunk prefix is how a number is dialled inside the country and
-        // is not part of it. North America's is a leading 1, which an
-        // eleven-digit number carries; elsewhere it is a leading 0.
-        let trunk = region.trunk;
-        let national = if !trunk.is_empty()
-            && digits.starts_with(trunk)
-            && (trunk != "1" || digits.len() == 11)
-        {
-            &digits[trunk.len()..]
-        } else {
-            digits.as_str()
-        };
-        if !region.nsn.contains(&national.len()) {
-            return Err(format!("not a valid length for {}", region.code));
-        }
-        format!("{}{national}", region.calling)
+        phonenumber::parse(Some(region), &digits)
     };
-    if full.starts_with('0') || !(8..=15).contains(&full.len()) {
-        return Err("not a valid international number".to_owned());
+    let number = parsed.map_err(|_| "not a phone number".to_owned())?;
+    if !number.is_valid() {
+        return Err("not a valid number for its country".to_owned());
     }
-    if let Some(region) = region_for_digits(&full) {
-        let nsn = full.len() - region.calling.len();
-        if !region.nsn.contains(&nsn) {
-            return Err(format!("not a valid length for +{}", region.calling));
-        }
-        if region.calling == "1" && (full[1..].starts_with(['0', '1']) || full[1..].len() != 10) {
-            return Err("not a valid North American number".to_owned());
-        }
-    }
-    if placeholder_phone(&full) {
+    let e164 = number.format().mode(Mode::E164).to_string();
+    let calling = number.code().value().to_string().len();
+    if placeholder_phone(&e164[1..], calling) {
         return Err("a placeholder, not a person's number".to_owned());
     }
-    Ok(format!("+{full}"))
+    Ok(e164)
 }
 
-fn placeholder_phone(digits: &str) -> bool {
+fn placeholder_phone(digits: &str, calling_len: usize) -> bool {
     // Judge the national part: "+1 555 555 5555" repeats a digit after its
     // country code even though the whole string does not.
-    let nsn = region_for_digits(digits).map_or(digits, |r| &digits[r.calling.len()..]);
+    let nsn = &digits[calling_len.min(digits.len().saturating_sub(1))..];
     let first = nsn.as_bytes()[0];
     nsn.bytes().all(|b| b == first) || digits.contains("1234567890") || digits.ends_with("0000000")
 }
@@ -614,7 +241,7 @@ mod tests {
             ("020 7946 0958", Some("GB"), "+442079460958"),
             ("(020) 7946-0958", Some("gb"), "+442079460958"),
             ("0044 20 7946 0958", None, "+442079460958"),
-            ("07700 900123", Some("GB"), "+447700900123"),
+            ("07400 123456", Some("GB"), "+447400123456"),
             ("(415) 555-2671", Some("US"), "+14155552671"),
             ("1-415-555-2671", Some("US"), "+14155552671"),
             ("+1 415 555 2671", None, "+14155552671"),
@@ -655,65 +282,65 @@ mod tests {
         }
     }
 
-    /// Every region of the table behaves as its own row says: a national number of an allowed
-    /// length, written with or without the trunk prefix or with the country code, is one key; a
-    /// number one digit outside the allowed lengths is refused. This checks the table's
-    /// mechanics for all regions; the real numbering plans are covered by the golden numbers above.
+    /// Every region the numbering-plan data covers: its own example numbers (fixed line and
+    /// mobile) become one key whether written nationally with the region or internationally
+    /// without it, and a number one digit longer than the longest the region allows is refused.
+    /// This is the library's data, not hand-written cases, so it covers regions no golden
+    /// number above does.
     #[test]
-    fn every_region_accepts_its_lengths_and_refuses_one_digit_outside() {
-        for r in &REGIONS {
-            let make = |len: usize| -> String {
-                // 2 then 3 4 5 6 7 8 9 ... : never a placeholder, never a leading 0 or 1.
-                (0..len)
-                    .map(|i| char::from(b'2' + u8::try_from(i % 8).unwrap()))
-                    .collect()
-            };
-            let (lo, hi) = (*r.nsn.start(), *r.nsn.end());
-            for len in [lo, hi] {
-                let national = make(len);
-                let want = format!("+{}{national}", r.calling);
-                let with_trunk = format!("{}{national}", r.trunk);
-                // North America's trunk is a leading 1 that only an 11-digit number carries.
-                if r.trunk != "1" {
-                    assert_eq!(
-                        phone(&with_trunk, Some(r.code)).as_deref(),
-                        Ok(want.as_str()),
-                        "{} trunk {len}",
-                        r.code
+    fn every_region_accepts_its_own_example_numbers_and_refuses_one_digit_too_long() {
+        const AMBIGUOUS: [&str; 8] = ["GP", "RE", "BL", "GF", "MF", "MQ", "KZ", "RW"];
+        let (mut regions, mut examples, mut refused_placeholder, mut ambiguous) = (0, 0, 0, 0);
+        for meta in phonenumber::metadata::DATABASE.iter() {
+            regions += 1;
+            let id = meta.id();
+            let cc = meta.country_code();
+            let d = meta.descriptors();
+            for example in [d.fixed_line(), d.mobile()]
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.example())
+            {
+                examples += 1;
+                let want = format!("+{cc}{example}");
+                for (how, got) in [
+                    ("national", phone(example, Some(id))),
+                    ("international", phone(&want, None)),
+                    ("with 00", phone(&format!("00{cc}{example}"), None)),
+                ] {
+                    match got.as_deref() {
+                        Ok(v) => assert_eq!(v, want, "{id} {example} {how}"),
+                        // A number the placeholder rule refuses (repeated zeros or a run of digits).
+                        Err(e) if e.starts_with("a placeholder") => refused_placeholder += 1,
+                        // These regions' own numbers begin with their calling code, so a national
+                        // number is ambiguous to the library: refused, never misread. Written with
+                        // the country code they work (the other two cases above).
+                        Err(_) if how == "national" && AMBIGUOUS.contains(&id) => ambiguous += 1,
+                        Err(e) => panic!("{id} {example} {how}: {e}"),
+                    }
+                }
+            }
+            let longest = d.general().possible_length().iter().copied().max();
+            if let (Some(longest), Some(example)) = (longest, d.mobile().and_then(|m| m.example()))
+            {
+                let too_long = format!(
+                    "+{cc}{example}{}",
+                    "7".repeat(usize::from(longest) + 1 - example.len())
+                );
+                if too_long.len() - 1 <= 15 {
+                    assert!(
+                        phone(&too_long, None).is_err(),
+                        "{id} one digit too long: {too_long}"
                     );
                 }
-                assert_eq!(
-                    phone(&national, Some(r.code)).as_deref(),
-                    Ok(want.as_str()),
-                    "{} national {len}",
-                    r.code
-                );
-                assert_eq!(
-                    phone(&want, None).as_deref(),
-                    Ok(want.as_str()),
-                    "{} international {len}",
-                    r.code
-                );
-            }
-            if lo > 1 {
-                let short = format!("+{}{}", r.calling, make(lo - 1));
-                // A short number is refused unless it is long enough overall and fits a longer region
-                // that shares the calling code (the NANP regions).
-                let outcome = phone(&short, None);
-                let total = short.len() - 1;
-                if total >= 8 {
-                    assert!(outcome.is_err(), "{} one digit short: {short}", r.code);
-                }
-            }
-            let long = format!("+{}{}", r.calling, make(hi + 1));
-            if long.len() - 1 <= 15 {
-                assert!(
-                    phone(&long, None).is_err(),
-                    "{} one digit long: {long}",
-                    r.code
-                );
             }
         }
+        assert!(regions >= 240, "{regions} regions");
+        assert!(examples >= 400, "{examples} example numbers");
+        assert!(
+            refused_placeholder <= 6 && ambiguous <= 10,
+            "{refused_placeholder} placeholders, {ambiguous} ambiguous"
+        );
     }
 
     #[test]
