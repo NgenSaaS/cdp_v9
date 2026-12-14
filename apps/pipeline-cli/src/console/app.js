@@ -1796,6 +1796,12 @@ async function mappingPanel(name, connector, engineer) {
         inputs[l.attribute].value = l.column; hint(l.attribute); filled += 1;
       }
       status.replaceChildren(h('p', { class: 'mute' }, filled + ' suggestions filled in. They are suggestions: check each one, then Save. Columns you already linked were left alone.'));
+      // How earlier suggestions fared here: counted from the mappings people saved, not independent data.
+      try {
+        const acc = await get(ws('/v1/mapping/suggestions/accuracy'));
+        const o = acc.overall;
+        if (o.suggested > 0) status.append(h('p', { class: 'mute' }, 'So far in this workspace ' + o.kept + ' of ' + o.suggested + ' suggested links were saved as suggested (' + Math.round(o.precision * 100) + '%). This counts what people saved here; it is not a test on independent data.'));
+      } catch (e) { /* the readout is optional */ }
     } catch (e) { failure(e); }
     suggestBtn.disabled = false;
   } }, 'Suggest mapping');
