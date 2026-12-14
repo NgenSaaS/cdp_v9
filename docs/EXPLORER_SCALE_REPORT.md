@@ -107,6 +107,52 @@ Writes from many clients at once; filters on behaviour (event
 counts); a clustered or replicated database; the platform's own API overhead on a release build
 after indexing (the "after" run used a debug build).
 
+## A second dataset: skewed, with gaps (E23-7)
+
+The first dataset is uniform: 500 equally common cities, 8 countries, no missing values. To check
+that the findings are not an artefact of it, the same measurements were repeated on a different
+shape, 3,000,000 profiles in one workspace (loaded by one SQL statement, 66 s): `city` with a long
+tail (50,000 values, the commonest holding 2.7% of the profiles), `country` with one
+value holding 95%, `loyalty_tier` missing for 40% and `gold` for 1%, `lifetime_value` spread over
+several orders of magnitude (exp of a uniform number, 1 to about 3,000), `acquisition_channel`
+(20 values). Same machine, debug build of the platform, ordinary database role (row-level
+security applies), limit 50, `benchmarks/explorer_skew.py`.
+
+| Query | Before p50 / p95 | After indexing p50 / p95 |
+|---|---|---|
+| country=US limit 50 (95% match) | 4.4 / 12.2 | 5.1 / 14.2 |
+| country=DE limit 50 (2% match) | 4.7 / 5.4 | 5.2 / 5.5 |
+| city=city0 limit 50 (head of the tail) | 4.6 / 4.7 | 5.3 / 6.1 |
+| city=city49000 limit 50 (rare) | 690.2 / 838.9 | 4.1 / 4.3 |
+| tier=gold AND country=IN limit 50 | 223.9 / 238.7 | 6.2 / 8.9 |
+| tier is missing limit 50 (40%) | 4.5 / 5.2 | 5.1 / 5.3 |
+| ltv>2900 limit 50 (rare) | 7.7 / 9.5 | 7.4 / 8.8 |
+| city=zzz limit 50 (nothing) | 669.7 / 681.2 | 2.9 / 3.5 |
+| sort ltv desc limit 50 | 658.8 / 672.9 | 4.6 / 4.8 |
+| sort tier (40% missing) limit 50 | 501.5 / 503.8 | 4.6 / 4.7 |
+
+Indexing city, country, loyalty_tier and lifetime_value through `POST /v1/customers/indexes` took
+33, 51, 71 and 44 s. Findings that carry over: an unindexed filter that matches few or no rows, an
+unindexed sort, and a filter on two selective values (`gold` and `IN`) take 0.2 to 0.8 s at 3M
+(so roughly 0.7 to 2.7 s at 10M), and after indexing every one of them is under 10 ms. Filters
+that match a large share of the table, or a missing value, were fast before indexing too, because
+the first 50 matching rows turn up almost at once. A sort on an attribute that is missing for 40%
+of the profiles is served by the index like any other.
+
+Counts, with the sampled estimate of E23-2 (estimate against the exact count):
+
+| Filter | Estimate (before / after indexing) | Exact | Time of the estimate | Time of the exact count |
+|---|---|---|---|---|
+| country = US | 2,852,491 / 2,842,446 | 2,850,026 | 25 / 12 ms | about 270 ms |
+| city = city0 | 85,232 / 81,228 | 81,500 | 57 / 15 ms | 160 to 250 ms |
+| loyalty_tier = silver | 268,748 / 273,702 | 270,160 | 39 / 29 ms | about 250 ms |
+
+The estimates were within 5% each time, including for the head of a long tail and for a share
+of 95%, and were flagged as estimates. Before the sampled estimate the planner supplied 15,000 for
+all three (half a percent of the table), which is what the first run of this benchmark showed.
+Not covered here: the sample is taken by page, so a table physically ordered by the filtered
+attribute would give a poorer estimate than this randomly ordered one.
+
 ## Prefix search (E16-8)
 
 Substring and full-text search cannot use an index here: `ILIKE`, the `pg_trgm` operators and `@@` are none of them leakproof, so under row-level security the planner refuses an index for them, the same way it refused `attributes ->> 'x'`. Only equality and ordering operators (`=`, `<`, `>=`) are leakproof.
