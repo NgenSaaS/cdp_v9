@@ -75,3 +75,34 @@ python3 benchmarks/ingest_load.py --url http://127.0.0.1:8080 --token t0ken --se
 
 The script exits non-zero if any event is unaccounted for, a re-send is not
 recognised as a duplicate, or a request fails.
+
+## A 25-minute soak on a release build (14 December 2026)
+
+Run to answer the main limit above (four minutes, debug build). Same machine (2 vCPU, 8 GB; load
+generator, API and PostgreSQL share it), same client (4 threads, 200 events per request), but a
+**release** build, **1,500 s** in one go into a fresh schema, with the per-minute rate and tail
+recorded (`benchmarks/ingest_load.py` now prints `per_minute`). Raw result:
+`benchmarks/results/ingest-soak-25min-2026-12-14.json`. Nothing else was compiled or run on the
+machine during the measurement.
+
+| Measure | Value |
+|---|---|
+| Requests | 342,586 |
+| Events sent and accepted | 68,517,200 (0 errors, 0 duplicates, 0 rate-limited, 0 invalid batches) |
+| Throughput over the 25 minutes | **45,678 events/s** |
+| Request latency (200 events) | p50 16.5 ms, p95 23.9 ms, p99 29.1 ms, max 510.7 ms |
+| Re-send of 4 first batches | 0 accepted, 800 duplicates (idempotent) |
+| Rows stored for the workspace | 68,517,200, equal to everything accepted |
+| API process memory (RSS, every 30 s) | 24 MB at start, 40 MB at the highest, 30 MB at the end: it settled in the first minutes and stayed flat |
+
+Does the rate hold? Mostly. Per-minute throughput ran between 38,940 and 52,783 events/s. The
+first five minutes averaged 46,800 events/s with a p99 of 27 ms; the last five (with 60 million
+rows already in the table) averaged 42,300 events/s with a p99 of 34 ms, about 10% slower and a
+slightly longer tail. The worst minute was the 22nd (38,940 events/s, p99 46.5 ms). The report
+does not know why (a partition being created or the database's checkpoint and vacuum work are the
+likely candidates; it was not investigated). No request failed and no event was lost or
+duplicated.
+
+Still not shown: hours or days; a longer run would tell whether the 10% drift continues; read
+load alongside the writes; a streaming source; failover or a restart in the middle; dedicated
+hardware or a network between the client and the API.
