@@ -7432,6 +7432,45 @@
           }
         }
       }
+    },
+    "/v1/customers/{id}/erase/schedule": {
+      "post": {
+        "summary": "Queue an erasure for later (body: confirm = the id, reason, after_days 1-365); the scheduler runs it when due",
+        "responses": {
+          "200": {
+            "description": "The request number and due time"
+          },
+          "404": {
+            "description": "No such customer"
+          }
+        }
+      }
+    },
+    "/v1/erasure-requests": {
+      "get": {
+        "summary": "Queued, finished and cancelled erasure requests (never the customer id)",
+        "responses": {
+          "200": {
+            "description": "Requests, newest first"
+          }
+        }
+      }
+    },
+    "/v1/erasure-requests/{id}/cancel": {
+      "post": {
+        "summary": "Cancel a pending erasure request",
+        "responses": {
+          "200": {
+            "description": "Cancelled"
+          },
+          "404": {
+            "description": "No such request"
+          },
+          "422": {
+            "description": "Not pending"
+          }
+        }
+      }
     }
   },
   "components": {
