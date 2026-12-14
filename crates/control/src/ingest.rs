@@ -191,6 +191,8 @@ struct RowRun<'a> {
     rules: &'a [String],
     /// Rules in warn mode: a row that breaks one still lands (E22-3).
     warn: &'a [String],
+    /// The workspace's own rules, written as expressions (E22-3).
+    expressions: &'a std::collections::BTreeMap<String, Value>,
     today: chrono::NaiveDate,
 }
 
@@ -393,6 +395,7 @@ impl Control {
         let started = self.database_now()?;
         let rules = self.source_rules(workspace, source)?;
         let warn = self.source_warn_rules(workspace, source)?;
+        let expressions = self.custom_rule_map(workspace)?;
         let today = chrono::Utc::now().date_naive();
         let mut out = Promotion {
             read: 0,
@@ -411,6 +414,7 @@ impl Control {
             custom: &custom,
             rules: &rules,
             warn: &warn,
+            expressions: &expressions,
             today,
         };
         for row in &rows {
@@ -465,7 +469,12 @@ impl Control {
         out.read += 1;
         let (attributes, mut reasons) = check_row(custom, text);
         if reasons.is_empty() {
-            reasons.extend(crate::rules::check(run.rules, &attributes, run.today));
+            reasons.extend(crate::rules::check_custom(
+                run.rules,
+                run.expressions,
+                &attributes,
+                run.today,
+            ));
         }
         let Some(id) = id.filter(|i| !i.is_empty()) else {
             reasons.push("profile_id: missing".to_owned());
@@ -513,7 +522,8 @@ impl Control {
         }
         if reasons.is_empty() {
             self.close_reject(workspace, source, &id)?;
-            let warnings = crate::rules::check(run.warn, &attributes, run.today);
+            let warnings =
+                crate::rules::check_custom(run.warn, run.expressions, &attributes, run.today);
             self.note_warnings(workspace, source, &id, &warnings)?;
             out.warned += u64::from(!warnings.is_empty());
         } else {
@@ -546,6 +556,7 @@ impl Control {
         let custom = self.custom_kinds(workspace)?;
         let rules = self.source_rules(workspace, source)?;
         let warn = self.source_warn_rules(workspace, source)?;
+        let expressions = self.custom_rule_map(workspace)?;
         let run = RowRun {
             workspace,
             source,
@@ -553,6 +564,7 @@ impl Control {
             custom: &custom,
             rules: &rules,
             warn: &warn,
+            expressions: &expressions,
             today: chrono::Utc::now().date_naive(),
         };
         let mut out = Promotion {
