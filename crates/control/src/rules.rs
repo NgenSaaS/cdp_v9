@@ -8,6 +8,7 @@ use crate::sources::valid_name;
 use crate::{Control, db_error, normalise};
 use platform_core::Diagnostic;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 /// A rule template: its name, what it checks and the attributes it reads.
 pub struct Template {
@@ -137,7 +138,180 @@ pub fn check(
     reasons
 }
 
+/// Like [`check`], and a rule that is one of the workspace's own expressions (E22-3) is judged by
+/// its condition: the reason names the attributes the condition reads, never a value.
+#[must_use]
+pub fn check_custom(
+    rules: &[String],
+    custom: &BTreeMap<String, Value>,
+    attributes: &Map<String, Value>,
+    today: chrono::NaiveDate,
+) -> Vec<String> {
+    let (own, templates): (Vec<&String>, Vec<&String>) =
+        rules.iter().partition(|r| custom.contains_key(*r));
+    let templates: Vec<String> = templates.into_iter().cloned().collect();
+    let mut reasons = check(&templates, attributes, today);
+    for rule in own {
+        let expression = &custom[rule];
+        if !crate::rule_expr::holds(expression, attributes) {
+            reasons.push(format!(
+                "{}: breaks rule {rule}",
+                crate::rule_expr::fields(expression).join(", ")
+            ));
+        }
+    }
+    reasons
+}
+
 impl Control {
+    /// The workspace's own rules, by name, with their conditions (E22-3).
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad workspace; a database diagnostic.
+    pub fn custom_rule_map(
+        &mut self,
+        workspace: &str,
+    ) -> Result<BTreeMap<String, Value>, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(bad("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!("SELECT name, expression FROM {s}.custom_rules WHERE workspace = $1"),
+                &[&workspace],
+            )
+            .map_err(|e| db_error("read custom rules", &e))?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// The workspace's own rules as JSON, with the sources that switch each one on.
+    ///
+    /// # Errors
+    /// As [`Self::custom_rule_map`].
+    pub fn custom_rules(&mut self, workspace: &str) -> Result<Vec<Value>, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(bad("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT c.name, c.description, c.expression, c.updated_by, c.updated_at,
+                            COALESCE((SELECT array_agg(DISTINCT r.source ORDER BY r.source) FROM {s}.source_rules r
+                                      WHERE r.workspace = c.workspace AND r.rule = c.name), '{{}}')
+                     FROM {s}.custom_rules c WHERE c.workspace = $1 ORDER BY c.name"
+                ),
+                &[&workspace],
+            )
+            .map_err(|e| db_error("list custom rules", &e))?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let at: chrono::DateTime<chrono::Utc> = r.get(4);
+                json!({
+                    "name": r.get::<_, String>(0),
+                    "description": r.get::<_, String>(1),
+                    "expression": r.get::<_, Value>(2),
+                    "updated_by": r.get::<_, String>(3),
+                    "updated_at": at.to_rfc3339(),
+                    "used_by": r.get::<_, Vec<String>>(5),
+                })
+            })
+            .collect())
+    }
+
+    /// Creates or replaces one of the workspace's own rules. The name may not be a template or a
+    /// bundle; the expression must be well formed against the customer model.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name or expression; a database diagnostic.
+    pub fn put_custom_rule(
+        &mut self,
+        workspace: &str,
+        name: &str,
+        description: &str,
+        expression: &Value,
+        actor: &str,
+    ) -> Result<Value, Diagnostic> {
+        if !valid_workspace(workspace) {
+            return Err(bad("workspace: lower-case letters, digits, '-' or '_'"));
+        }
+        if !valid_name(name)
+            || name.len() > 64
+            || TEMPLATES.iter().any(|t| t.name == name)
+            || BUNDLES.iter().any(|(b, _)| *b == name)
+        {
+            return Err(bad(
+                "rule name: lower-case letters, digits, '-' or '_', not the name of a template or bundle",
+            ));
+        }
+        if description.chars().count() > 200 {
+            return Err(bad("description: at most 200 characters"));
+        }
+        self.scope(workspace)?;
+        crate::rule_expr::validate(expression)?;
+        let s = self.s().to_owned();
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {s}.custom_rules (workspace, name, description, expression, updated_by)
+                     VALUES ($1, $2, $3, $4, $5)
+                     ON CONFLICT (workspace, name) DO UPDATE
+                       SET description = EXCLUDED.description, expression = EXCLUDED.expression,
+                           updated_by = EXCLUDED.updated_by, updated_at = now()"
+                ),
+                &[&workspace, &name, &description, expression, &actor],
+            )
+            .map_err(|e| db_error("write custom rule", &e))?;
+        Ok(json!({"name": name, "description": description, "expression": expression}))
+    }
+
+    /// Removes one of the workspace's own rules, unless a source still has it switched on.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name, an unknown rule or a rule in use; a database diagnostic.
+    pub fn delete_custom_rule(&mut self, workspace: &str, name: &str) -> Result<(), Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(name) {
+            return Err(bad(
+                "workspace and rule: lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let used: Vec<String> = self
+            .client
+            .query(
+                &format!("SELECT DISTINCT source FROM {s}.source_rules WHERE workspace = $1 AND rule = $2 ORDER BY 1"),
+                &[&workspace, &name],
+            )
+            .map_err(|e| db_error("check rule use", &e))?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        if !used.is_empty() {
+            return Err(bad(&format!(
+                "rule {name} is switched on for: {}; switch it off there first",
+                used.join(", ")
+            )));
+        }
+        let gone = self
+            .client
+            .execute(
+                &format!("DELETE FROM {s}.custom_rules WHERE workspace = $1 AND name = $2"),
+                &[&workspace, &name],
+            )
+            .map_err(|e| db_error("delete custom rule", &e))?;
+        if gone == 0 {
+            return Err(bad(&format!("no rule named {name}")));
+        }
+        Ok(())
+    }
+
     /// Replaces the rules switched on for a source. Names may be templates or bundles.
     ///
     /// # Errors
@@ -170,10 +344,20 @@ impl Control {
                 "workspace and source: lower-case letters, digits, '-' or '_'",
             ));
         }
-        let rules = expand(names)
-            .map_err(|unknown| bad(&format!("unknown rule or bundle: {}", unknown.join(", "))))?;
-        let warn: Vec<String> = expand(warn_names)
-            .map_err(|unknown| bad(&format!("unknown rule or bundle: {}", unknown.join(", "))))?
+        let own = self.custom_rule_map(workspace)?;
+        let split = |wanted: &[String]| -> Result<Vec<String>, Diagnostic> {
+            let (mine, templates): (Vec<String>, Vec<String>) =
+                wanted.iter().cloned().partition(|n| own.contains_key(n));
+            let mut out = expand(&templates).map_err(|unknown| {
+                bad(&format!("unknown rule or bundle: {}", unknown.join(", ")))
+            })?;
+            out.extend(mine);
+            out.sort();
+            out.dedup();
+            Ok(out)
+        };
+        let rules = split(names)?;
+        let warn: Vec<String> = split(warn_names)?
             .into_iter()
             .filter(|r| !rules.contains(r))
             .collect();
