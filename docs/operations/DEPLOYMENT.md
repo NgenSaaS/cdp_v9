@@ -134,3 +134,19 @@ An audience whose destination is `file`, `sftp`, `postgresql`, `kafka` or `rest`
 ### Event streams (Kafka and NATS)
 
 `PUT /v1/event-streams/{name}` (or the Event streams panel on the Data Ingestion page) reads a Kafka topic partition or a NATS stream subject into the event store. The process that runs `pipeline scheduler` polls every stream that is not paused; run it from an image built with `--features kafka,nats` (the container image has both), otherwise a stream's state shows the error and nothing is read. Connection settings are `secret://` references. `CDP_STREAM_POLL_SECONDS` (default 5) is the beat and `CDP_STREAM_BATCH` (default 2000) the most messages one poll takes. A stream's lag is `cdp_stream_lag{workspace,stream}` on `/metrics`; alert on it growing. To read a stream again, `POST /v1/event-streams/{name}/replay`: events already stored are recognised and not stored twice.
+
+## One server with HTTPS (GitHub Actions)
+
+For a single VPS with a public name, the **Deploy to VPS** workflow
+(`.github/workflows/deploy-vps.yml`) installs or upgrades the platform over
+SSH, with Caddy getting the certificate. The API listens on 127.0.0.1 only;
+`/metrics` is not served through Caddy.
+
+1. Point an A record for the name (for example `cdp.ngensaas.shop`) at the server and open ports 80 and 443.
+2. Make a key for deployments only: `ssh-keygen -t ed25519 -f cdp-deploy -N ""`; add `cdp-deploy.pub` to the server login's `~/.ssh/authorized_keys`.
+3. Add repository secrets: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (the private key), `VPS_KNOWN_HOSTS` (output of `ssh-keyscan -t ed25519 <host>`), and `VPS_SSH_PORT` if not 22. Create a `production` environment with a required reviewer if you want an approval step.
+4. Actions > Deploy to VPS > Run workflow, with the name and the released version.
+
+The first run installs Docker if it is missing and writes `/opt/cdp/.env` with
+generated secrets (mode 600). Later runs keep those secrets and only change the
+version. Read the admin token on the server: `grep CDP_API_TOKEN /opt/cdp/.env`.

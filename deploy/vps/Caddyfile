@@ -1,0 +1,11 @@
+# TLS for the platform. Caddy gets and renews the certificate for $CDP_DOMAIN
+# by itself; DNS for the name must already point at this machine.
+{$CDP_DOMAIN} {
+	encode zstd gzip
+
+	# Metrics are for Prometheus on the private network, not for the internet.
+	@metrics path /metrics /metrics/*
+	respond @metrics 404
+
+	reverse_proxy api:8080
+}

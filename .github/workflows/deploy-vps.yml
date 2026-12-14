@@ -1,0 +1,114 @@
+# Deploys a released version to a single VPS over SSH, behind Caddy (automatic
+# HTTPS). Manual: Actions > "Deploy to VPS" > Run workflow.
+#
+# Repository secrets (Settings > Secrets and variables > Actions) -- yours to add:
+#   VPS_HOST         address of the server
+#   VPS_USER         login that can run docker (root, or a user with sudo)
+#   VPS_SSH_KEY      private key for that login (a key made only for this)
+#   VPS_KNOWN_HOSTS  the server's host key line, from:  ssh-keyscan -t ed25519 <host>
+# Optional secret: VPS_SSH_PORT (default 22).
+# Put the "production" environment under Settings > Environments to require a
+# reviewer before this runs.
+name: Deploy to VPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: Public name (its DNS A record must point at the VPS)
+        default: cdp.ngensaas.shop
+        required: true
+      version:
+        description: Released image version (ghcr.io/ngensaas/cdp:<version>)
+        default: 0.1.0
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency: deploy-vps
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      DOMAIN: ${{ inputs.domain }}
+      VERSION: ${{ inputs.version }}
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PORT: ${{ secrets.VPS_SSH_PORT }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check inputs and secrets
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          for v in VPS_HOST VPS_USER; do
+            [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }
+          done
+          [ -n "$KEY" ] || { echo "::error::secret VPS_SSH_KEY is not set"; exit 1; }
+          [ -n "$KNOWN" ] || { echo "::error::secret VPS_KNOWN_HOSTS is not set (ssh-keyscan -t ed25519 <host>)"; exit 1; }
+          [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "::error::bad domain"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || { echo "::error::bad version"; exit 1; }
+
+      - name: SSH setup
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          {
+            echo "Host vps"
+            echo "  HostName $VPS_HOST"
+            echo "  User $VPS_USER"
+            echo "  Port ${VPS_PORT:-22}"
+            echo "  IdentityFile ~/.ssh/id_deploy"
+            echo "  IdentitiesOnly yes"
+            echo "  StrictHostKeyChecking yes"
+          } > ~/.ssh/config
+
+      - name: Copy the deployment files
+        run: |
+          tar czf bundle.tgz -C deploy/compose docker-compose.yml \
+            -C ../vps Caddyfile compose.vps.yml \
+            -C ../../scripts vps-install.sh
+          ssh vps 'mkdir -p ~/cdp-deploy'
+          scp bundle.tgz vps:cdp-deploy/bundle.tgz
+
+      - name: Install or upgrade
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          # The token goes over stdin so it is not in a command line or a file.
+          printf '%s' "$GHCR_TOKEN" | ssh vps "
+            set -e
+            cd ~/cdp-deploy && tar xzf bundle.tgz
+            mkdir -p /tmp/cdp-stage && cp docker-compose.yml Caddyfile compose.vps.yml vps-install.sh /tmp/cdp-stage/
+            read -r GHCR_TOKEN
+            export GHCR_TOKEN GHCR_USER='$GHCR_USER' CDP_DOMAIN='$DOMAIN' CDP_VERSION='$VERSION'
+            dir=\${CDP_DIR:-/opt/cdp}
+            sudo=''; [ \"\$(id -u)\" -eq 0 ] || sudo=sudo
+            \$sudo mkdir -p \"\$dir\" && \$sudo chown \"\$(id -un)\" \"\$dir\"
+            cp /tmp/cdp-stage/docker-compose.yml /tmp/cdp-stage/Caddyfile /tmp/cdp-stage/compose.vps.yml \"\$dir\"/
+            bash /tmp/cdp-stage/vps-install.sh \"\$dir\"
+            rm -rf /tmp/cdp-stage
+          "
+
+      - name: Check it answers over HTTPS
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS "https://$DOMAIN/readyz" >/dev/null 2>&1; then
+              echo "https://$DOMAIN/readyz is ready"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::https://$DOMAIN/readyz did not answer in 5 minutes. Is the DNS A record for $DOMAIN pointing at the VPS, and are ports 80 and 443 open?"
+          exit 1
