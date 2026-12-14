@@ -141,7 +141,7 @@ fn nats_messages_arrive_once_and_a_replay_stores_nothing_twice() {
     let publish = |from: i64, count: i64| {
         let mut sink = connectors::nats_io::NatsSink::new(
             &json!({"url": nats, "subject": subject, "stream": stream_name, "create_stream": true}),
-            "stream-test",
+            &format!("stream-test-{from}"),
         )
         .unwrap();
         sink.write(&rows_to_batch(&rows(from, count)).unwrap())
