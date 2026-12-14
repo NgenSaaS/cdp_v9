@@ -88,7 +88,7 @@ pub fn check_mapping(
 ///
 /// # Errors
 /// `PLAT-ING-001` for anything that cannot be loaded: a source that is not a
-/// `PostgreSQL` table, an unknown attribute, a column name that is not an
+/// `PostgreSQL` table (or a CSV or Parquet source without a path), an unknown attribute, a column name that is not an
 /// identifier.
 #[allow(clippy::too_many_arguments)] // one document, built from its parts
 pub fn ingest_pipeline(
@@ -103,9 +103,23 @@ pub fn ingest_pipeline(
     incremental: Option<&str>,
 ) -> Result<Value, Vec<Diagnostic>> {
     let mut problems = check_mapping(id_column, mapping, custom);
-    if source.connector != "postgresql" || source.config.get("table").is_none() {
+    let readable = match source.connector.as_str() {
+        "postgresql" => source.config.get("table").is_some(),
+        "csv" | "parquet" => source
+            .config
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(|p| !p.is_empty() && !p.starts_with("secret://")),
+        _ => false,
+    };
+    if !readable {
         problems.push(invalid(
-            "only PostgreSQL sources with a configured table can be ingested so far",
+            "only PostgreSQL sources with a configured table, and CSV or Parquet sources with a file path (not a secret reference), can be ingested so far",
+        ));
+    }
+    if incremental.is_some() && source.connector != "postgresql" {
+        problems.push(invalid(
+            "incremental loads need a PostgreSQL source: a file source is loaded in full",
         ));
     }
     if !valid_name(landing_secret.replace('.', "-").as_str()) {
@@ -161,7 +175,7 @@ pub fn ingest_pipeline(
         "metadata": { "name": format!("ingest-{workspace}-{source_name}") },
         "spec": {
             "lifecycle": "one_time",
-            "source": { "connector": "postgresql", "config": source_config },
+            "source": { "connector": source.connector, "config": source_config },
             "transformations": [{ "type": "project", "mapping": columns }],
             "sink": { "connector": "postgresql", "config": sink_config },
         },

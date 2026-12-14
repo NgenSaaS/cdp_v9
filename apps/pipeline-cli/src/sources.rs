@@ -283,6 +283,38 @@ fn infer_type(values: &[&str]) -> &'static str {
     }
 }
 
+fn under_file_root(root: &std::path::Path, path: &str) -> Result<std::path::PathBuf, Diagnostic> {
+    std::fs::canonicalize(path)
+        .ok()
+        .filter(|f| f.starts_with(root))
+        .ok_or_else(|| {
+            failure(
+                "PLAT-DSRC-103",
+                "the file is not readable or is outside the allowed directory",
+                "put the file under the directory named by the file root setting",
+            )
+        })
+}
+
+/// The canonical path of a file source's file, when it is under `CDP_SOURCE_FILE_ROOT`: what an
+/// ingestion pipeline may read (E19-1). Nothing is read from the file.
+///
+/// # Errors
+/// `PLAT-DSRC-100` when the root is not set; `PLAT-DSRC-103` when the file is missing or outside it.
+pub fn allowed_file(path: &str) -> Result<String, Diagnostic> {
+    let root = std::env::var(FILE_ROOT_ENV)
+        .ok()
+        .and_then(|r| std::fs::canonicalize(r).ok())
+        .ok_or_else(|| {
+            failure(
+                "PLAT-DSRC-100",
+                format!("file ingestion is off: {FILE_ROOT_ENV} is not set to a directory"),
+                "set it to the directory that holds the files sources may read",
+            )
+        })?;
+    Ok(under_file_root(&root, path)?.to_string_lossy().into_owned())
+}
+
 /// The columns of a CSV source's file: names from the header, types read
 /// from its first rows. No cell value is returned. Only files under
 /// `CDP_SOURCE_FILE_ROOT` are read.
@@ -298,16 +330,7 @@ fn discover_csv(source: &Source, secrets: &PlatformSecrets) -> Result<Value, Dia
             )
         })?;
     let path = config_text(&source.config, "path", secrets)?;
-    let file = std::fs::canonicalize(&path)
-        .ok()
-        .filter(|f| f.starts_with(&root))
-        .ok_or_else(|| {
-            failure(
-                "PLAT-DSRC-103",
-                "the file is not readable or is outside the allowed directory",
-                "put the file under the directory named by the file root setting",
-            )
-        })?;
+    let file = under_file_root(&root, &path)?;
     let delimiter = source
         .config
         .get("delimiter")

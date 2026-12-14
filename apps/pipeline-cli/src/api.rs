@@ -3805,6 +3805,17 @@ async fn plan_ingestion(
                     .with(|c| c.key_landing(&workspace, &name))
                     .map_err(ApiError::from)?;
             }
+            // A file source reads only under the file root, and the pipeline names the file by
+            // its canonical path (E19-1).
+            let mut source = source;
+            if matches!(source.connector.as_str(), "csv" | "parquet")
+                && let Some(path) = source.config.get("path").and_then(Value::as_str)
+                && !path.starts_with("secret://")
+            {
+                source.config["path"] = json!(
+                    crate::sources::allowed_file(path).map_err(ApiError::from)?
+                );
+            }
             let doc = control::ingest::ingest_pipeline(
                 &workspace,
                 &name,
