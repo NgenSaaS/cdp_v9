@@ -36,7 +36,7 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 run=$(curl -fsS "${auth[@]}" "$base/v1/runs/$job")
-echo "$run" | jq -e '.state == "succeeded" and .rows_written > 0 and (.artifacts | length) == 2' >/dev/null
+echo "$run" | jq -e '.state == "succeeded" and .rows_written > 0 and any(.artifacts[]; .name == "evidence.json") and any(.artifacts[]; .name == "plan.json")' >/dev/null
 curl -fsS "${auth[@]}" "$base/v1/runs/$job/artifacts/evidence.json" | jq -e '.status == "succeeded"' >/dev/null
 curl -fsS -H "Authorization: Bearer ${metrics}" "$base/metrics" | grep -q '^cdp_runs_total{pipeline="smoke",outcome="succeeded"} 1$'
 curl -fsS "${auth[@]}" "$base/v1/audit?action=run.trigger" | jq -e 'map(select(.outcome == "succeeded")) | length >= 1' >/dev/null
