@@ -111,7 +111,8 @@ fn old_days_are_archived_read_back_and_erased_from_the_files() {
     assert_eq!(back[0].source.as_deref(), Some("web"));
 
     // Running it again moves nothing; a late event for an archived day is merged in once.
-    assert!(c.archive_events(ws, &dir, cutoff).unwrap().is_empty());
+    let nothing = c.archive_events(ws, &dir, cutoff).unwrap();
+    assert_eq!(nothing.len(), 0, "{nothing:?}");
     c.append_events(ws, &[event("crm:2", "b-late", 10), a_old1])
         .unwrap();
     let again = c.archive_events(ws, &dir, cutoff).unwrap();
@@ -127,7 +128,8 @@ fn old_days_are_archived_read_back_and_erased_from_the_files() {
         .erase_customer(ws, "crm:1", "crm:1", "tester", "right to be forgotten")
         .unwrap();
     assert_eq!(erased["erased"]["archived_events"], 2, "{erased}");
-    assert!(c.archived_events(ws, "crm:1", 100).unwrap().is_empty());
+    let hers = c.archived_events(ws, "crm:1", 100).unwrap();
+    assert_eq!(hers.len(), 0, "{hers:?}");
     let bo = c.archived_events(ws, "crm:2", 100).unwrap();
     assert_eq!(bo.len(), 2, "Bo's archived events stay");
     let raw = std::fs::read(&first).unwrap();
