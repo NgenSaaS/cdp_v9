@@ -1,0 +1,21 @@
+# Added on top of deploy/compose/docker-compose.yml on a public host:
+#   docker compose -f docker-compose.yml -f compose.vps.yml up -d --wait
+# Caddy takes ports 80 and 443; the API itself listens on 127.0.0.1 only
+# (CDP_BIND=127.0.0.1 in .env).
+services:
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2}
+    restart: unless-stopped
+    environment:
+      CDP_DOMAIN: ${CDP_DOMAIN:?set CDP_DOMAIN in .env}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  caddy-data:
+  caddy-config:
