@@ -44,6 +44,7 @@ set_env() {
   if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else echo "$1=$2" >> .env; fi
 }
 set_env CDP_DOMAIN "$CDP_DOMAIN"
+if [ -n "${CDP_API_DOCS:-}" ]; then set_env CDP_API_DOCS "$CDP_API_DOCS"; fi
 set_env CDP_IMAGE "${CDP_IMAGE:-ghcr.io/ngensaas/cdp:${CDP_VERSION}}"
 chmod 600 .env
 

@@ -892,9 +892,15 @@ async fn with_control<R: Send + 'static>(
     blocking(move || state.pool.with(f).map_err(ApiError::from)).await
 }
 
-/// The API's routes over the control database.
-#[allow(clippy::too_many_lines)] // one route table, read top to bottom
+/// The API's routes over the control database. The interactive API reference
+/// (`/docs`) is served only when `CDP_API_DOCS` is on; see [`api_docs_enabled`].
 pub fn router(options: &ApiOptions) -> Router {
+    router_with_docs(options, api_docs_enabled())
+}
+
+/// [`router`] with the API reference switched on or off explicitly.
+#[allow(clippy::too_many_lines)] // one route table, read top to bottom
+pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
     let state: Shared = Arc::new(ApiState {
         keys: Mutex::new(HashMap::new()),
         buckets: Mutex::new(HashMap::new()),
@@ -908,7 +914,7 @@ pub fn router(options: &ApiOptions) -> Router {
         local_limits: std::env::var("CDP_RATE_LIMIT_SCOPE").is_ok_and(|v| v.trim() == "process"),
     });
     let origins = Arc::new(cors_origins());
-    Router::new()
+    let app = Router::new()
         .route(
             "/healthz",
             get(|| async { axum::Json(json!({ "status": "ok" })) }),
@@ -1169,7 +1175,44 @@ pub fn router(options: &ApiOptions) -> Router {
             )
         })
         .with_state(state)
-        .layer(middleware::from_fn_with_state(origins, cors))
+        .layer(middleware::from_fn_with_state(origins, cors));
+    if docs { app.merge(docs_routes()) } else { app }
+}
+
+/// Whether the interactive API reference is on: `CDP_API_DOCS` set to `1`,
+/// `true`, `on` or `yes`. Off by default; when off, `/docs` does not exist
+/// and answers like any unknown path.
+#[must_use]
+pub fn api_docs_enabled() -> bool {
+    std::env::var("CDP_API_DOCS").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
+}
+
+const DOCS_HTML: &str = include_str!("docs/index.html");
+const DOCS_BOOT_JS: &str = include_str!("docs/boot.js");
+const DOCS_RAPIDOC_JS: &str = include_str!("docs/rapidoc.js");
+
+/// The API reference page, its start-up script and the `RapiDoc` library. The
+/// files hold no data, so they need no token: the page asks for one and sends
+/// it with every call it makes, exactly as the console does.
+fn docs_routes() -> Router {
+    Router::new()
+        .route(
+            "/docs",
+            get(|| async { console("text/html; charset=utf-8", DOCS_HTML) }),
+        )
+        .route(
+            "/docs/boot.js",
+            get(|| async { console("text/javascript; charset=utf-8", DOCS_BOOT_JS) }),
+        )
+        .route(
+            "/docs/rapidoc.js",
+            get(|| async { console("text/javascript; charset=utf-8", DOCS_RAPIDOC_JS) }),
+        )
 }
 
 /// The origins that may call the event collection endpoint from a browser

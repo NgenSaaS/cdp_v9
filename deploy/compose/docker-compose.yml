@@ -79,6 +79,8 @@ services:
       CDP_OIDC_AUDIENCE: ${CDP_OIDC_AUDIENCE:-cdp}
       CDP_OIDC_ROLES_CLAIM: ${CDP_OIDC_ROLES_CLAIM:-roles}
       CDP_OIDC_ROLE_MAP: ${CDP_OIDC_ROLE_MAP:-}
+      # The interactive API reference at /docs; off unless set to 1.
+      CDP_API_DOCS: ${CDP_API_DOCS:-}
     ports: ["${CDP_BIND:-0.0.0.0}:${CDP_API_PORT:-8080}:8080"]
     healthcheck:
       test: ["CMD", "pipeline", "probe", "http://127.0.0.1:8080/readyz"]

@@ -22,6 +22,10 @@ on:
         description: Released image version (ghcr.io/ngensaas/cdp:<version>)
         default: 0.1.0
         required: true
+      api_docs:
+        description: Serve the interactive API reference at /docs (try-it page; off unless ticked)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,6 +41,7 @@ jobs:
     env:
       DOMAIN: ${{ inputs.domain }}
       VERSION: ${{ inputs.version }}
+      API_DOCS: ${{ inputs.api_docs && '1' || '0' }}
       VPS_HOST: ${{ secrets.VPS_HOST }}
       VPS_USER: ${{ secrets.VPS_USER }}
       VPS_PORT: ${{ secrets.VPS_SSH_PORT }}
@@ -93,7 +98,7 @@ jobs:
             cd ~/cdp-deploy && tar xzf bundle.tgz
             mkdir -p /tmp/cdp-stage && cp docker-compose.yml Caddyfile compose.vps.yml vps-install.sh /tmp/cdp-stage/
             read -r GHCR_TOKEN
-            export GHCR_TOKEN GHCR_USER='$GHCR_USER' CDP_DOMAIN='$DOMAIN' CDP_VERSION='$VERSION'
+            export GHCR_TOKEN GHCR_USER='$GHCR_USER' CDP_DOMAIN='$DOMAIN' CDP_VERSION='$VERSION' CDP_API_DOCS='$API_DOCS'
             dir=\${CDP_DIR:-/opt/cdp}
             sudo=''; [ \"\$(id -u)\" -eq 0 ] || sudo=sudo
             \$sudo mkdir -p \"\$dir\" && \$sudo chown \"\$(id -un)\" \"\$dir\"
