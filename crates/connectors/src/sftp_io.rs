@@ -292,8 +292,7 @@ pub fn connect(url: &str, config: &Value) -> Result<Connection, Diagnostic> {
         if let Some(p) = passphrase {
             platform_core::register_secret(p);
         }
-        session
-            .userauth_pubkey_memory(&address.user, None, private_key, passphrase)
+        sign_in_with_key(&session, &address.user, private_key, passphrase)
             .map_err(|e| refused(&e))?;
     } else {
         let password = address
@@ -312,6 +311,32 @@ pub fn connect(url: &str, config: &Value) -> Result<Connection, Diagnostic> {
         _session: session,
         sftp,
     })
+}
+
+/// Key sign-in from memory. ssh2 offers it only where it is built on OpenSSL,
+/// which is every Unix build (the container image included) but not a plain
+/// Windows one; there a password in the url secret still works.
+#[cfg(unix)]
+fn sign_in_with_key(
+    session: &Session,
+    user: &str,
+    private_key: &str,
+    passphrase: Option<&str>,
+) -> Result<(), String> {
+    session
+        .userauth_pubkey_memory(user, None, private_key, passphrase)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+fn sign_in_with_key(
+    session: &Session,
+    user: &str,
+    private_key: &str,
+    passphrase: Option<&str>,
+) -> Result<(), String> {
+    let _ = (session, user, private_key, passphrase);
+    Err("private_key sign-in needs a Linux or macOS build; on this build use a password in the url secret".to_owned())
 }
 
 /// A remote file and the size and time that identify its contents.
