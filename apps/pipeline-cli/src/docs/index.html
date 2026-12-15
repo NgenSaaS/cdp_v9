@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CDP API reference</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #0b0b0b; color: #eee; }
+  #bar { padding: 10px 16px; background: #161616; border-bottom: 1px solid #2a2a2a; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  #warn { background: #5a3b00; color: #ffd98a; padding: 8px 16px; font-size: 13px; }
+  #bar input { width: 340px; max-width: 70vw; padding: 6px 8px; background: #0b0b0b; color: #eee; border: 1px solid #444; border-radius: 4px; }
+  #bar button { padding: 6px 14px; background: #b6f000; color: #111; border: 0; border-radius: 4px; font-weight: 600; cursor: pointer; }
+  #msg { font-size: 13px; color: #ff9d9d; }
+  rapi-doc { display: none; height: calc(100vh - 92px); width: 100%; }
+</style>
+</head>
+<body>
+<div id="warn">This page sends real requests. Calls that change data (POST, PUT, DELETE) change the data of the server you are signed in to.</div>
+<div id="bar">
+  <strong>CDP API reference</strong>
+  <input id="token" type="password" placeholder="Bearer token (CDP_API_TOKEN or an OIDC access token)" autocomplete="off">
+  <button id="load" type="button">Load</button>
+  <span id="msg"></span>
+</div>
+<rapi-doc id="doc" theme="dark" render-style="read" layout="column" show-header="false"
+  allow-server-selection="false" allow-authentication="false" allow-spec-url-load="false"
+  allow-spec-file-load="false" default-schema-tab="schema" schema-style="table"
+  regular-font="system-ui, sans-serif" bg-color="#0b0b0b" primary-color="#b6f000"></rapi-doc>
+<script type="module" src="/docs/rapidoc.js"></script>
+<script type="module" src="/docs/boot.js"></script>
+</body>
+</html>

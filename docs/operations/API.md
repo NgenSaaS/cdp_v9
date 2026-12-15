@@ -55,6 +55,17 @@ pipeline-cli audit --verify                # PLAT-AUDIT-001 names the first entr
 
 `GET /v1/audit?actor=&action=&limit=` (admin) returns the same entries.
 
+## Interactive reference (`/docs`)
+
+An interactive page for developers to read the API and try calls, built on [RapiDoc](https://rapidoc.io) (MIT; the library is bundled in the binary, so the page loads nothing from outside).
+
+- **Off by default.** Set `CDP_API_DOCS=1` (also `true`, `on`, `yes`) on the API and restart it. When it is off, `/docs` does not exist and answers 404 like any unknown path.
+- **Sign-in.** The page holds no data. It asks for a bearer token (`CDP_API_TOKEN` or an OIDC access token), loads `/v1/openapi.json` with it and sends the same token with every call. The token stays in the page's memory only; it is never stored.
+- **Try it.** Every operation has a **TRY** button with the request, status, headers, body and a copy-as-curl tab. A call that is not a GET asks for confirmation first, and cancelling sends nothing.
+- **Same rules as the API.** The roles decide what a try-it call may do. A banner warns that the calls are real, so switch it on for development and QA, and think twice before switching it on where the data matters.
+- **Policy.** The page is served with the console's content security policy (scripts from this origin only).
+- Compose: set `CDP_API_DOCS=1` in `.env`. The VPS deploy workflow has an `api_docs` checkbox.
+
 ## Endpoints
 
 | Method | Path | Same as |
