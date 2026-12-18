@@ -76,12 +76,29 @@ fn names(attribute: &str) -> &'static [&'static str] {
             "street",
             "streetaddress",
             "addr",
+            "line1",
+            "addressline1",
         ],
         "postal_code" => &["postalcode", "postcode", "zip", "zipcode", "pincode", "pin"],
         "city" => &["city", "town", "locality"],
-        "region" => &["region", "state", "province", "county"],
-        "country" => &["country", "countrycode", "nation"],
-        "language" => &["language", "lang", "locale", "preferredlanguage"],
+        "region" => &[
+            "region",
+            "state",
+            "province",
+            "county",
+            "provincecode",
+            "statecode",
+            "stateprovince",
+        ],
+        "country" => &["country", "countrycode", "nation", "countryregion"],
+        "language" => &[
+            "language",
+            "lang",
+            "locale",
+            "preferredlanguage",
+            "preferredlocale",
+            "preferredlocales",
+        ],
         "lifecycle_stage" => &[
             "lifecyclestage",
             "lifecycle",
@@ -117,6 +134,7 @@ fn names(attribute: &str) -> &'static [&'static str] {
             "ltv",
             "clv",
             "totalspend",
+            "totalspent",
             "lifetimespend",
             "totalrevenue",
         ],
@@ -142,6 +160,44 @@ const ID_NAMES: [&str; 8] = [
     "uuid",
 ];
 
+/// Words that say which address, contact or role a column belongs to, not what it holds.
+const QUALIFIERS: [&str; 17] = [
+    "default",
+    "address",
+    "billing",
+    "shipping",
+    "mailing",
+    "home",
+    "work",
+    "primary",
+    "customer",
+    "contact",
+    "user",
+    "personal",
+    "business",
+    "other",
+    "mobile",
+    "main",
+    "residential",
+];
+
+/// Whether `prefix` is made only of qualifier words, in any order.
+fn only_qualifiers(prefix: &str) -> bool {
+    let mut reachable = vec![false; prefix.len() + 1];
+    reachable[0] = true;
+    for i in 0..prefix.len() {
+        if !reachable[i] {
+            continue;
+        }
+        for q in QUALIFIERS {
+            if prefix[i..].starts_with(q) {
+                reachable[i + q.len()] = true;
+            }
+        }
+    }
+    !prefix.is_empty() && reachable[prefix.len()]
+}
+
 fn name_evidence(column: &str, attribute: &str) -> Option<(f64, String)> {
     let c = squash(column);
     let known = names(attribute);
@@ -149,6 +205,17 @@ fn name_evidence(column: &str, attribute: &str) -> Option<(f64, String)> {
         return Some((
             0.6,
             "the column name is a usual name for this attribute".to_owned(),
+        ));
+    }
+    // A known name behind words that only say which one it is ("Default Address City",
+    // "MailingCity", "billing_city"): nearly as good as the name itself.
+    if known
+        .iter()
+        .any(|k| c.len() > k.len() && c.ends_with(k) && only_qualifiers(&c[..c.len() - k.len()]))
+    {
+        return Some((
+            0.5,
+            "the column name is a usual name for this attribute, with a qualifier".to_owned(),
         ));
     }
     // A longer name that ends in or starts with a known one ("billing_city"),
@@ -541,6 +608,192 @@ mod tests {
         );
         assert!(precision >= 0.95, "precision {precision}");
         assert!(recall >= 0.9, "recall {recall}");
+    }
+
+    /// Column names published by other products, with the attribute each one means. The names
+    /// are not mine: Shopify's customer CSV (help.shopify.com, "Importing and exporting
+    /// customer lists"), Mailchimp's export fields (Shopify's Mailchimp import guide and
+    /// Mailchimp's own export API notes) and `HubSpot`'s default contact properties
+    /// (knowledge.hubspot.com, "`HubSpot`'s default contact properties"; developers.hubspot.com
+    /// for the API names), Salesforce's Contact object reference and Stripe's Customer object, all
+    /// read on 2026-12-18. The labels are my reading of what each
+    /// column means, so the labelling is not independent; the names are. Only column names
+    /// are known (no values), so every column is offered as text. Left out because two
+    /// columns mean the same attribute and a link is one to one: Shopify's `Default Address
+    /// Phone` (with `Phone`) and `HubSpot`'s `Country/Region Code` (with `Country/Region`).
+    const PUBLISHED_PRECISION: f64 = 0.95;
+    const PUBLISHED_RECALL: f64 = 0.95;
+
+    #[allow(clippy::too_many_lines)]
+    fn published() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
+        vec![
+            (
+                "Shopify customer CSV",
+                vec![
+                    ("First Name", "first_name"),
+                    ("Last Name", "last_name"),
+                    ("Email", "email"),
+                    ("Accepts Email Marketing", "-"),
+                    ("Default Address Company", "-"),
+                    ("Default Address Address1", "address_line"),
+                    ("Default Address Address2", "-"),
+                    ("Default Address City", "city"),
+                    ("Default Address Province Code", "region"),
+                    ("Default Address Country Code", "country"),
+                    ("Default Address Zip", "postal_code"),
+                    ("Phone", "phone"),
+                    ("Accepts SMS Marketing", "-"),
+                    ("Accepts WhatsApp Marketing", "-"),
+                    ("Total Spent", "lifetime_value"),
+                    ("Total Orders", "-"),
+                    ("Note", "-"),
+                    ("Tax Exempt", "-"),
+                    ("Tags", "-"),
+                ],
+            ),
+            (
+                "Mailchimp audience export",
+                vec![
+                    ("Email Address", "email"),
+                    ("First Name", "first_name"),
+                    ("Last Name", "last_name"),
+                    ("Phone Number", "phone"),
+                    ("Address", "address_line"),
+                    ("Company", "-"),
+                    ("MEMBER_RATING", "-"),
+                    ("OPTIN_TIME", "-"),
+                    ("OPTIN_IP", "-"),
+                    ("CONFIRM_TIME", "-"),
+                    ("CONFIRM_IP", "-"),
+                    ("LATITUDE", "-"),
+                    ("LONGITUDE", "-"),
+                    ("GMTOFF", "-"),
+                    ("DSTOFF", "-"),
+                    ("TIMEZONE", "-"),
+                    ("CC", "country"),
+                    ("REGION", "region"),
+                    ("LEID", "-"),
+                    ("EUID", "-"),
+                ],
+            ),
+            (
+                "HubSpot contact properties (labels)",
+                vec![
+                    ("First Name", "first_name"),
+                    ("Last Name", "last_name"),
+                    ("Email", "email"),
+                    ("Phone Number", "phone"),
+                    ("Company name", "-"),
+                    ("City", "city"),
+                    ("Country/Region", "country"),
+                    ("Lifecycle stage", "lifecycle_stage"),
+                    ("First conversion date", "-"),
+                    ("Annual revenue", "-"),
+                    ("Last engagement date", "-"),
+                    ("Number of sales activities", "-"),
+                ],
+            ),
+            (
+                "Salesforce Contact API names",
+                vec![
+                    ("FirstName", "first_name"),
+                    ("LastName", "last_name"),
+                    ("Email", "email"),
+                    ("MobilePhone", "phone"),
+                    ("Birthdate", "birth_date"),
+                    ("LeadSource", "acquisition_channel"),
+                    ("MailingStreet", "address_line"),
+                    ("MailingCity", "city"),
+                    ("MailingState", "region"),
+                    ("MailingPostalCode", "postal_code"),
+                    ("MailingCountry", "country"),
+                    ("Department", "-"),
+                    ("AssistantName", "-"),
+                    ("AccountId", "-"),
+                    ("CreatedDate", "-"),
+                    ("LastModifiedDate", "-"),
+                    ("Title", "-"),
+                ],
+            ),
+            (
+                "Stripe Customer object attributes",
+                vec![
+                    ("email", "email"),
+                    ("name", "-"),
+                    ("phone", "phone"),
+                    ("address.line1", "address_line"),
+                    ("address.line2", "-"),
+                    ("address.city", "city"),
+                    ("address.state", "region"),
+                    ("address.postal_code", "postal_code"),
+                    ("address.country", "country"),
+                    ("preferred_locales", "language"),
+                    ("balance", "-"),
+                    ("created", "-"),
+                    ("currency", "-"),
+                    ("description", "-"),
+                    ("delinquent", "-"),
+                    ("tax_exempt", "-"),
+                ],
+            ),
+            (
+                "HubSpot contact properties (API names)",
+                vec![
+                    ("firstname", "first_name"),
+                    ("lastname", "last_name"),
+                    ("email", "email"),
+                    ("lifecyclestage", "lifecycle_stage"),
+                ],
+            ),
+        ]
+    }
+
+    /// Names published by other products: how the suggester does on columns it was not written
+    /// against. The first run, before anything was changed for it: precision 1.00 (nothing
+    /// wrong), recall 0.57 (27 of 47 columns found; 20 of 28 on the Shopify, Mailchimp and
+    /// `HubSpot` label sets, 7 of 19 on the Salesforce and Stripe sets). The misses were names
+    /// with a qualifier in front (`Default Address City`, `MailingCity`, `address.city`) and a
+    /// few names the list lacked. The suggester was then changed for those (qualifier words, a
+    /// few names), using all five sets, so the numbers after (recall 0.98) are measured on data
+    /// that was used for the change; only the first run is out of sample. What it still
+    /// misses: `CC` (country code).
+    #[test]
+    fn it_is_measured_on_column_names_other_products_publish() {
+        let (mut right, mut wrong, mut missed) = (0_u32, 0_u32, 0_u32);
+        for (set, truth) in published() {
+            let columns: Vec<Column> = truth
+                .iter()
+                .map(|(name, _)| col(name, "text", &[]))
+                .collect();
+            let out = suggest(&columns);
+            for (column, expected) in &truth {
+                let got = out["links"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|l| l["column"] == *column)
+                    .map_or("-", |l| l["attribute"].as_str().unwrap());
+                match (got == *expected, *expected == "-") {
+                    (true, false) => right += 1,
+                    (true, true) => {}
+                    (false, _) if got == "-" => {
+                        eprintln!("missed [{set}]: {column}, expected {expected}");
+                        missed += 1;
+                    }
+                    (false, _) => {
+                        eprintln!("wrong [{set}]: {column} -> {got}, expected {expected}");
+                        wrong += 1;
+                    }
+                }
+            }
+        }
+        let precision = f64::from(right) / f64::from((right + wrong).max(1));
+        let recall = f64::from(right) / f64::from((right + wrong + missed).max(1));
+        eprintln!(
+            "published names: right={right} wrong={wrong} missed={missed} precision={precision:.2} recall={recall:.2}"
+        );
+        assert!(precision >= PUBLISHED_PRECISION, "precision {precision}");
+        assert!(recall >= PUBLISHED_RECALL, "recall {recall}");
     }
 
     #[test]
