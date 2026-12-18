@@ -290,6 +290,24 @@ fn an_sftp_file_is_planned_run_and_landed_and_is_loaded_in_full() {
                          "path": format!("{directory}/people.csv") });
     let got = plan_and_run(&a, &pg, &schema, "drop", "sftp", &config, &json!({}));
     assert_eq!(got, expected());
+    // A file whose name does not say its format is refused until the source names one.
+    call(
+        &a,
+        "PUT",
+        "/v1/sources/odd?workspace=acme",
+        Some(
+            &json!({ "connector": "sftp", "config": { "url": "secret://env/CDP_IT_SFTP_URL",
+                     "host_key": host_key, "path": format!("{directory}/people.dat") } }),
+        ),
+    );
+    let (status, refused) = call(
+        &a,
+        "POST",
+        "/v1/sources/odd/ingestion/plan?workspace=acme",
+        Some(&json!({ "id_column": "id", "mapping": { "first_name": "fn" } })),
+    );
+    assert_eq!(status, 422, "{refused}");
+    assert!(refused.to_string().contains("file format"), "{refused}");
     // A file is loaded in full.
     let (status, refused) = call(
         &a,

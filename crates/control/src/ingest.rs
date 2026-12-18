@@ -164,6 +164,35 @@ pub fn ingest_pipeline(
     // stored watermark (the engine keeps it with the pipeline's checkpoint) and merges them
     // by profile id, so a changed row replaces its earlier copy (E19-2).
     let mut source_config = source.config.clone();
+    // An SFTP source reads files of one named format; the extension names it when the source
+    // does not.
+    if source.connector == "sftp" && source_config.get("format").is_none() {
+        let path = source
+            .config
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let format = match path
+            .rsplit('.')
+            .next()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("csv") => Some("csv"),
+            Some("json" | "jsonl" | "ndjson") => Some("json"),
+            Some("parquet") => Some("parquet"),
+            Some("xlsx" | "xls") => Some("excel"),
+            _ => None,
+        };
+        match format {
+            Some(format) => source_config["format"] = json!(format),
+            None => {
+                return Err(vec![invalid(
+                    "format: name the file format (csv, json, excel, parquet or fixed_width) in the source's configuration; the file name does not say",
+                )]);
+            }
+        }
+    }
     let mut sink_config = json!({
         "url": format!("secret://{landing_secret}"),
         "table": landing_table_name,
