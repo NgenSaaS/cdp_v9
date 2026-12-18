@@ -409,6 +409,102 @@ fn quote_table(name: &str, path: &str) -> Result<String, Diagnostic> {
     Ok(parts.iter().map(|p| quote(p)).collect::<Vec<_>>().join("."))
 }
 
+/// The most catalog rows one discovery reads.
+pub const CATALOG_LIMIT: usize = 20_000;
+
+/// A schema name for a catalog filter: letters, digits and a few separators, so it can sit in
+/// a quoted literal without a parameter (the batch protocol used here takes none).
+fn plain_schema(name: &str) -> bool {
+    name.len() <= 128
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '-' | ' '))
+}
+
+impl Connection {
+    /// The tables, views and columns the account can see, system schemas left out, as
+    /// `(schema, table, kind, column, type, nullable)`. `schema` narrows it, `""` is all of
+    /// them. No row of any table is read.
+    ///
+    /// # Errors
+    /// `PLAT-MS-002` with the server's message; `PLAT-MS-001` for a schema name with other
+    /// characters than letters, digits, `_`, `$`, `-` and space.
+    pub fn catalog(
+        &mut self,
+        schema: &str,
+    ) -> Result<Vec<crate::mysql_io::CatalogColumn>, Diagnostic> {
+        if !plain_schema(schema) {
+            return Err(connector_error(
+                "PLAT-MS-001",
+                "schema: letters, digits, '_', '$', '-' and spaces only",
+            ));
+        }
+        let rows = self.query_text(&format!(
+            "SELECT TOP {CATALOG_LIMIT} c.TABLE_SCHEMA, c.TABLE_NAME, t.TABLE_TYPE, c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE \
+             FROM INFORMATION_SCHEMA.COLUMNS c \
+             JOIN INFORMATION_SCHEMA.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME \
+             WHERE c.TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA') AND ('{schema}' = '' OR c.TABLE_SCHEMA = '{schema}') \
+             ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION"
+        ))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let cell = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
+                crate::mysql_io::CatalogColumn {
+                    schema: cell(0),
+                    table: cell(1),
+                    kind: cell(2).to_lowercase(),
+                    column: cell(3),
+                    data_type: cell(4),
+                    nullable: cell(5) == "YES",
+                }
+            })
+            .collect())
+    }
+
+    /// Up to `limit` rows of the named columns of `table`, every cell as text, for the shape
+    /// samples of schema discovery (E18-3).
+    ///
+    /// # Errors
+    /// `PLAT-MS-002` with the server's message.
+    pub fn sample(
+        &mut self,
+        table: &str,
+        columns: &[String],
+        limit: usize,
+    ) -> Result<Vec<Vec<Option<String>>>, Diagnostic> {
+        let select: Vec<String> = columns
+            .iter()
+            .map(|c| format!("CAST({} AS NVARCHAR(4000))", quote(c)))
+            .collect();
+        self.query_text(&format!(
+            "SELECT TOP {limit} {} FROM {}",
+            select.join(", "),
+            quote_table(table, "config.table")?
+        ))
+        .map_err(|d| d.with_remediation("grant the account SELECT on the table"))
+    }
+
+    /// What a connection test checks after it has connected: the catalog can be read and, when
+    /// a table is named, that the account can select from it. Nothing is returned from it.
+    ///
+    /// # Errors
+    /// `PLAT-MS-002` with the server's message.
+    pub fn read_check(&mut self, table: Option<&str>) -> Result<String, Diagnostic> {
+        self.query_text("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES")
+            .map_err(|d| d.with_remediation("grant the account access to the catalog"))?;
+        let Some(table) = table else {
+            return Ok("catalog readable (no table configured)".to_owned());
+        };
+        self.query_text(&format!(
+            "SELECT TOP 0 * FROM {}",
+            quote_table(table, "config.table")?
+        ))
+        .map_err(|d| d.with_remediation("grant the account SELECT on what the source reads"))?;
+        Ok(format!("table {table} readable"))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MsType {
     Int,

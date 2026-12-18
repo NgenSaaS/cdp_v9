@@ -2345,6 +2345,10 @@ struct SourceParams {
     workspace: Option<String>,
     /// Schema discovery: only this database schema.
     schema: Option<String>,
+    /// Schema discovery: the table to give shape samples for.
+    table: Option<String>,
+    /// Schema discovery: how many sample rows (shapes, never values), at most 5.
+    samples: Option<usize>,
     /// Mapping: this version instead of the latest.
     version: Option<i32>,
     /// Ingestion promote: resolve rows into clusters (ADR-0014).
@@ -2603,7 +2607,7 @@ async fn source_schema(
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
     let state2 = state.clone();
-    let schema = params.schema;
+    let (schema, table, samples) = (params.schema, params.table, params.samples);
     let (found, detail) = blocking({
         let name = name.clone();
         move || {
@@ -2612,9 +2616,13 @@ async fn source_schema(
                 .with(|c| c.source(&workspace, &name))
                 .map_err(ApiError::from)?
                 .ok_or_else(|| no_source(&name))?;
-            let found = crate::sources::discover(
+            let found = crate::sources::discover_with(
                 &source,
-                schema.as_deref(),
+                &crate::sources::Discovery {
+                    schema: schema.as_deref(),
+                    table: table.as_deref(),
+                    samples: samples.unwrap_or(0),
+                },
                 &connectors::secrets::PlatformSecrets::from_env(),
             )?;
             Ok((found, format!("{workspace}/{name}")))

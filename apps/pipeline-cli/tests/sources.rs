@@ -176,6 +176,44 @@ fn a_source_is_registered_tested_read_and_removed() {
     assert_eq!(mine["columns"][1]["name"], "email");
     assert_eq!(mine["columns"][1]["nullable"], true);
 
+    // Samples of one table: the shape of each value, never the value.
+    sql(
+        &url,
+        &format!("INSERT INTO public.{table} VALUES (7, 'Ada.Lovelace@Example.test'), (8, NULL)"),
+    );
+    let (status, sampled) = call(
+        a,
+        "GET",
+        &format!(
+            "/v1/sources/crm/schema?workspace=acme&schema=public&table=public.{table}&samples=3"
+        ),
+        None,
+    );
+    assert_eq!(status, 200, "{sampled}");
+    assert_eq!(
+        sampled["tables"].as_array().unwrap().len(),
+        1,
+        "only the named table"
+    );
+    assert_eq!(
+        sampled["tables"][0]["columns"][0]["samples"],
+        json!(["9", "9"]),
+        "{sampled}"
+    );
+    assert_eq!(
+        sampled["tables"][0]["columns"][1]["samples"],
+        json!(["Aaa.Aaaaaaaa@Aaaaaaa.aaa"]),
+        "a NULL is not a sample: {sampled}"
+    );
+    assert!(!sampled.to_string().contains("Lovelace"));
+    let (status, nope) = call(
+        a,
+        "GET",
+        "/v1/sources/crm/schema?workspace=acme&table=public.no_such_table&samples=3",
+        None,
+    );
+    assert_eq!(status, 422, "{nope}");
+
     // Failures say which step and what to do.
     let put = |name: &str, config: &Value| {
         let (s, _) = call(
@@ -1150,6 +1188,27 @@ fn a_csv_source_is_discovered_inside_the_file_root_only() {
     assert!(
         !found.to_string().contains("Ada"),
         "no cell value is returned: {found}"
+    );
+    // Samples are shapes, never values: letters, digits and punctuation kept as they are.
+    let (status, sampled) = call(
+        &a,
+        "GET",
+        "/v1/sources/people/schema?workspace=acme&samples=2",
+        None,
+    );
+    assert_eq!(status, 200, "{sampled}");
+    let columns = &sampled["tables"][0]["columns"];
+    assert_eq!(columns[1]["samples"], json!(["Aaa", "Aaa"]), "{sampled}");
+    assert_eq!(columns[3]["samples"], json!(["9999-99-99", "9999-99-99"]));
+    assert_eq!(
+        columns[5]["samples"],
+        json!(["9999-99-99A99:99:99A"]),
+        "an empty cell is not a sample"
+    );
+    assert!(!sampled.to_string().contains("Ada") && !sampled.to_string().contains("Bob"));
+    assert!(
+        found["tables"][0]["columns"][1].get("samples").is_none(),
+        "no samples unless asked"
     );
     // A file outside the root is not read, and says nothing about its content.
     assert_eq!(put("outside", "/etc/passwd").0, 201);
