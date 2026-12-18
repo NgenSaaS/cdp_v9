@@ -6,6 +6,7 @@ pub mod cloud_secrets;
 pub mod csv;
 pub mod dataset;
 pub mod debezium;
+pub mod delta;
 pub mod evolve;
 pub mod extensions;
 pub mod file_connectors;
@@ -62,6 +63,7 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(sftp::SftpConnector))?;
     registry.register(Arc::new(api_source::ApiConnector))?;
     registry.register(Arc::new(parquet::ParquetConnector))?;
+    registry.register(Arc::new(delta::DeltaConnector))?;
     registry.register(Arc::new(file_connectors::ExcelConnector))?;
     registry.register(Arc::new(file_connectors::FixedWidthConnector))?;
     Ok(registry)

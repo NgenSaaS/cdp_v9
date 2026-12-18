@@ -105,6 +105,19 @@ services:
       timeout: 3s
       retries: 40
 
+  # Optional second S3-compatible store (Apache-2.0, written in Rust), for checking that the
+  # object-store connectors do not depend on one vendor. Not part of the `it` profile:
+  #   docker compose --profile rustfs up -d rustfs
+  #   CDP_IT_RUSTFS_ENDPOINT=http://localhost:59100 cargo test --features it --test remote_ingestion
+  # Its keys are the test keys the object-store tests already use. Not yet run in CI.
+  rustfs:
+    profiles: [rustfs]
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: cdp
+      RUSTFS_SECRET_KEY: cdp-secret
+    ports: ["59100:9000"]
+
   nats:
     profiles: [it]
     image: nats:2.11-alpine

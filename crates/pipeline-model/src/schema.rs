@@ -288,6 +288,10 @@ fn sources() -> Map<String, Value> {
         file_source(&[("columns", names("Columns to read."))]),
     );
     out.insert(
+        "delta".into(),
+        file_source(&[("columns", names("Columns to read."))]),
+    );
+    out.insert(
         "fixed_width".into(),
         file_source(&[
             ("skip_lines", json!({ "type": "integer", "minimum": 0, "description": "Lines to skip first." })),

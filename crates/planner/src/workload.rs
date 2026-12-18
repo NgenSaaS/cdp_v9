@@ -56,7 +56,15 @@ pub struct WorkloadInput<'a> {
     pub operators: &'a [PlannedOperator],
 }
 
-const FILE_CONNECTORS: [&str; 6] = ["csv", "json", "excel", "parquet", "fixed_width", "sftp"];
+const FILE_CONNECTORS: [&str; 7] = [
+    "csv",
+    "json",
+    "excel",
+    "parquet",
+    "delta",
+    "fixed_width",
+    "sftp",
+];
 
 /// What the classifier found, for the traits.
 #[derive(Clone, Copy)]

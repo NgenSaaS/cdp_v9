@@ -412,11 +412,12 @@ fn validate_lean_runtime(p: &Pipeline, options: ValidationOptions, out: &mut Vec
             | "kafka"
             | "excel"
             | "parquet"
+            | "delta"
             | "fixed_width"
     ) {
         out.push(Diagnostic::invalid(
             "spec.source.connector",
-            "lean runtime supports csv, json, excel, parquet, fixed_width, postgresql, mysql, sqlserver, odbc, sftp, api, nats, kafka or postgresql_cdc sources",
+            "lean runtime supports csv, json, excel, parquet, delta, fixed_width, postgresql, mysql, sqlserver, odbc, sftp, api, nats, kafka or postgresql_cdc sources",
         ));
     }
     if !matches!(

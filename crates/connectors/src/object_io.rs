@@ -317,6 +317,38 @@ pub fn fetch(url: &str, config: &Value) -> Result<Fetched, Diagnostic> {
     })
 }
 
+/// Downloads exactly the objects the URLs name (no wildcards), in the order given.
+///
+/// # Errors
+/// Returns a configuration or transfer diagnostic.
+pub fn fetch_urls(urls: &[String], config: &Value) -> Result<Fetched, Diagnostic> {
+    let mut fetched = Fetched {
+        urls: Vec::with_capacity(urls.len()),
+        files: Vec::with_capacity(urls.len()),
+    };
+    let Some(first) = urls.first() else {
+        return Ok(fetched);
+    };
+    let (store, _) = store(first, config)?;
+    let dir = staging(first, config);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        error(
+            "PLAT-OBJ-004",
+            format!("cannot create the staging folder: {e}"),
+        )
+    })?;
+    let runtime = runtime()?;
+    for (index, url) in urls.iter().enumerate() {
+        let location = parse(url)?;
+        let name = location.key.rsplit('/').next().unwrap_or(&location.key);
+        let target = dir.join(format!("{index:05}-{name}"));
+        runtime.block_on(download(store.as_ref(), &location.key, &target))?;
+        fetched.urls.push(url.clone());
+        fetched.files.push(target);
+    }
+    Ok(fetched)
+}
+
 /// Moves the objects into `directory`, a URL in the same bucket or
 /// container. A name already there gets the run id appended.
 ///

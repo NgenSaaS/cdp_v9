@@ -115,6 +115,8 @@ fn plan_and_run(
         .current_dir(&dir)
         .env("CDP_SECRET_LANDING", pg)
         .envs(std::env::vars().filter(|(k, _)| k.starts_with("CDP_IT_")))
+        .env("CDP_IT_S3_KEY", "cdp")
+        .env("CDP_IT_S3_SECRET", "cdp-secret")
         .output()
         .unwrap();
     assert!(
@@ -327,4 +329,105 @@ fn an_sftp_file_is_planned_run_and_landed_and_is_loaded_in_full() {
         .0
         .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
+}
+
+/// Creates a bucket; the test stores accept anonymous bucket creation.
+fn create_bucket(endpoint: &str, bucket: &str) {
+    use std::io::{Read, Write};
+    let authority = endpoint.trim_start_matches("http://").trim_end_matches('/');
+    let mut stream = std::net::TcpStream::connect(authority).unwrap();
+    write!(
+        stream,
+        "PUT /{bucket} HTTP/1.1\r\nHost: {authority}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(
+        response.starts_with("HTTP/1.1 200") || response.contains("BucketAlreadyOwnedByYou"),
+        "{response}"
+    );
+}
+
+/// The S3-compatible stores the test runs against: the CI store, and `RustFS` when its
+/// optional profile is up (`CDP_IT_RUSTFS_ENDPOINT`).
+fn object_endpoints() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for (label, var) in [
+        ("s3", "CDP_IT_S3_ENDPOINT"),
+        ("rustfs", "CDP_IT_RUSTFS_ENDPOINT"),
+    ] {
+        if let Some(endpoint) = std::env::var(var).ok().filter(|u| !u.is_empty()) {
+            found.push((label.to_owned(), endpoint));
+        }
+    }
+    found
+}
+
+#[test]
+fn an_object_store_file_is_planned_run_and_landed_and_a_literal_key_is_refused() {
+    let Some(pg) = required("CDP_IT_PG_URL") else {
+        return;
+    };
+    let stores = object_endpoints();
+    if stores.is_empty() {
+        required("CDP_IT_S3_ENDPOINT");
+        return;
+    }
+    for (label, endpoint) in stores {
+        let id = std::process::id();
+        let bucket = format!("cdp-ing-{label}-{id}");
+        create_bucket(&endpoint, &bucket);
+        let literal = json!({ "storage": { "aws_endpoint": endpoint, "aws_region": "us-east-1",
+            "aws_access_key_id": "cdp", "aws_secret_access_key": "cdp-secret" } });
+        connectors::object_io::put(
+            &format!("s3://{bucket}/in/people.csv"),
+            &literal,
+            b"id,fn,city\n1,Ada,london\n2,Bo,oslo\n".to_vec(),
+        )
+        .unwrap();
+        let schema = unique(&format!("cdp_it_ri_{label}"));
+        let (mut child, a) = serve(&pg, &schema);
+        let config = json!({ "path": format!("s3://{bucket}/in/people.csv"), "storage": {
+            "aws_endpoint": endpoint, "aws_region": "us-east-1",
+            "aws_access_key_id": "secret://env/CDP_IT_S3_KEY",
+            "aws_secret_access_key": "secret://env/CDP_IT_S3_SECRET" } });
+        let name = format!("lake_{label}");
+        let got = plan_and_run(&a, &pg, &schema, &name, "csv", &config, &json!({}));
+        assert_eq!(got, expected(), "{label}");
+        // A key written into the source is refused, either when the source is saved or when
+        // the plan would store and show it; the value is never echoed.
+        let (saved, saved_body) = call(
+            &a,
+            "PUT",
+            "/v1/sources/leaky?workspace=acme",
+            Some(&json!({ "connector": "csv", "config": {
+                "path": format!("s3://{bucket}/in/people.csv"), "storage": literal["storage"] } })),
+        );
+        let refused = if saved == 201 {
+            let (status, refused) = call(
+                &a,
+                "POST",
+                "/v1/sources/leaky/ingestion/plan?workspace=acme",
+                Some(&json!({ "id_column": "id", "mapping": { "first_name": "fn" } })),
+            );
+            assert_eq!(status, 422, "{refused}");
+            assert!(
+                refused.to_string().contains("secret reference"),
+                "{refused}"
+            );
+            refused
+        } else {
+            assert_eq!(saved, 422, "{saved_body}");
+            saved_body
+        };
+        assert!(!refused.to_string().contains("cdp-secret"), "{refused}");
+        let _ = child.kill();
+        let _ = child.wait();
+        connectors::pg::connect(&pg, &Value::Null)
+            .unwrap()
+            .0
+            .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+            .unwrap();
+    }
 }

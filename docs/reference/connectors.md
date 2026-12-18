@@ -42,6 +42,22 @@ Each connector names its conformance tests. Every database connector runs the sh
   - `crates/connectors/src/files.rs::csv_malformed_policies`
   - `apps/pipeline-cli/tests/file_feeds.rs::wildcard_csv_feed_loads_then_archives_and_mismatched_files_are_named`
 
+## `delta`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | latest version only; partitioned tables, deletion vectors, column mapping and logs without commit 0 are refused |
+| write | no | — | source only |
+
+- **Configuration schema:** `delta/v1`; secret references: none.
+- **State:** none: a run reads the latest version.
+- **Retries:** caller-managed; a table is read from a snapshot of its log.
+- **Limitations:**
+  - source only, latest version
+- **Conformance tests:**
+  - `crates/connectors/src/delta.rs::the_active_files_are_the_added_ones_minus_the_removed`
+  - `apps/pipeline-cli/tests/delta.rs::a_delta_table_loads_only_its_current_files_and_refuses_what_it_would_misread`
+
 ## `excel`
 
 | Capability | Supported | Parameters | Limitations |

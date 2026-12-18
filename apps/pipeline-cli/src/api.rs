@@ -4257,9 +4257,12 @@ async fn plan_ingestion(
             // A file source reads only under the file root, and the pipeline names the file by
             // its canonical path (E19-1).
             let mut source = source;
-            if matches!(source.connector.as_str(), "csv" | "parquet")
+            // An object-store URL (s3://, gs://, az://) is read through the store's own
+            // credentials, so it has no local root to stay under.
+            if matches!(source.connector.as_str(), "csv" | "parquet" | "delta")
                 && let Some(path) = source.config.get("path").and_then(Value::as_str)
                 && !path.starts_with("secret://")
+                && !connectors::formats::is_object_url(path)
             {
                 source.config["path"] = json!(
                     crate::sources::allowed_file(path).map_err(ApiError::from)?
