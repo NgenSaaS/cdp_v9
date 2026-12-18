@@ -395,25 +395,32 @@ fn an_object_store_file_is_planned_run_and_landed_and_a_literal_key_is_refused()
         let name = format!("lake_{label}");
         let got = plan_and_run(&a, &pg, &schema, &name, "csv", &config, &json!({}));
         assert_eq!(got, expected(), "{label}");
-        // A key written into the source is refused: the plan would store and show it.
-        call(
+        // A key written into the source is refused, either when the source is saved or when
+        // the plan would store and show it; the value is never echoed.
+        let (saved, saved_body) = call(
             &a,
             "PUT",
             "/v1/sources/leaky?workspace=acme",
             Some(&json!({ "connector": "csv", "config": {
                 "path": format!("s3://{bucket}/in/people.csv"), "storage": literal["storage"] } })),
         );
-        let (status, refused) = call(
-            &a,
-            "POST",
-            "/v1/sources/leaky/ingestion/plan?workspace=acme",
-            Some(&json!({ "id_column": "id", "mapping": { "first_name": "fn" } })),
-        );
-        assert_eq!(status, 422, "{refused}");
-        assert!(
-            refused.to_string().contains("secret reference"),
-            "{refused}"
-        );
+        let refused = if saved == 201 {
+            let (status, refused) = call(
+                &a,
+                "POST",
+                "/v1/sources/leaky/ingestion/plan?workspace=acme",
+                Some(&json!({ "id_column": "id", "mapping": { "first_name": "fn" } })),
+            );
+            assert_eq!(status, 422, "{refused}");
+            assert!(
+                refused.to_string().contains("secret reference"),
+                "{refused}"
+            );
+            refused
+        } else {
+            assert_eq!(saved, 422, "{saved_body}");
+            saved_body
+        };
         assert!(!refused.to_string().contains("cdp-secret"), "{refused}");
         let _ = child.kill();
         let _ = child.wait();
