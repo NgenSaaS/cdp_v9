@@ -111,3 +111,14 @@ You gave the size on 18 Dec. Reading it against the scenarios:
 - Mark an item done on a smaller run than the story asks for. A run that did not fit is reported as
   what it was.
 - Put a credential in a workflow input, a scenario file or a log.
+
+## Update, 18 Dec: run in a Codespace
+
+On the founder's suggestion the three runs use GitHub Codespaces on the personal free plan (120
+core-hours a month) instead of the stage VPS, so the QA stack is never at risk and the runs get 8 or
+16 cores, not 1. The `stage-bench` workflow is not needed: the runs are `deploy/bench/run_e23_7.sh`,
+`run_e19_8.sh` and `run_e21_10.sh`, started by hand (README in that folder). Machine sizes (8-core
+32 GB with a 64 GB disk, 16-core 64 GB with 128 GB) are from the founder's list of Codespaces
+configurations. Estimated use: about 52 core-hours for E23-7 and E19-8, E21-10 at 5M about 24, E21-10 at
+10M on 16 cores 32 to 64; the full 10M fits in a month's quota on its own. The VPS section above no
+longer applies to these runs.

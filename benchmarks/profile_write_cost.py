@@ -23,11 +23,17 @@ def attrs(i):
     return {'city': f'city{i % 500}', 'country': ['NO', 'IN', 'GB', 'DE'][i % 4],
             'lifecycle_stage': ['new', 'active', 'lapsed'][i % 3], 'lifetime_value': i % 5000}
 
-def measure(label, ids, n):
-    ts = [call('PUT', f'/v1/customers/{pid}', {'attributes': attrs(i + 7)}) for i, pid in enumerate(ids[:n])]
-    print(f'{label:46s} n={n} p50={pct(ts, .5):6.1f} p95={pct(ts, .95):6.1f} mean={statistics.mean(ts):6.1f} ms  ~{1000 / statistics.mean(ts):5.0f} writes/s', flush=True)
+WRITERS = int(sys.argv[3]) if len(sys.argv) > 3 else 1
 
-n = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
+def measure(label, ids, n):
+    from concurrent.futures import ThreadPoolExecutor
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(WRITERS) as pool:
+        ts = list(pool.map(lambda x: call('PUT', f'/v1/customers/{x[1]}', {'attributes': attrs(x[0] + 7)}), enumerate(ids[:n])))
+    wall = time.perf_counter() - t0
+    print(f'{label:46s} writers={WRITERS} n={n} p50={pct(ts, .5):6.1f} p95={pct(ts, .95):6.1f} mean={statistics.mean(ts):6.1f} ms  {n / wall:6.0f} writes/s overall', flush=True)
+
+n = int(sys.argv[1]) if len(sys.argv) > 1 else 1000   # writes per level; argv[3] = concurrent writers
 base = int(sys.argv[2]) if len(sys.argv) > 2 else 1
 done = []
 for level in LEVELS:
