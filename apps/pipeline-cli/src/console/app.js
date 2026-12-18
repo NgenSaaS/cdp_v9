@@ -26,6 +26,65 @@ let timer = null;
   });
 })();
 
+// Force-directed layout for the identity graph. Linked nodes pull together, every pair of nodes
+// pushes apart, and the pinned node (the current profile) stays at the origin. It starts from a
+// circle in the order given and runs a fixed number of steps, so the same graph always lays out
+// the same way, and a last pass keeps every pair at least MIN apart. Returns a Map of id to [x, y].
+function forceLayout(nodes, edges, pinnedId) {
+  const n = nodes.length, K = 90, MIN = 46, STEPS = 250;
+  const out = new Map();
+  if (!n) return out;
+  const index = new Map(nodes.map((nd, i) => [nd.id, i]));
+  const pin = pinnedId != null && index.has(pinnedId) ? index.get(pinnedId) : -1;
+  const x = new Float64Array(n), y = new Float64Array(n);
+  const radius = K * Math.max(1.5, Math.sqrt(n) / 1.5);
+  nodes.forEach((nd, i) => {
+    const angle = (2 * Math.PI * i) / n, r = radius * (1 + 0.12 * (i % 3));
+    x[i] = i === pin ? 0 : r * Math.cos(angle);
+    y[i] = i === pin ? 0 : r * Math.sin(angle);
+  });
+  const links = [];
+  for (const e of edges) if (index.has(e.from) && index.has(e.to)) links.push([index.get(e.from), index.get(e.to)]);
+  const dx = new Float64Array(n), dy = new Float64Array(n);
+  for (let step = 0; step < STEPS; step++) {
+    dx.fill(0); dy.fill(0);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      let ex = x[i] - x[j], ey = y[i] - y[j], d = Math.hypot(ex, ey);
+      if (d < 0.01) { ex = 0.01 * (1 + (i % 5)); ey = 0.01 * (1 + (j % 7)); d = Math.hypot(ex, ey); }
+      const f = (K * K) / d;
+      dx[i] += (ex / d) * f; dy[i] += (ey / d) * f; dx[j] -= (ex / d) * f; dy[j] -= (ey / d) * f;
+    }
+    for (const [a, b] of links) {
+      const ex = x[a] - x[b], ey = y[a] - y[b], d = Math.max(Math.hypot(ex, ey), 0.01);
+      const f = (d * d) / K;
+      dx[a] -= (ex / d) * f; dy[a] -= (ey / d) * f; dx[b] += (ex / d) * f; dy[b] += (ey / d) * f;
+    }
+    const heat = K * (1 - step / STEPS) + 0.5;
+    for (let i = 0; i < n; i++) {
+      if (i === pin) continue;
+      dx[i] -= x[i] * 0.5; dy[i] -= y[i] * 0.5; // a weak pull to the middle keeps separate parts together
+      const d = Math.hypot(dx[i], dy[i]);
+      if (d > 0) { const m = Math.min(d, heat) / d; x[i] += dx[i] * m; y[i] += dy[i] * m; }
+    }
+  }
+  for (let pass = 0; pass < 60; pass++) {
+    let moved = false;
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      let ex = x[i] - x[j], ey = y[i] - y[j], d = Math.hypot(ex, ey);
+      if (d >= MIN) continue;
+      if (d < 0.01) { ex = Math.cos(i + 1); ey = Math.sin(j + 1); d = 1; }
+      const push = (MIN - d) / 2 + 0.01, ux = ex / d, uy = ey / d;
+      if (i !== pin && j !== pin) { x[i] += ux * push; y[i] += uy * push; x[j] -= ux * push; y[j] -= uy * push; }
+      else if (i === pin) { x[j] -= ux * push * 2; y[j] -= uy * push * 2; }
+      else { x[i] += ux * push * 2; y[i] += uy * push * 2; }
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  nodes.forEach((nd, i) => out.set(nd.id, [x[i], y[i]]));
+  return out;
+}
+
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -1164,23 +1223,20 @@ async function customer360(id) {
       }
       detail.replaceChildren(...parts);
     };
-    // The profile sits in the middle; records and absorbed profiles sit on rings around it. A
-    // ring holds 16 nodes and the next one 12 more, so a graph of 200 nodes stays readable and
-    // the view box grows with the outer ring.
-    const others = g.nodes.filter((nd) => nd.type !== 'profile');
-    const rings = [];
-    for (let i = 0, cap = 16; i < others.length; i += cap, cap += 12) rings.push(others.slice(i, i + cap));
-    const R = 135, step = 70;
-    const outer = R + step * Math.max(0, rings.length - 1);
-    const W = Math.max(640, 2 * (outer * 1.5 + 90)), H = Math.max(360, 2 * (outer + 60)), cx = W / 2, cy = H / 2;
+    // Linked nodes pull together and every node pushes the others away (forceLayout), so a
+    // chain of merges sits in a group instead of being scattered round a ring. The view box is
+    // the layout's bounding box plus room for the labels.
+    const profileNode = g.nodes.find((nd) => nd.type === 'profile');
+    const laid = forceLayout(g.nodes, g.edges, profileNode ? profileNode.id : null);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [px, py] of laid.values()) { x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py); }
+    if (!laid.size) { x0 = x1 = y0 = y1 = 0; }
+    const W = Math.max(640, x1 - x0 + 2 * 110), H = Math.max(360, y1 - y0 + 2 * 70);
+    const cx = W / 2 - (x0 + x1) / 2, cy = H / 2 - (y0 + y1) / 2;
+    const rings = { length: g.nodes.length > 17 ? 2 : 1 };
     const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%', style: 'max-height:' + (rings.length > 1 ? 560 : 360) + 'px', role: 'img', 'aria-label': 'Identity graph of this customer' });
     const at = {};
-    for (const nd of g.nodes) if (nd.type === 'profile') at[nd.id] = [cx, cy];
-    rings.forEach((ring, k) => ring.forEach((nd, i) => {
-      const angle = (2 * Math.PI * i) / ring.length - Math.PI / 2 + (k % 2) * (Math.PI / ring.length);
-      const r = R + step * k;
-      at[nd.id] = [cx + r * 1.5 * Math.cos(angle), cy + r * Math.sin(angle)];
-    }));
+    for (const nd of g.nodes) { const [px, py] = laid.get(nd.id); at[nd.id] = [cx + px, cy + py]; }
     for (const e of g.edges) {
       const [x1, y1] = at[e.from] || [cx, cy], [x2, y2] = at[e.to] || [cx, cy];
       const line = svgEl('line', { x1, y1, x2, y2, class: 'ge' + (e.merge_id ? ' merged' : ''), 'stroke-width': 1 + 2 * (Number(e.confidence) || 0), tabindex: '0', role: 'button', 'aria-label': 'Why: ' + (label[e.from] || e.from) });

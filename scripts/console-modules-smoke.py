@@ -459,7 +459,7 @@ def main():
         page.click("button:text-is('Reset view')")
         reset = page.get_attribute("svg[aria-label='Identity graph of this customer']", "viewBox")
         check(before == reset and before != zoomed, "identity: the graph zooms in and resets")
-        # A graph with 60 records lays out on several rings: every node inside the view box, no two on top of each other.
+        # A graph with 60 records: every node inside the view box, no two on top of each other.
         open_page("customer/big1", "button[role=tab]:text-is('Identity')")
         page.click("button[role=tab]:text-is('Identity')")
         page.wait_for_selector("svg[aria-label='Identity graph of this customer'] circle.gn", timeout=15000)
@@ -472,7 +472,23 @@ def main():
           return { n: pts.length, inside: pts.every(([x, y]) => x >= x0 && x <= x0 + w && y >= y0 && y <= y0 + h), close, w };
         }""")
         check(layout["n"] == 61 and layout["inside"] and layout["close"] == 0 and layout["w"] > 640,
-              f"identity: a 61-node graph is laid out on rings inside its view ({layout})")
+              f"identity: a 61-node graph is laid out inside its view with no two nodes on top of each other ({layout})")
+        # The layout groups what is linked: two chains of merged profiles hang off one profile, and
+        # each chain sits closer to itself than to the other; the same graph lays out the same way.
+        grouped = page.evaluate("""() => {
+          const nodes = [{ id: 'p' }], edges = [];
+          for (const b of ['B', 'C']) for (let i = 1; i <= 4; i++) { nodes.push({ id: b + i }); edges.push({ from: b + i, to: i === 1 ? 'p' : b + (i - 1) }); }
+          const first = forceLayout(nodes, edges, 'p'), again = forceLayout(nodes, edges, 'p');
+          const d = (a, b) => Math.hypot(first.get(a)[0] - first.get(b)[0], first.get(a)[1] - first.get(b)[1]);
+          let within = 0, nw = 0, across = 0, na = 0;
+          for (const a of ['B1', 'B2', 'B3', 'B4']) for (const b of ['B1', 'B2', 'B3', 'B4', 'C1', 'C2', 'C3', 'C4']) {
+            if (a === b) continue;
+            if (b[0] === 'B') { within += d(a, b); nw++; } else { across += d(a, b); na++; }
+          }
+          return { within: within / nw, across: across / na, same: JSON.stringify([...first]) === JSON.stringify([...again]), centre: first.get('p') };
+        }""")
+        check(grouped["within"] < 0.7 * grouped["across"] and grouped["same"] and grouped["centre"] == [0, 0],
+              f"identity: linked profiles are laid out together, and the same graph the same way ({grouped})")
         open_page("customer/smoke1", "button[role=tab]:text-is('Consent')")
         page.click("button[role=tab]:text-is('Consent')")
         page.fill("input[aria-label='Purpose']", "smoke_purpose")
@@ -566,6 +582,26 @@ def main():
         check(not after.get("aliases"), f"unmerge: the absorbed profile has its own id back ({after.get('aliases')})")
         gone = [e for e in api("GET", f"/v1/customers/{survivor}/identity/graph?workspace={WS}")["edges"] if e.get("merge_id")]
         check(not gone, "unmerge: the graph no longer shows the merge")
+
+        # Undo all merges (E24-6): a second pair is merged, and the one button takes it back.
+        seed_pair("um3", "um4")
+        api("POST", f"/v1/identity/match/scan?workspace={WS}", {"full": True})
+        queue = api("GET", f"/v1/identity/candidates?workspace={WS}&limit=200")
+        pair = next((c for c in (queue.get("candidates") or queue.get("items") or [])
+                     if "um3" in json.dumps(c) and "um4" in json.dumps(c)), None)
+        check(pair is not None, "undo all: the second look-alike pair is queued")
+        api("POST", f"/v1/identity/candidates/{pair['id']}/decision?workspace={WS}", {"approve": True, "note": "smoke"})
+        survivor = "um3" if api("GET", f"/v1/customers/um3/identity/graph?workspace={WS}") else "um4"
+        open_page("customer/" + survivor, "button[role=tab]:text-is('Identity')")
+        page.click("button[role=tab]:text-is('Identity')")
+        page.locator("input[aria-label='Reason for undoing all merges']").wait_for(timeout=15000)
+        page.fill("input[aria-label='Reason for undoing all merges']", "smoke: these were never the same person")
+        page.click("button:text-is('Undo all merges')")
+        page.wait_for_function(
+            """() => !document.querySelector("input[aria-label='Reason for undoing all merges']")""", timeout=15000)
+        left = [e for e in api("GET", f"/v1/customers/{survivor}/identity/graph?workspace={WS}")["edges"] if e.get("merge_id")]
+        check(not left and not api("GET", f"/v1/customers/{survivor}/identity?workspace={WS}").get("aliases"),
+              "undo all: every merge of the profile is undone from the button")
 
         # NOT in the builder, and overlap with another segment.
         api("PUT", f"/v1/segments/not-pune?workspace={WS}",
