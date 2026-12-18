@@ -93,12 +93,17 @@ run_one() {
   echo "checking the machine and bringing the code up to date"
   ssh_ 'set -e; echo "cores: $(nproc)"; df -h / /workspaces /var/lib/docker 2>/dev/null; free -g | head -2; docker --version'
   ssh_ "set -e; cd /workspaces/cdp_v9; git checkout -q main; \
-        (command -v psql >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)) >/dev/null"
+        export DEBIAN_FRONTEND=noninteractive; \
+        (command -v psql >/dev/null && command -v cc >/dev/null && command -v pkg-config >/dev/null || \
+          (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client build-essential pkg-config libssl-dev cmake >/dev/null)); \
+        (command -v cargo >/dev/null || [ -x \$HOME/.cargo/bin/cargo ] || \
+          (curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal >/dev/null)); \
+        . \$HOME/.cargo/env 2>/dev/null; cargo --version; cc --version | head -1"
 
   echo "starting $s (it keeps running if this connection drops)"
   ssh_ "cd /workspaces/cdp_v9 && rm -f bench.exit bench.out && \
         $ENVV \
-        setsid nohup bash -c 'deploy/bench/run_${s//-/_}.sh; echo \$? > bench.exit' > bench.out 2>&1 &"
+        setsid nohup bash -c '. \$HOME/.cargo/env 2>/dev/null; deploy/bench/run_${s//-/_}.sh; echo \$? > bench.exit' > bench.out 2>&1 &"
 
   started=$(date +%s)
   while :; do

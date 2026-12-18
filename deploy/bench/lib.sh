@@ -30,7 +30,11 @@ need() { # need <cores> <disk_gb>
 build() { # a release build of the platform
   [ -x "$CLI" ] && return 0
   log "building release pipeline-cli (first run: 10 to 20 minutes)"
-  (cd "$ROOT" && cargo build --release -p pipeline-cli) >> "$OUT/build.log" 2>&1
+  [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+  if ! (cd "$ROOT" && cargo build --release -p pipeline-cli) >> "$OUT/build.log" 2>&1; then
+    log "the release build failed; last lines of build.log:"; tail -n 15 "$OUT/build.log" | tee -a "$OUT/log.txt"
+    exit 4
+  fi
   if [ "${BENCH_SLIM:-0}" = 1 ]; then
     # Small disk: keep the binary, drop the 5 GB of build products around it.
     mkdir -p "$ROOT/.bench-bin" && cp "$CLI" "$ROOT/.bench-bin/pipeline-cli"
