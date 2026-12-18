@@ -1,0 +1,29 @@
+# The database for a benchmark run (docs/plan/STAGE_TEST_PLAN.md). One PostgreSQL, nothing else,
+# no port published outside this machine. Used by deploy/bench/*.sh; every object is labelled
+# cdp.bench=true so teardown can prove nothing is left.
+name: cdp-bench
+services:
+  postgres:
+    image: postgres:17.2
+    labels: { cdp.bench: "true" }
+    environment:
+      POSTGRES_USER: bench
+      POSTGRES_PASSWORD: bench
+      POSTGRES_DB: bench
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${BENCH_SHARED_BUFFERS:-2GB}
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - max_connections=100
+    ports: ["127.0.0.1:55432:5432"]
+    volumes:
+      - benchdata:/var/lib/postgresql/data
+    shm_size: 1gb
+volumes:
+  benchdata:
+    labels: { cdp.bench: "true" }

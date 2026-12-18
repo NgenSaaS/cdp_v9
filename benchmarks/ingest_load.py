@@ -39,6 +39,7 @@ def main():
     ap.add_argument("--batch", type=int, default=200)
     ap.add_argument("--profiles", type=int, default=500)
     ap.add_argument("--workspace", default="default")
+    ap.add_argument("--id-prefix", default="", help="put before every event id, so a later run sends new events")
     a = ap.parse_args()
     u = urllib.parse.urlparse(a.url)
     path = "/v1/events?workspace=" + a.workspace
@@ -66,7 +67,7 @@ def main():
         conn = http.client.HTTPConnection(u.hostname, u.port, timeout=60)
         n = 0
         while time.time() < stop:
-            events = [{"id": f"t{t}-{n}-{i}", "profile_id": f"p{(t * 7919 + n * a.batch + i) % a.profiles}",
+            events = [{"id": f"{a.id_prefix}t{t}-{n}-{i}", "profile_id": f"p{(t * 7919 + n * a.batch + i) % a.profiles}",
                        "type": "page_view" if i % 5 else "order", "ts": ts_of(t, n, i), "properties": {"n": i}, "source": "load"}
                       for i in range(a.batch)]
             if n == 0:
