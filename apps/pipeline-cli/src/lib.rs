@@ -69,6 +69,9 @@ pub struct RunReport {
     pub run_id: String,
     /// Rows removed by quality rules.
     pub quarantined: u64,
+    /// The first rows removed by rules that use the default quarantine, with the rules they
+    /// broke, for the database's failed-records store (E22-4); the files have them all.
+    pub quarantined_rows: Vec<(Vec<String>, serde_json::Map<String, serde_json::Value>)>,
     /// The run's evidence bundle directory.
     pub evidence: Option<std::path::PathBuf>,
     pub ir_nodes: usize,

@@ -168,6 +168,29 @@ fn run_slot(db: &ControlDb, options: &WorkerOptions) -> Result<WorkerReport, Dia
     }
 }
 
+/// Rows the quality rules quarantined go to the failed-records store as well as the files
+/// (E22-4). A failure to store them is logged on the job, not a reason to fail a run that
+/// has already committed its output.
+fn keep_quarantined_rows(
+    control: &mut Control,
+    job: &Job,
+    report: &crate::RunReport,
+    log: Option<&crate::RunLog>,
+) {
+    let stored = control.record_pipeline_rejects(
+        "default",
+        &job.pipeline,
+        &report.run_id,
+        &report.quarantined_rows,
+    );
+    if let (Err(error), Some(log)) = (stored, log) {
+        (log.0)(
+            "warn",
+            &format!("could not store quarantined rows: {error}"),
+        );
+    }
+}
+
 /// Runs one job with a heartbeat thread keeping its lease.
 fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOptions) -> Outcome {
     let version = match control.version(&job.pipeline, job.version) {
@@ -246,6 +269,9 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
     let result = run_yaml_with(&version.yaml, &run);
     done.store(true, Ordering::Relaxed);
     let _ = heartbeat.join();
+    if let Ok(report) = &result {
+        keep_quarantined_rows(control, job, report, run.log.as_ref());
+    }
     match result {
         Ok(report) => Outcome::Succeeded {
             artifacts: report
