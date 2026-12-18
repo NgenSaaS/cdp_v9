@@ -484,6 +484,19 @@ fn a_merge_can_be_undone_and_stays_undone() {
             .any(|d| d["action"] == "unmerge")
     );
     assert!(c.unmerge(ws, id, "ops", "wrong customer merged").is_err());
+    // The graph no longer draws the merge that was undone, while merges that stand stay.
+    let graph = c.identity_graph(ws, "crm:1", 3).unwrap().unwrap();
+    let edges = graph["edges"].as_array().unwrap();
+    assert!(edges.iter().all(|e| e["from"] != "alias:shop:2"), "{graph}");
+    assert!(
+        graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["id"] != "alias:shop:2"),
+        "{graph}"
+    );
+    assert!(edges.iter().any(|e| e["from"] == "alias:web:3"), "{graph}");
     // Matching does not put them back together.
     let r = c.resolve_record(ws, "web", "3", &bridge).unwrap();
     assert_eq!(r.profile_id, "crm:1");
