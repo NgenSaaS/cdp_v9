@@ -91,7 +91,7 @@ run_one() {
   ssh_() { gh codespace ssh -c "$cs" -- "$@"; }
 
   echo "checking the machine and bringing the code up to date"
-  ssh_ 'set -e; nproc; df -BG --output=avail /workspaces | tail -1; docker --version'
+  ssh_ 'set -e; echo "cores: $(nproc)"; df -h / /workspaces /var/lib/docker 2>/dev/null; free -g | head -2; docker --version'
   ssh_ "set -e; cd /workspaces/cdp_v9; git checkout -q main; \
         (command -v psql >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)) >/dev/null"
 
@@ -114,6 +114,10 @@ run_one() {
   gh codespace cp -r -c "$cs" 'remote:/workspaces/cdp_v9/bench-out' "$out/" >/dev/null 2>&1 || echo "could not copy bench-out (the run may have stopped before writing any)" >&2
   gh codespace cp -c "$cs" 'remote:/workspaces/cdp_v9/bench.out' "$out/bench.out" >/dev/null 2>&1 || true
   echo "== $s finished with exit code $rc; results in $out"
+  if [ "$rc" != 0 ]; then
+    echo "--- last lines of the run (full log in $out):"
+    ssh_ 'tail -n 15 /workspaces/cdp_v9/bench.out 2>/dev/null; tail -n 5 /workspaces/cdp_v9/bench-out/*/log.txt 2>/dev/null' || true
+  fi
   trap - EXIT; cleanup
   [ "$rc" = 0 ]
 }
