@@ -117,6 +117,7 @@ pub fn ingest_pipeline(
             "only PostgreSQL, MySQL and SQL Server sources with a configured table, and CSV, Parquet or SFTP sources with a file path (not a secret reference), can be ingested so far",
         ));
     }
+    problems.extend(storage_credentials(&source.config));
     if incremental.is_some()
         && !matches!(
             source.connector.as_str(),
@@ -186,6 +187,37 @@ pub fn ingest_pipeline(
             "sink": { "connector": "postgresql", "config": sink_config },
         },
     }))
+}
+
+/// Object-store credentials in a source's `storage` block must be secret references: a plan
+/// copies the source's configuration into a pipeline that is stored and shown.
+fn storage_credentials(config: &Value) -> Vec<Diagnostic> {
+    const SECRET_KEYS: [&str; 7] = [
+        "aws_secret_access_key",
+        "aws_session_token",
+        "azure_storage_account_key",
+        "azure_storage_sas_key",
+        "azure_storage_client_secret",
+        "google_service_account_key",
+        "google_application_credentials",
+    ];
+    let Some(storage) = config.get("storage").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    SECRET_KEYS
+        .iter()
+        .filter(|key| {
+            storage
+                .get(**key)
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.starts_with("secret://"))
+        })
+        .map(|key| {
+            invalid(format!(
+                "storage.{key}: must be a secret reference (secret://...), never the value"
+            ))
+        })
+        .collect()
 }
 
 /// An SFTP source reads files of one named format; the extension names it when the source
