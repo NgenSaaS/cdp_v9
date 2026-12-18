@@ -70,9 +70,29 @@ The secrets are the ones the deploy workflow already uses (`VPS_HOST`, `VPS_USER
 | E23-7 release | release `cdp`, PostgreSQL 17 | the Explorer scale benchmarks at 10M on a release build; `profile_write_cost.py` with 1, 4 and 16 concurrent writers; the behaviour filters | 1 to 2 h | 30 GB | p95 per query type, write cost per writer count, behaviour filters timed |
 
 The disk and time figures are estimates from the 10M table (2.3 GB plus indexes) and the 25-minute soak;
-the first run of each corrects them. **I do not know the VPS size.** Please tell me its cores, memory and
-free disk. If E21-10 does not fit, I will say so and run it at the size that does, labelled as such, not
-extrapolate.
+the first run of each corrects them.
+
+### What the stage VPS (2 vCPU, 8 GB RAM, 100 GB NVMe) means for these runs
+
+You gave the size on 18 Dec. Reading it against the scenarios:
+
+- **Cores: a run gets 1 core, not 2.** The QA stack keeps one core and 2 GB, so a run is capped at
+  1 core and 6 GB. Every figure is therefore a one-core figure, and the report says so. The 25-minute
+  soak I measured here used two shared vCPUs, so throughput will read lower and is not comparable to
+  it. Concurrent-writer results (E23-7 at 1, 4 and 16 writers) will show where one core saturates,
+  which is a useful number but not a statement about a larger server.
+- **Memory: 6 GB is enough for all three**, with PostgreSQL's shared buffers set to about 1.5 GB. The
+  10M-profile scan (E21-10) will run mostly from disk, so its times are cold-cache times.
+- **Disk: this is the tight one.** 100 GB less the operating system and the QA stack's own data, less
+  the 10 GB spare, leaves roughly 55 to 65 GB, and I do not know the QA stack's share. E23-7 (30 GB) and
+  E19-8 (40 GB) fit. E21-10 (60 GB estimate) may not. The workflow reads the free disk first and stops
+  rather than fill the volume. If it does not fit I will say so and run E21-10 at the largest size that
+  does (for example 5M), labelled as that size, not extrapolated. Running `df -h` on the VPS and
+  telling me the free figure would settle this before any run.
+- **Runs go one at a time**, in the order below, so no two scenarios share the disk or the core.
+- **Time:** about 4.5 h for the soak on one core is unchanged, since it is a fixed duration; the load
+  generator's thread count (4) is the part that will saturate one core, so I will report the achieved
+  rate, not assume the target rate.
 
 ## Order
 
