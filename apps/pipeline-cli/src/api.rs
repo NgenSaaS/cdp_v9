@@ -4262,7 +4262,7 @@ async fn plan_ingestion(
             if matches!(source.connector.as_str(), "csv" | "parquet" | "delta")
                 && let Some(path) = source.config.get("path").and_then(Value::as_str)
                 && !path.starts_with("secret://")
-                && !connectors::object_io::is_object_url(path)
+                && !connectors::formats::is_object_url(path)
             {
                 source.config["path"] = json!(
                     crate::sources::allowed_file(path).map_err(ApiError::from)?
