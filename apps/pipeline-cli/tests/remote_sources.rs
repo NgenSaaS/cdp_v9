@@ -33,9 +33,14 @@ fn serve(schema: &str) -> Option<(Child, String)> {
         .spawn()
         .unwrap();
     let mut line = String::new();
-    BufReader::new(child.stderr.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    stderr.read_line(&mut line).unwrap();
+    // Keep reading, so the server never writes to a closed pipe and a failure shows its log.
+    std::thread::spawn(move || {
+        for line in stderr.lines().map_while(Result::ok) {
+            eprintln!("server: {line}");
+        }
+    });
     let address = line
         .trim()
         .strip_prefix("listening on http://")
