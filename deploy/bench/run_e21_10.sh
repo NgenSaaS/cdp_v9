@@ -7,7 +7,7 @@
 SCENARIO=e21-10
 source "$(dirname "$0")/lib.sh"
 N="${BENCH_PROFILES:-10000000}"
-need "${BENCH_MIN_CORES:-8}" "$(python3 -c "print(int($N/10_000_000*60)+1)")"
+need "${BENCH_MIN_CORES:-8}" "${BENCH_DISK_GB:-$(python3 -c "print(int($N/10_000_000*60)+1)")}"
 db_up; keepalive
 log "profiles: $N (the test builds them in SQL, then times the scans)"
 cd "$ROOT" || exit 1

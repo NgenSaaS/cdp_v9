@@ -39,6 +39,7 @@ def main():
     ap.add_argument("--batch", type=int, default=200)
     ap.add_argument("--profiles", type=int, default=500)
     ap.add_argument("--workspace", default="default")
+    ap.add_argument("--sleep-ms", type=int, default=0, help="pause after each batch, to hold the rate down on a small disk")
     ap.add_argument("--id-prefix", default="", help="put before every event id, so a later run sends new events")
     a = ap.parse_args()
     u = urllib.parse.urlparse(a.url)
@@ -91,6 +92,8 @@ def main():
                 else:
                     errors.append(f"{s} {str(out)[:300]}")
             n += 1
+            if a.sleep_ms:
+                time.sleep(a.sleep_ms / 1000)
 
     ts = [threading.Thread(target=worker, args=(t,)) for t in range(a.threads)]
     [t.start() for t in ts]

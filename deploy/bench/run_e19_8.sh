@@ -7,7 +7,7 @@
 # shellcheck disable=SC2034
 SCENARIO=e19-8
 source "$(dirname "$0")/lib.sh"
-need "${BENCH_MIN_CORES:-4}" 40
+need "${BENCH_MIN_CORES:-4}" "${BENCH_DISK_GB:-40}"
 HOURS="${BENCH_HOURS:-4}"
 HALF=$(python3 -c "print(max(5,int($HOURS*3600/2)))")
 build; db_up; keepalive
@@ -18,7 +18,7 @@ for part in 1 2; do
   serve "$SCHEMA" 18080
   log "part $part: $HALF s, 4 threads, 200-event batches"
   python3 "$ROOT/benchmarks/ingest_load.py" --url "$BASE" --token t0ken --seconds "$HALF" --threads 4 \
-    --batch 200 --id-prefix "p${part}-" > "$OUT/load-$part.json" 2> "$OUT/load-$part.err" &
+    --batch 200 --sleep-ms "${BENCH_SLEEP_MS:-0}" --id-prefix "p${part}-" > "$OUT/load-$part.json" 2> "$OUT/load-$part.err" &
   LOAD=$!
   # Sample table size and the server's memory every minute while the load runs.
   while kill -0 "$LOAD" 2>/dev/null; do

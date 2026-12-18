@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034
 SCENARIO=e23-7
 source "$(dirname "$0")/lib.sh"
-need "${BENCH_MIN_CORES:-8}" 30
+need "${BENCH_MIN_CORES:-8}" "${BENCH_DISK_GB:-30}"
 N="${BENCH_PROFILES:-10000000}"
 build; db_up; keepalive
 SCHEMA="e237_$$"
