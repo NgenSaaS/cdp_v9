@@ -3255,7 +3255,7 @@
     "/v1/sources/{name}/ingestion/plan": {
       "post": {
         "operationId": "planIngestion",
-        "summary": "Generate the pipeline that loads a source table into the customer landing table (audited)",
+        "summary": "Generate the pipeline that loads a source (PostgreSQL, MySQL or SQL Server table; CSV, Parquet or SFTP file) into the customer landing table (audited)",
         "tags": [
           "sources"
         ],

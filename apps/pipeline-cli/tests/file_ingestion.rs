@@ -187,7 +187,9 @@ fn a_csv_source_is_planned_run_and_landed_and_the_limits_hold() {
     let (status, refused) = plan("people", json!({ "incremental": { "column": "id" } }));
     assert_eq!(status, 422, "{refused}");
     assert!(
-        refused.to_string().contains("need a PostgreSQL source"),
+        refused
+            .to_string()
+            .contains("need a PostgreSQL, MySQL or SQL Server source"),
         "{refused}"
     );
 

@@ -88,7 +88,7 @@ pub fn check_mapping(
 ///
 /// # Errors
 /// `PLAT-ING-001` for anything that cannot be loaded: a source that is not a
-/// `PostgreSQL` table (or a CSV or Parquet source without a path), an unknown attribute, a column name that is not an
+/// `PostgreSQL`, `MySQL` or SQL Server table (or a CSV, Parquet or SFTP source without a path), an unknown attribute, a column name that is not an
 /// identifier.
 #[allow(clippy::too_many_arguments)] // one document, built from its parts
 pub fn ingest_pipeline(
@@ -104,8 +104,8 @@ pub fn ingest_pipeline(
 ) -> Result<Value, Vec<Diagnostic>> {
     let mut problems = check_mapping(id_column, mapping, custom);
     let readable = match source.connector.as_str() {
-        "postgresql" => source.config.get("table").is_some(),
-        "csv" | "parquet" => source
+        "postgresql" | "mysql" | "sqlserver" => source.config.get("table").is_some(),
+        "csv" | "parquet" | "sftp" => source
             .config
             .get("path")
             .and_then(Value::as_str)
@@ -114,12 +114,17 @@ pub fn ingest_pipeline(
     };
     if !readable {
         problems.push(invalid(
-            "only PostgreSQL sources with a configured table, and CSV or Parquet sources with a file path (not a secret reference), can be ingested so far",
+            "only PostgreSQL, MySQL and SQL Server sources with a configured table, and CSV, Parquet or SFTP sources with a file path (not a secret reference), can be ingested so far",
         ));
     }
-    if incremental.is_some() && source.connector != "postgresql" {
+    if incremental.is_some()
+        && !matches!(
+            source.connector.as_str(),
+            "postgresql" | "mysql" | "sqlserver"
+        )
+    {
         problems.push(invalid(
-            "incremental loads need a PostgreSQL source: a file source is loaded in full",
+            "incremental loads need a PostgreSQL, MySQL or SQL Server source: a file source is loaded in full",
         ));
     }
     if !valid_name(landing_secret.replace('.', "-").as_str()) {
@@ -159,6 +164,7 @@ pub fn ingest_pipeline(
     // stored watermark (the engine keeps it with the pipeline's checkpoint) and merges them
     // by profile id, so a changed row replaces its earlier copy (E19-2).
     let mut source_config = source.config.clone();
+    sftp_format(source, &mut source_config)?;
     let mut sink_config = json!({
         "url": format!("secret://{landing_secret}"),
         "table": landing_table_name,
@@ -180,6 +186,33 @@ pub fn ingest_pipeline(
             "sink": { "connector": "postgresql", "config": sink_config },
         },
     }))
+}
+
+/// An SFTP source reads files of one named format; the extension names it when the source
+/// does not.
+fn sftp_format(source: &Source, config: &mut Value) -> Result<(), Vec<Diagnostic>> {
+    if source.connector != "sftp" || config.get("format").is_some() {
+        return Ok(());
+    }
+    let path = config.get("path").and_then(Value::as_str).unwrap_or("");
+    let format = match path
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("csv") => "csv",
+        Some("json" | "jsonl" | "ndjson") => "json",
+        Some("parquet") => "parquet",
+        Some("xlsx" | "xls") => "excel",
+        _ => {
+            return Err(vec![invalid(
+                "format: name the file format (csv, json, excel, parquet or fixed_width) in the source's configuration; the file name does not say",
+            )]);
+        }
+    };
+    config["format"] = json!(format);
+    Ok(())
 }
 
 /// What one promotion run holds constant for every row.
