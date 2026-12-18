@@ -250,6 +250,7 @@ Each connector names its conformance tests. Every database connector runs the sh
 - **Limitations:**
   - the host key must be pinned (host_key or known_hosts)
   - files are staged on local disk before they are read
+  - private_key sign-in needs a Linux or macOS build; a plain Windows build refuses it (use a password in the url secret)
 - **Conformance tests:**
   - `apps/pipeline-cli/tests/sftp.rs::sftp_feed_resumes_archives_and_uploads`
   - `crates/connectors/src/sftp_io.rs::host_keys_must_be_pinned`
