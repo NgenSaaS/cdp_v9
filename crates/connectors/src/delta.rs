@@ -151,6 +151,34 @@ fn root(path: &str) -> &str {
     path.trim_end_matches('/')
 }
 
+/// The commits of a table in object storage.
+#[cfg(feature = "object-store")]
+fn object_commits(table: &str, config: &Value) -> Result<Vec<(i64, String)>, Diagnostic> {
+    let fetched =
+        crate::object_io::fetch(&format!("{table}/_delta_log/*.json"), config).map_err(|e| {
+            if e.code == "PLAT-SRC-005" {
+                refuse("not a Delta table: no _delta_log/*.json commit at that path")
+            } else {
+                e
+            }
+        })?;
+    let mut commits = Vec::new();
+    for (url, file) in fetched.urls.iter().zip(&fetched.files) {
+        let name = url.rsplit('/').next().unwrap_or_default();
+        if let Some(version) = version_of(name) {
+            commits.push((version, read(file)?));
+        }
+    }
+    Ok(commits)
+}
+
+#[cfg(not(feature = "object-store"))]
+fn object_commits(_table: &str, _config: &Value) -> Result<Vec<(i64, String)>, Diagnostic> {
+    Err(refuse(
+        "object storage needs a build with --features object-store (the container image has it)",
+    ))
+}
+
 /// Reads the log of the table at `path` and returns its latest snapshot.
 ///
 /// # Errors
@@ -160,30 +188,7 @@ pub fn snapshot(path: &str, config: &Value) -> Result<Snapshot, Diagnostic> {
     let table = root(path);
     let mut commits: Vec<(i64, String)> = Vec::new();
     if crate::formats::is_object_url(table) {
-        #[cfg(feature = "object-store")]
-        {
-            let fetched = crate::object_io::fetch(&format!("{table}/_delta_log/*.json"), config)
-                .map_err(|e| {
-                    if e.code == "PLAT-SRC-005" {
-                        refuse("not a Delta table: no _delta_log/*.json commit at that path")
-                    } else {
-                        e
-                    }
-                })?;
-            for (url, file) in fetched.urls.iter().zip(&fetched.files) {
-                let name = url.rsplit('/').next().unwrap_or_default();
-                if let Some(version) = version_of(name) {
-                    commits.push((version, read(file)?));
-                }
-            }
-        }
-        #[cfg(not(feature = "object-store"))]
-        {
-            let _ = config;
-            return Err(refuse(
-                "object storage needs a build with --features object-store (the container image has it)",
-            ));
-        }
+        commits = object_commits(table, config)?;
     } else {
         let log = PathBuf::from(table).join("_delta_log");
         let entries = std::fs::read_dir(&log)
