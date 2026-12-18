@@ -4922,7 +4922,7 @@
     "/v1/customers/search": {
       "post": {
         "operationId": "searchCustomers",
-        "summary": "Search customers with a nested filter, a sort and a cursor",
+        "summary": "Search customers with a nested filter, a sort and a cursor (an admin may add a reveal reason to test personal data in the filter; the audit log keeps the reason and the attribute names; the profiles stay masked)",
         "tags": [
           "customers"
         ],

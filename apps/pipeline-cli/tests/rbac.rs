@@ -682,4 +682,103 @@ mod database {
         drop(app);
         sql(&url, &format!("DROP SCHEMA {schema} CASCADE")).unwrap();
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_search_on_personal_data_needs_an_admin_a_reason_and_goes_on_the_log() {
+        let Some(url) = database() else {
+            return;
+        };
+        let schema = format!("cdp_it_reveal_search_{}", std::process::id());
+        let idp = provider();
+        let signer = key("k1");
+        idp.keys.lock().unwrap().push(signer.jwk.clone());
+        let app = app(&url, &schema, oidc(&idp, "roles", vec![]), None);
+        let token = |role: &str| {
+            sign(
+                &signer,
+                "k1",
+                &claims(&idp.issuer, &format!("{role}-user"), &[role]),
+            )
+        };
+        for (id, email) in [("c1", "ada@example.test"), ("c2", "bob@example.test")] {
+            let body = format!(r#"{{"attributes":{{"email":"{email}","city":"London"}}}}"#);
+            let (status, _) = call(
+                &app,
+                "PUT",
+                &format!("/v1/customers/{id}?workspace=acme"),
+                &body,
+                Some(&token("engineer")),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+        let uri = "/v1/customers/search?workspace=acme";
+        let filter = r#""filter":{"field":"email","op":"eq","value":"ada@example.test"}"#;
+        let plain = format!("{{{filter}}}");
+        let asked = format!(r#"{{{filter},"reveal":"fraud review case 42"}}"#);
+
+        // Without a reveal the value cannot be tested, for anyone.
+        let (status, answer) = call(&app, "POST", uri, &plain, Some(&token("admin"))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(answer.to_string().contains("personal data"));
+        // Only an admin may ask, and a reason is needed.
+        for role in ["viewer", "operator", "engineer"] {
+            let (status, answer) = call(&app, "POST", uri, &asked, Some(&token(role))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role}");
+            assert!(!answer.to_string().contains("ada@example"), "{role}");
+        }
+        let short = format!(r#"{{{filter},"reveal":"short"}}"#);
+        let (status, _) = call(&app, "POST", uri, &short, Some(&token("admin"))).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a reason is required"
+        );
+
+        // The admin finds the one profile, and what comes back is still masked.
+        let (status, found) = call(&app, "POST", uri, &asked, Some(&token("admin"))).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        let profiles = found["profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), 1, "{found}");
+        assert_eq!(profiles[0]["id"], "c1");
+        assert_eq!(profiles[0]["attributes"]["email"], "a***@e***.test");
+        assert!(!found.to_string().contains("ada@example"));
+        // A personal attribute still cannot be sorted on.
+        let sorted =
+            format!(r#"{{{filter},"reveal":"fraud review case 42","sort":{{"field":"email"}}}}"#);
+        let (status, _) = call(&app, "POST", uri, &sorted, Some(&token("admin"))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (_, log) = call(
+            &app,
+            "GET",
+            "/v1/audit?limit=100",
+            "",
+            Some(&token("admin")),
+        )
+        .await;
+        let entries = log.as_array().unwrap();
+        let has = |actor: &str, outcome: &str, detail: Option<&str>| {
+            entries.iter().any(|e| {
+                e["actor"] == actor
+                    && e["action"] == "customer.search.reveal"
+                    && e["outcome"] == outcome
+                    && e["resource"] == "acme/search"
+                    && detail.is_none_or(|d| e["detail"] == d)
+            })
+        };
+        assert!(has("viewer-user", "denied", None));
+        assert!(has("engineer-user", "denied", None));
+        assert!(has(
+            "admin-user",
+            "succeeded",
+            Some("fraud review case 42 (fields: email)")
+        ));
+        assert!(
+            !log.to_string().contains("ada@example"),
+            "the log holds the attribute names, never the values"
+        );
+        drop(app);
+        sql(&url, &format!("DROP SCHEMA {schema} CASCADE")).unwrap();
+    }
 }

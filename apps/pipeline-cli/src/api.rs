@@ -1812,8 +1812,70 @@ fn count_mode(document: &Value) -> control::query::Count {
     }
 }
 
+/// A search that tests personal data for its value (E23-2) needs the admin role and a reason,
+/// and goes on the audit log before it runs, with the attribute names and never the values.
+/// What comes back is masked as always.
+async fn reveal_for_search(
+    state: &Shared,
+    principal: &Principal,
+    document: &Value,
+    params: &CustomerParams,
+) -> Result<bool, ApiError> {
+    let Some(reason) = document.get("reveal").filter(|r| !r.is_null()) else {
+        return Ok(false);
+    };
+    let resource = format!("{}/search", workspace(params.workspace.clone()));
+    if !principal.role.allows(Permission::RevealPii) {
+        record(
+            state,
+            audit_entry(
+                Some(principal),
+                "customer.search.reveal",
+                &resource,
+                AuditOutcome::Denied,
+                None,
+            ),
+        )
+        .await?;
+        return Err(Diagnostic::invalid(
+            "authorization",
+            "searching on personal data needs the admin role",
+        )
+        .with_code("PLAT-API-403")
+        .into());
+    }
+    let reason = reason.as_str().map_or("", str::trim);
+    if reason.chars().count() < 8 {
+        return Err(Diagnostic::invalid(
+            "reveal",
+            "give the reason for searching on personal data (at least 8 characters)",
+        )
+        .with_code("PLAT-CUST-001")
+        .into());
+    }
+    let fields = document
+        .get("filter")
+        .map(control::query::filter_attribute_names)
+        .unwrap_or_default()
+        .join(", ");
+    let reason: String = reason.chars().take(150).collect();
+    record(
+        state,
+        audit_entry(
+            Some(principal),
+            "customer.search.reveal",
+            &resource,
+            AuditOutcome::Succeeded,
+            Some(format!("{reason} (fields: {fields})")),
+        ),
+    )
+    .await?;
+    Ok(true)
+}
+
 async fn search_customers(
     State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
     Query(params): Query<CustomerParams>,
     body: String,
 ) -> ApiResult {
@@ -1822,6 +1884,7 @@ async fn search_customers(
     } else {
         body_json(&body, "PLAT-QRY-001")?
     };
+    let reveal = reveal_for_search(&state, &principal, &document, &params).await?;
     let sort = control::query::Sort::parse(document.get("sort"))?;
     let filter = document.get("filter").filter(|f| !f.is_null()).cloned();
     let limit = document.get("limit").and_then(Value::as_i64).unwrap_or(50);
@@ -1832,13 +1895,14 @@ async fn search_customers(
     let count = count_mode(&document);
     let workspace = workspace(params.workspace);
     let page = with_control(&state, move |c| {
-        c.search_customers_counting(
+        c.search_customers_as(
             &workspace,
             filter.as_ref(),
             &sort,
             limit,
             cursor.as_deref(),
             count,
+            reveal,
         )
     })
     .await?;
