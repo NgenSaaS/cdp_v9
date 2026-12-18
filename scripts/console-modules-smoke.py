@@ -521,7 +521,10 @@ def main():
         check(run_id.isdigit(), f"provenance: an attribute names the run that loaded it ({run_id})")
         link.first.click()
         page.wait_for_function("location.hash.startsWith('#/run/')", timeout=15000)
-        page.wait_for_selector("#view h1, #view .error", timeout=15000)
+        try:
+            page.get_by_text("ingest-prov").first.wait_for(timeout=15000)
+        except Exception:
+            print("run page showed:", view.inner_text()[:400])
         check(page.url.endswith("#/run/" + run_id) and "ingest-prov" in view.inner_text(),
               "provenance: the run link opens that run")
 
