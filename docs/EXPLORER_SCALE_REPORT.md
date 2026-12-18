@@ -169,3 +169,28 @@ Measured on 3,000,000 profiles (debug build, ordinary DB role, row-level securit
 | `city contains zzz` (no match) | 1,337 ms | 1,154 ms |
 
 `contains` (substring) is **not** helped and still scans: 1.2 s at 3M, so about 4 s at 10M. A search backend outside PostgreSQL (OpenSearch, the planned adapter) is the answer for substring search; it needs a decision on running one. The index step now runs `ANALYZE`: without statistics for the new column the planner picked a full scan even for the prefix filter (0.56 s).
+
+### Text search at 10,000,000 profiles (E16-8, measured 2026-12-18)
+
+Same machine and set-up as above (2 shared vCPUs, a debug build of the server, an ordinary
+database role with row-level security active, limit 25), on a 10M-row table of 3.0 GB with `city`
+(500 values) as the text attribute. Run with `benchmarks/explorer_scale.py`-style calls; the
+index on `city` took 137 s to build.
+
+| Filter on `city` | Before indexing p50 / p95 (ms) | After indexing p50 / p95 (ms) |
+|---|---|---|
+| `starts_with city77` (11 values match) | 18 / 149 | 69 / 78 |
+| `starts_with city4` (many match) | 6 / 7 | 5 / 7 |
+| `starts_with zzz` (no match) | 6,250 / 6,460 | 4 / 6 |
+| `contains ty77` (many match) | 15 / 16 | 10 / 12 |
+| `contains zzz` (no match) | 6,155 / 6,522 | 5,710 / 5,730 |
+
+What this shows: prefix search at 10M is an index range scan and stays under 80 ms, including a
+prefix that matches nothing (6.3 s before the index, 4 ms after). Substring search finds common
+matches quickly because it stops after 25 rows, but a substring that is rare or matches nothing
+reads the whole table: 5.7 s at 10M, above the 2 s target. That is the limit decision 6 accepts
+(no search backend outside PostgreSQL), and it is why an administrator should steer users to prefix
+search on large workspaces. Figures from a debug build on a shared machine; a release build on
+reference hardware will be faster, but the scan is bound by reading 3 GB, so not by an order of
+magnitude. Reference-hardware figures are part of the stage plan (`docs/plan/STAGE_TEST_PLAN.md`).
+
