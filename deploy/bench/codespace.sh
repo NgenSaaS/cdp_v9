@@ -59,11 +59,14 @@ run_one() {
   echo "updating $FORK from this clone"
   git -C "$(git rev-parse --show-toplevel)" push --force "https://github.com/$FORK" HEAD:refs/heads/main \
     || { echo "could not push to $FORK" >&2; exit 1; }
-  name=$(gh codespace create -R "$FORK" -b main -m "$MACHINE" --idle-timeout 240m --display-name "bench-$s" \
-         --default-permissions 2>&1 | tail -1)
-  # gh prints the codespace name on success; anything else is the error.
+  if ! name=$(gh codespace create -R "$FORK" -b main -m "$MACHINE" --idle-timeout 240m --display-name "bench-$s" \
+         --default-permissions 2>&1); then
+    echo "gh could not create the Codespace:" >&2; echo "$name" >&2
+    echo "usual causes: the codespace scope (gh auth refresh -h github.com -s codespace), a machine type your account cannot use, or a spending limit" >&2
+    exit 1
+  fi
   cs=$(gh codespace list -R "$FORK" --json name,displayName --jq ".[]|select(.displayName==\"bench-$s\")|.name" | head -1)
-  [ -n "$cs" ] || { echo "could not create the Codespace: $name" >&2; echo "if the machine type is refused, run: gh codespace create -R $FORK -m x   to list the ones you may use" >&2; exit 1; }
+  [ -n "$cs" ] || { echo "created, but could not find it in: gh codespace list -R $FORK ($name)" >&2; exit 1; }
   echo "codespace: $cs"
   cleanup() {
     if [ "${KEEP:-0}" = 1 ]; then echo "KEEP=1: leaving $cs (stop it yourself: gh codespace stop -c $cs)"; return; fi
