@@ -12,8 +12,8 @@
 #                  it is pushed there first). Codespaces on an organisation's
 #                  repository are billed to the organisation, which has no free quota, so the run
 #                  is done in your own fork (created if missing) and billed to your free quota.
-#   BENCH_PROFILES profiles for e21-10 (default 10000000; 5000000 fits an 8-core machine)
-#   BENCH_HOURS    soak length for e19-8 (default 4)
+#   BENCH_SIZE     small (default: 4-core, reduced sizes) or full (8/16-core, planned sizes)
+#   BENCH_MACHINE  force a machine type; BENCH_PROFILES / BENCH_HOURS override the sizes
 #   KEEP=1         leave the Codespace running/undeleted afterwards (it keeps using quota)
 #   RESULTS        where results go locally (default ./bench-results)
 set -euo pipefail
@@ -25,15 +25,30 @@ gh auth status >/dev/null 2>&1 || { echo "run: gh auth login" >&2; exit 2; }
 ME=$(gh api user --jq .login)
 FORK="${BENCH_FORK:-$ME/cdp_v9}"
 
-# machine, cores, disk (GB), expected hours, max hours before the script gives up and deletes
+# BENCH_SIZE=small (default) uses the machines a free personal account is offered (4-core, 16 GB,
+# 32 GB disk) with reduced sizes, which the report labels as such. BENCH_SIZE=full wants the 8-core
+# and 16-core machines (unlocked by a payment method and a spending limit) and the planned sizes.
+SIZE="${BENCH_SIZE:-small}"
 spec() {
+  ENVV=""
+  if [ "$SIZE" = small ]; then
+    MACHINE="${BENCH_MACHINE:-standardLinux32gb}"; CORES=4
+    case "$1" in
+      e23-7)  HOURS=2; LIMIT=4; ENVV="BENCH_PROFILES=${BENCH_PROFILES:-5000000} BENCH_MIN_CORES=4 BENCH_DISK_GB=12" ;;
+      e19-8)  HOURS=2; LIMIT=4; ENVV="BENCH_HOURS=${BENCH_HOURS:-2} BENCH_SLEEP_MS=${BENCH_SLEEP_MS:-200} BENCH_MIN_CORES=4 BENCH_DISK_GB=12" ;;
+      e21-10) HOURS=2; LIMIT=4; ENVV="BENCH_PROFILES=${BENCH_PROFILES:-2000000} BENCH_MIN_CORES=4 BENCH_DISK_GB=12" ;;
+      *) echo "unknown scenario $1 (e23-7, e19-8, e21-10 or all)" >&2; exit 2 ;;
+    esac
+    return
+  fi
   case "$1" in
-    e23-7)  MACHINE=premiumLinux;      CORES=8;  HOURS=2;   LIMIT=4  ;;
-    e19-8)  MACHINE=premiumLinux;      CORES=8;  HOURS=5;   LIMIT=7  ;;
+    e23-7)  MACHINE=premiumLinux; CORES=8; HOURS=2; LIMIT=4 ;;
+    e19-8)  MACHINE=premiumLinux; CORES=8; HOURS=5; LIMIT=7; ENVV="BENCH_HOURS=${BENCH_HOURS:-4}" ;;
     e21-10) if [ "${BENCH_PROFILES:-10000000}" -gt 5000000 ]; then MACHINE=largePremiumLinux; CORES=16; else MACHINE=premiumLinux; CORES=8; fi
-            HOURS=4; LIMIT=6 ;;
+            HOURS=4; LIMIT=6; ENVV="BENCH_PROFILES=${BENCH_PROFILES:-10000000}" ;;
     *) echo "unknown scenario $1 (e23-7, e19-8, e21-10 or all)" >&2; exit 2 ;;
   esac
+  MACHINE="${BENCH_MACHINE:-$MACHINE}"
 }
 
 ensure_fork() {
@@ -82,7 +97,7 @@ run_one() {
 
   echo "starting $s (it keeps running if this connection drops)"
   ssh_ "cd /workspaces/cdp_v9 && rm -f bench.exit bench.out && \
-        BENCH_HOURS='${BENCH_HOURS:-4}' BENCH_PROFILES='${BENCH_PROFILES:-10000000}' \
+        $ENVV \
         setsid nohup bash -c 'deploy/bench/run_${s//-/_}.sh; echo \$? > bench.exit' > bench.out 2>&1 &"
 
   started=$(date +%s)
