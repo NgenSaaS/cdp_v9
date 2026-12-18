@@ -816,6 +816,14 @@ impl Control {
 }
 
 /// The attributes a filter names, in the order they appear, once each.
+/// The attribute names a filter tests, for the audit log (never the values).
+#[must_use]
+pub fn filter_attribute_names(filter: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    filter_fields(filter, &mut names);
+    names
+}
+
 fn filter_fields(filter: &Value, out: &mut Vec<String>) {
     match filter {
         Value::Object(map) => {
@@ -1159,7 +1167,6 @@ impl Control {
     ///
     /// # Errors
     /// `PLAT-QRY-001` for a bad filter, sort, cursor or workspace; a database diagnostic.
-    #[allow(clippy::too_many_lines)] // the keyset condition reads best in one piece
     pub fn search_customers_counting(
         &mut self,
         workspace: &str,
@@ -1169,6 +1176,28 @@ impl Control {
         cursor: Option<&str>,
         count: Count,
     ) -> Result<SearchPage, Diagnostic> {
+        self.search_customers_as(workspace, filter, sort, limit, cursor, count, false)
+    }
+
+    /// As [`Control::search_customers_counting`], and with `reveal` the filter may test
+    /// personal data (an e-mail address, say) for its value. The caller has checked that the
+    /// person may reveal and has logged why: the profiles returned are still masked, and a sort
+    /// on personal data is still refused.
+    ///
+    /// # Errors
+    /// `PLAT-QRY-001` for a bad filter, sort, cursor or workspace; a database diagnostic.
+    #[allow(clippy::too_many_arguments)] // one search: where, what, order, page, count, reveal
+    #[allow(clippy::too_many_lines)] // the keyset condition reads best in one piece
+    pub fn search_customers_as(
+        &mut self,
+        workspace: &str,
+        filter: Option<&Value>,
+        sort: &Sort,
+        limit: i64,
+        cursor: Option<&str>,
+        count: Count,
+        reveal: bool,
+    ) -> Result<SearchPage, Diagnostic> {
         if !valid_workspace(workspace) {
             return Err(invalid("workspace: lower-case letters, digits, '-' or '_'"));
         }
@@ -1176,7 +1205,7 @@ impl Control {
         let (kind, expr) = sort_column(&sort.field)?;
         let limit = limit.clamp(1, MAX_PAGE);
         let compiled = match filter {
-            Some(f) => compile(f, false, 2)?,
+            Some(f) => compile(f, reveal, 2)?,
             None => Compiled {
                 sql: "TRUE".to_owned(),
                 params: Vec::new(),
