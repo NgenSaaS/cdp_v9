@@ -861,10 +861,24 @@ impl Control {
         }
         let mut refused = Vec::new();
         let mut frontier: Vec<String> = Vec::new();
+        // A merge that was undone is no longer part of the graph; the log keeps both lines.
+        let undone: std::collections::BTreeSet<String> = identity["decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["action"] == "unmerge")
+            .filter_map(|d| d["rule"].as_str().map(str::to_owned))
+            .collect();
         for d in identity["decisions"].as_array().into_iter().flatten() {
             let rule = d["rule"].as_str().unwrap_or("");
             match d["action"].as_str() {
                 Some("merge") => {
+                    if d["id"]
+                        .as_i64()
+                        .is_some_and(|id| undone.contains(&format!("merge:{id}")))
+                    {
+                        continue;
+                    }
                     if let Some(old) = d["absorbed"].as_str() {
                         let node = format!("alias:{old}");
                         if !nodes.iter().any(|n| n["id"] == node) {
@@ -891,7 +905,7 @@ impl Control {
             let rows = self
                 .client
                 .query(
-                    &format!("SELECT at, action, rule, key_hash, survivor, absorbed, id FROM {s}.identity_merges WHERE workspace = $1 AND action = 'merge' AND survivor = ANY($2) ORDER BY id"),
+                    &format!("SELECT at, action, rule, key_hash, survivor, absorbed, id FROM {s}.identity_merges m WHERE workspace = $1 AND action = 'merge' AND survivor = ANY($2) AND NOT EXISTS (SELECT 1 FROM {s}.identity_merges u WHERE u.workspace = m.workspace AND u.action = 'unmerge' AND u.rule = 'merge:' || m.id) ORDER BY id"),
                     &[&workspace, &frontier],
                 )
                 .map_err(|e| db_error("read earlier merges", &e))?;

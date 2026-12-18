@@ -90,6 +90,47 @@ def seed_big_graph():
     subprocess.run(["psql", os.environ["SMOKE_PG_URL"], "-v", "ON_ERROR_STOP=1", "-q", "-c", sql], check=True)
 
 
+def psql(sql):
+    subprocess.run(["psql", os.environ["SMOKE_PG_URL"], "-v", "ON_ERROR_STOP=1", "-q", "-c", sql], check=True)
+
+
+def source_names():
+    listed = api("GET", "/v1/sources")
+    listed = listed.get("sources", listed) if isinstance(listed, dict) else listed
+    return [x["name"] for x in listed]
+
+
+def seed_run_provenance():
+    """A succeeded run and a customer whose attribute came from a source record that run loaded
+    (E24-9), written straight to the control database: the generated ingest pipeline that stamps
+    it needs a worker."""
+    schema = os.environ.get("SMOKE_SCHEMA", "console_smoke")
+    psql("SELECT set_config('cdp.workspace', 'default', false);\n"
+         f"INSERT INTO {schema}.pipelines (name, version, hash) VALUES ('ingest-prov', 1, 'smoke') ON CONFLICT DO NOTHING;\n"
+         f"INSERT INTO {schema}.jobs (pipeline, version, scheduled_for, reason, state, max_attempts, run_id, rows_written, rows_read, finished_at) "
+         "VALUES ('ingest-prov', 1, now(), 'smoke', 'succeeded', 1, 'run-prov-1', 1, 1, now());\n"
+         f"INSERT INTO {schema}.customer_profiles (workspace, profile_id, attributes, provenance) VALUES ('default', 'prov1', "
+         "'{\"city\": \"Provtown\"}', '{\"city\": {\"source\": \"crm\", \"record_id\": \"p1\", \"rule\": \"newest\"}}');\n"
+         f"INSERT INTO {schema}.customer_records (workspace, source, record_id, profile_id, attributes, job_id) "
+         f"SELECT 'default', 'crm', 'p1', 'prov1', '{{\"city\": \"Provtown\"}}', max(id) FROM {schema}.jobs WHERE pipeline = 'ingest-prov';\n")
+
+
+def seed_pair(first, second):
+    """Two look-alike profiles with one source record each, for the review queue."""
+    schema = os.environ.get("SMOKE_SCHEMA", "console_smoke")
+    people = [(first, "crm", first + "-r", {"first_name": "Maria", "last_name": "Gonzalez", "birth_date": "1990-07-14",
+                                           "email": first + "@one.example", "postal_code": "SW1A 1AA", "address_line": "10 High Street"}),
+              (second, "shop", second + "-r", {"first_name": "Mariah", "last_name": "Gonzales", "birth_date": "1990-07-14",
+                                              "email": second + "@two.example", "postal_code": "sw1a1aa", "address_line": "10 High St"})]
+    sql = "SELECT set_config('cdp.workspace', 'default', false);\n"
+    for pid, source, record, attrs in people:
+        a = json.dumps(attrs).replace("'", "''")
+        sql += (f"INSERT INTO {schema}.customer_profiles (workspace, profile_id, attributes) VALUES ('default', '{pid}', '{a}');\n"
+                f"INSERT INTO {schema}.customer_records (workspace, source, record_id, profile_id, attributes) "
+                f"VALUES ('default', '{source}', '{record}', '{pid}', '{a}');\n")
+    psql(sql)
+
+
 def check(condition, what):
     if not condition:
         raise SystemExit(f"FAILED: {what}")
@@ -438,6 +479,90 @@ def main():
         page.click("button:text-is('Record a grant')")
         page.locator("#view tr", has_text="smoke_purpose").first.wait_for(timeout=15000)
         check(True, "consent: a recorded grant is listed with its history")
+
+
+        # Connect wizard (E18-5): refuses a bad name, an inline password and a missing table before
+        # sending; a failing test shows its checks and keeps the source for a retry.
+        open_page("connect", "button:text-is('Connect and test')")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("Name: 1 to 64 lower-case letters").wait_for(timeout=15000)
+        page.fill("input[aria-label='Source name']", "wizard")
+        page.fill("input[aria-label='Connection secret reference']", "postgres://someone:hunter2@db.example/prod")
+        page.fill("input[aria-label='Table']", "customers")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("The platform never stores a password").wait_for(timeout=15000)
+        check("wizard" not in source_names(), "connect: an inline password is refused and nothing was saved")
+        page.fill("input[aria-label='Connection secret reference']", "secret://env/SMOKE_PG_URL")
+        page.fill("input[aria-label='Table']", "")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("Name the table to read").wait_for(timeout=15000)
+        check("wizard" not in source_names(), "connect: a missing table is refused and nothing was saved")
+        page.fill("input[aria-label='Table']", "no_such_table")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("Connection test").wait_for(timeout=20000)
+        check("failed" in view.inner_text() and "The source is saved" in view.inner_text(),
+              "connect: a failing test shows its result and says the source is saved")
+        listed = source_names()
+        check("wizard" in listed, "connect: the source was saved before it was tested")
+        schema = os.environ.get("SMOKE_SCHEMA", "console_smoke")
+        psql(f"CREATE TABLE IF NOT EXISTS {schema}.wizard_ok (id text)")
+        page.fill("input[aria-label='Table']", f"{schema}.wizard_ok")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("Connection test · passed").wait_for(timeout=20000)
+        check(True, "connect: pressing it again with a real table passes and offers the mapping")
+
+        # Run link on a profile (E24-9): the attribute's origin names the run that loaded it, and the
+        # link opens that run.
+        seed_run_provenance()
+        open_page("customer/prov1", "button[role=tab]:text-is('Profile')")
+        link = page.locator("#view a", has_text="run #")
+        link.first.wait_for(timeout=15000)
+        run_id = link.first.inner_text().replace("run #", "").strip()
+        check(run_id.isdigit(), f"provenance: an attribute names the run that loaded it ({run_id})")
+        link.first.click()
+        page.wait_for_function("location.hash.startsWith('#/run/')", timeout=15000)
+        page.wait_for_selector("#view h1, #view .error", timeout=15000)
+        check(page.url.endswith("#/run/" + run_id) and "ingest-prov" in view.inner_text(),
+              "provenance: the run link opens that run")
+
+        # Unmerge in the browser (E24-6): approve a queued pair so a real merge exists, click its
+        # line in the graph, give a reason and ask for the unmerge.
+        seed_pair("um1", "um2")
+        api("POST", f"/v1/identity/match/scan?workspace={WS}", {"full": True})
+        queue = api("GET", f"/v1/identity/candidates?workspace={WS}&limit=200")
+        rows = queue.get("candidates") or queue.get("items") or []
+        pair = next((c for c in rows if "um1" in json.dumps(c) and "um2" in json.dumps(c)), None)
+        check(pair is not None, "unmerge: the look-alike pair is queued")
+        api("POST", f"/v1/identity/candidates/{pair['id']}/decision?workspace={WS}", {"approve": True, "note": "smoke"})
+        survivor = "um1" if api("GET", f"/v1/customers/um1/identity/graph?workspace={WS}") else "um2"
+        graph = api("GET", f"/v1/customers/{survivor}/identity/graph?workspace={WS}")
+        merges = [e for e in graph["edges"] if e.get("merge_id")]
+        check(len(merges) >= 1, "unmerge: the approved pair is a merge in the graph")
+        open_page("customer/" + survivor, "button[role=tab]:text-is('Identity')")
+        page.click("button[role=tab]:text-is('Identity')")
+        page.wait_for_selector("svg[aria-label='Identity graph of this customer'] circle.gn", timeout=15000)
+        edge = page.locator("svg[aria-label='Identity graph of this customer'] line.ge, svg[aria-label='Identity graph of this customer'] path.ge")
+        check(edge.count() >= 1, "unmerge: the graph draws the merge line")
+        # A merge line is the one that is not a plain record line; click each until the unmerge box shows.
+        shown = False
+        for i in range(edge.count()):
+            edge.nth(i).click(force=True)
+            if page.locator("input[aria-label='Reason']").count():
+                shown = True
+                break
+        check(shown, "unmerge: selecting a merge line offers an unmerge with a reason")
+        page.click("button:text-is('Request unmerge')")
+        page.locator("input[aria-label='Reason'] ~ span").get_by_text("reason", exact=False).wait_for(timeout=15000)
+        check(len([e for e in api("GET", f"/v1/customers/{survivor}/identity/graph?workspace={WS}")["edges"] if e.get("merge_id")]) >= 1,
+              "unmerge: an empty reason is refused and the merge stays")
+        page.fill("input[aria-label='Reason']", "smoke: the two are different people")
+        page.click("button:text-is('Request unmerge')")
+        page.wait_for_function(
+            """() => !document.querySelector("input[aria-label='Reason']")""", timeout=15000)
+        after = api("GET", f"/v1/customers/{survivor}/identity?workspace={WS}")
+        check(not after.get("aliases"), f"unmerge: the absorbed profile has its own id back ({after.get('aliases')})")
+        gone = [e for e in api("GET", f"/v1/customers/{survivor}/identity/graph?workspace={WS}")["edges"] if e.get("merge_id")]
+        check(not gone, "unmerge: the graph no longer shows the merge")
 
         # NOT in the builder, and overlap with another segment.
         api("PUT", f"/v1/segments/not-pune?workspace={WS}",
