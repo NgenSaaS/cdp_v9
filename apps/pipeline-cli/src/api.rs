@@ -4259,7 +4259,7 @@ async fn plan_ingestion(
             let mut source = source;
             // An object-store URL (s3://, gs://, az://) is read through the store's own
             // credentials, so it has no local root to stay under.
-            if matches!(source.connector.as_str(), "csv" | "parquet")
+            if matches!(source.connector.as_str(), "csv" | "parquet" | "delta")
                 && let Some(path) = source.config.get("path").and_then(Value::as_str)
                 && !path.starts_with("secret://")
                 && !connectors::object_io::is_object_url(path)

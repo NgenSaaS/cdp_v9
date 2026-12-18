@@ -105,7 +105,7 @@ pub fn ingest_pipeline(
     let mut problems = check_mapping(id_column, mapping, custom);
     let readable = match source.connector.as_str() {
         "postgresql" | "mysql" | "sqlserver" => source.config.get("table").is_some(),
-        "csv" | "parquet" | "sftp" => source
+        "csv" | "parquet" | "delta" | "sftp" => source
             .config
             .get("path")
             .and_then(Value::as_str)

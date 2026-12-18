@@ -855,6 +855,39 @@ pub(crate) fn with_storage_secrets(
     Ok(config)
 }
 
+/// A Delta Lake table as a source (E19-1): the log names the files, the Parquet reader reads
+/// them. A table in object storage has its data files downloaded for the run.
+fn open_delta(
+    source: &pipeline_model::Endpoint,
+    config: &Value,
+) -> Result<SourceReader, Diagnostic> {
+    let path = config_string(source, "path")?;
+    if connectors::formats::is_object_url(&path) {
+        #[cfg(feature = "object-store")]
+        {
+            let config = with_storage_secrets(source)?;
+            let snapshot = connectors::delta::snapshot(&path, &config)?;
+            let urls = connectors::delta::data_files(&path, &snapshot);
+            let fetched = connectors::object_io::fetch_urls(&urls, &config)?;
+            return Ok(SourceReader::Objects(Box::new(ObjectFeed {
+                feed: FileFeed::from_files("parquet", fetched.files.clone(), &config),
+                fetched,
+                config,
+            })));
+        }
+        #[cfg(not(feature = "object-store"))]
+        return Err(object_store_missing("spec.source.config.path"));
+    }
+    let snapshot = connectors::delta::snapshot(&path, config)?;
+    let files = connectors::delta::data_files(&path, &snapshot)
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    Ok(SourceReader::Files(Box::new(FileFeed::from_files(
+        "parquet", files, config,
+    ))))
+}
+
 /// The diagnostic for an object-storage path in a build without it.
 #[cfg(not(feature = "object-store"))]
 pub(crate) fn object_store_missing(path: &str) -> Diagnostic {
@@ -1005,6 +1038,7 @@ impl SourceReader {
             #[cfg(not(feature = "odbc"))]
             "odbc" => Err(odbc_missing("spec.source.connector")),
             "sftp" => SftpFeed::open(source).map(|feed| Self::Sftp(Box::new(feed))),
+            "delta" => open_delta(source, config),
             "api" => ApiFeed::open(source).map(|feed| Self::Api(Box::new(feed))),
             connector if connectors::formats::is_object_url(&config_string(source, "path")?) => {
                 #[cfg(feature = "object-store")]
