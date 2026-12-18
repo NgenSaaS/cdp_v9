@@ -1,0 +1,14 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Sid": "Ec2InThisRegionOnly", "Effect": "Allow",
+      "Action": ["ec2:*"], "Resource": "*",
+      "Condition": { "StringEquals": { "aws:RequestedRegion": "ap-south-2" } } },
+    { "Sid": "RoleAndProfileForTheInstance", "Effect": "Allow",
+      "Action": ["iam:CreateRole","iam:DeleteRole","iam:GetRole","iam:PassRole","iam:AttachRolePolicy","iam:DetachRolePolicy","iam:PutRolePolicy","iam:DeleteRolePolicy","iam:GetRolePolicy","iam:ListRolePolicies","iam:ListAttachedRolePolicies","iam:ListInstanceProfilesForRole","iam:CreateInstanceProfile","iam:DeleteInstanceProfile","iam:GetInstanceProfile","iam:AddRoleToInstanceProfile","iam:RemoveRoleFromInstanceProfile","iam:TagRole","iam:TagInstanceProfile"],
+      "Resource": ["arn:aws:iam::*:role/cdp-bench-*","arn:aws:iam::*:instance-profile/cdp-bench-*"] },
+    { "Sid": "ResultsBucket", "Effect": "Allow", "Action": "s3:*", "Resource": ["arn:aws:s3:::cdp-bench-*","arn:aws:s3:::cdp-bench-*/*"] },
+    { "Sid": "BudgetAndIdentity", "Effect": "Allow",
+      "Action": ["budgets:*","sts:GetCallerIdentity"], "Resource": "*" }
+  ]
+}

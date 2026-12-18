@@ -1,0 +1,29 @@
+#!/bin/bash
+# Runs once, as root, when the instance first boots (cloud-init). Everything is logged to
+# /var/log/cdp-bench.log. The FIRST thing it does is arm the deadline: whatever happens below, the
+# machine shuts itself down in ${max_minutes} minutes, and because it is set to terminate on
+# shutdown the instance and its disk are deleted.
+exec > /var/log/cdp-bench.log 2>&1
+set -x
+shutdown -h +${max_minutes} "cdp-bench: hard deadline reached" 
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq git build-essential pkg-config libssl-dev cmake curl zip unzip postgresql-client python3 docker.io docker-compose-v2
+systemctl enable --now docker
+curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscli.zip && unzip -q /tmp/awscli.zip -d /tmp && /tmp/aws/install
+usermod -aG docker ubuntu
+
+sudo -u ubuntu -H bash -c 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal'
+sudo -u ubuntu -H bash -c 'git clone ${repo_url} /home/ubuntu/cdp_v9 && cd /home/ubuntu/cdp_v9 && git checkout ${git_ref}'
+
+# Partial results reach S3 every 10 minutes, so the deadline cannot take them with it.
+( while true; do sleep 600; aws s3 sync /home/ubuntu/cdp_v9/bench-out s3://${bucket}/bench-out --region ${region} --only-show-errors; cp /var/log/cdp-bench.log /tmp/l.log; aws s3 cp /tmp/l.log s3://${bucket}/cdp-bench.log --region ${region} --only-show-errors; done ) &
+
+sudo -u ubuntu -H sg docker -c 'cd /home/ubuntu/cdp_v9 && BENCH_NO_TMUX=1 deploy/bench/run_all.sh'
+
+aws s3 sync /home/ubuntu/cdp_v9/bench-out s3://${bucket}/bench-out --region ${region} --only-show-errors
+[ -f /home/ubuntu/bench-results.zip ] && aws s3 cp /home/ubuntu/bench-results.zip s3://${bucket}/bench-results.zip --region ${region}
+aws s3 cp /var/log/cdp-bench.log s3://${bucket}/cdp-bench.log --region ${region}
+# Finished (or failed): stop paying now.
+shutdown -h now

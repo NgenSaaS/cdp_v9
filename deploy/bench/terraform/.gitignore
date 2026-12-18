@@ -1,0 +1,5 @@
+.terraform/
+*.tfstate*
+.env
+bench-results/
+.terraform.lock.hcl
