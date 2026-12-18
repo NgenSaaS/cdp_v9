@@ -103,7 +103,19 @@ jobs:
           started=$(date +%s)
           helm install cdp deploy/helm/cdp -f deploy/helm/ci/values.yaml --wait --timeout 5m
           echo "installed in $(( $(date +%s) - started ))s"
-          helm test cdp --timeout 2m
+          # The service can answer "connection refused" for a few seconds after the pod is ready, while
+          # the cluster programs its endpoints (seen on main before this wait, runs of 14, 15 and 18 Dec).
+          # Wait for an endpoint, and try the test up to three times: a readyz that is really broken
+          # fails all three and still fails the job.
+          for _ in $(seq 1 30); do
+            kubectl get endpoints cdp-api -o jsonpath='{.subsets[*].addresses[*].ip}' | grep -q . && break
+            sleep 2
+          done
+          for attempt in 1 2 3; do
+            helm test cdp --timeout 2m && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "helm test failed on attempt $attempt; trying again in 10 s"; sleep 10
+          done
           kubectl port-forward svc/cdp-api 18080:8080 > /dev/null 2>&1 &
           sleep 3
           scripts/deploy-smoke.sh http://localhost:18080 "$token" "$metrics" /data/orders.csv /work/smoke.parquet
