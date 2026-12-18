@@ -13,7 +13,20 @@ outside the machine. The plan and the reasons are in `docs/plan/STAGE_TEST_PLAN.
 Each script reads the machine first and stops if it has fewer cores than the scenario needs or less
 free disk than the scenario plus 10 GB. Choose the 8-core machine with the 64 GB disk. Run one at a time.
 
-## Run one
+## Automated: one command from your computer
+
+`deploy/bench/codespace.sh e23-7` (or `e19-8`, `e21-10`, `all`) creates the Codespace, installs `psql`,
+brings the code up to date, starts the run so it survives a dropped connection, waits (each check is an
+ssh connection, which keeps the Codespace awake), copies `bench-out/` back to `./bench-results/`, and
+deletes the Codespace. It gives up and deletes after a hard time limit so quota is not burnt.
+
+One-time: install the GitHub CLI, then `gh auth login` and `gh auth refresh -h github.com -s codespace`.
+It runs in your own fork (`<you>/cdp_v9`, created if missing): Codespaces on an organisation's repository
+are billed to the organisation, which has no free quota, while a fork bills your personal free quota.
+It was written without access to a Codespace and has not been run; if a step fails, the message says
+which, and the manual steps below still work.
+
+## Run one by hand
 
 In a Codespace on this repository (open it with a Rust toolchain, Docker, `psql` and Python 3):
 
