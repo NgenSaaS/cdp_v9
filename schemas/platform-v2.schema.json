@@ -1205,6 +1205,74 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "delta"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "archive": {
+                        "description": "Move the files read into this directory after the run commits.",
+                        "properties": {
+                          "directory": {
+                            "description": "Archive directory or object URL.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "directory"
+                        ],
+                        "type": "object"
+                      },
+                      "batch_size": {
+                        "description": "Records per batch, 1 to 1,000,000 (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "columns": {
+                        "description": "Columns to read.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "path": {
+                        "description": "File, wildcard pattern or object URL (s3://, gs://, az://, abfss://).",
+                        "type": "string"
+                      },
+                      "staging": {
+                        "description": "Local folder for object-storage downloads.",
+                        "type": "string"
+                      },
+                      "storage": {
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "boolean",
+                            "number"
+                          ]
+                        },
+                        "description": "Object storage settings (aws_region, aws_endpoint, aws_access_key_id, azure_storage_account_name, google_service_account, ...). Credentials as secret:// references.",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "excel"
                   }
                 },
@@ -2250,6 +2318,7 @@
               "enum": [
                 "api",
                 "csv",
+                "delta",
                 "excel",
                 "fixed_width",
                 "json",
