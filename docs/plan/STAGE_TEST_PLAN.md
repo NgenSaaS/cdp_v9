@@ -1,0 +1,93 @@
+# Plan: groups 1 and 2 on the stage VPS
+
+Status: proposed, waiting for approval. Nothing here has been started, and nothing will start on the
+VPS without an approval for that run.
+
+## What changed since the groups were drawn up
+
+1. **Group 1 does not need the VPS.** The servers I said were missing here (MySQL, SQL Server, SFTP,
+   an S3 store) already run in CI: `docker compose --profile it` starts them and the "Integration
+   services" job tests the connectors against them. E18-3 and E19-1 are code the platform does not
+   have yet (discovery and a plan generator for those sources). I can build and test them in CI. No
+   VPS container is needed for that.
+2. **E16-8 may not need it either.** E23-7 already measured an Explorer with 10,000,000 profiles on the
+   development machine (2.3 GB table, 37 GB disk free now). The note saying 10M "does not fit this
+   machine" was wrong. What E16-8 lacks is the search figures (id prefix, text prefix, substring) at
+   10M. I can run those here, with a release build.
+
+So the VPS is for the runs that are too long or too big for this machine: E19-8, E21-10 and the
+concurrent-writer and release-build parts of E23-7.
+
+## Item by item
+
+| Item | Where it runs | Needs from you |
+|---|---|---|
+| E18-3 discovery for MySQL, SQL Server, SFTP | CI (existing `it` services) | nothing |
+| E19-1 plan generator for MySQL, SQL Server, SFTP, object store | CI (existing `it` services) | nothing |
+| E16-8 Explorer p95 at 10M | this machine, release build | nothing |
+| E20-3 independent labelled data | no container | schema files (below) |
+| E19-8 hours-long soak, restart, slowdown | VPS | approval per run |
+| E21-10 10M identities | VPS | approval per run, VPS size |
+| E23-7 release build, concurrent writers, behaviour filters | VPS | approval per run |
+
+**E20-3.** An attempt to fetch public sample schemas (Chinook, Northwind) was blocked by a safety check in
+this session and I will not retry it. Two ways forward: you attach a few real or public schema files
+(DDL or a column list with the attribute each column should map to), or I write more labelled sets
+myself, which stays "my own data" and does not close the item. Say which.
+
+## How a VPS run is approved
+
+A run is a manual GitHub Actions workflow, `stage-bench`, not a shell on your server. Two gates:
+
+1. **The scenario is reviewed once, in the repository.** Each scenario is a file under `deploy/bench/`
+   that lists exactly what it starts: the images (pinned), CPU and memory limits, the data size, the
+   duration, the ports (none published), and the clean-up. You approve the plan by merging it.
+2. **Each run is approved by you at run time.** The workflow uses a GitHub environment, `qa-bench`, with
+   you as required reviewer. The run does not start until you press Approve in GitHub. You can say no.
+
+What a run does on the VPS, and nothing else:
+
+- Reads the VPS size and free disk first and stops if the scenario does not fit (it needs its own
+  disk plus 10 GB spare).
+- Uses its own compose project, `cdp-bench-<scenario>-<run id>`, its own network and its own volumes, all
+  labelled `cdp.bench=true`. It never stops, restarts or reads the `cdp.ngensaas.shop` stack.
+- Caps itself below the VPS size so the QA stack keeps one core and 2 GB.
+- Publishes no ports; the load generator runs in the same project.
+- Has a hard time limit and always tears down (`down -v`, plus a check that no `cdp.bench` container or
+  volume is left).
+- Sends the results back as a workflow artifact. I turn them into the report and a pull request. The VPS
+  never pushes anything.
+
+The secrets are the ones the deploy workflow already uses (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`,
+`VPS_KNOWN_HOSTS`). I add no new secret and the key is not shared with any other repository.
+
+## The runs
+
+| Run | What it starts | Load | Time | Disk | Reads as done when |
+|---|---|---|---|---|---|
+| E19-8 soak | release `cdp` api, PostgreSQL 17, load generator | `benchmarks/ingest_load.py`, 4 threads, 200-event batches, 4 hours; api restarted once at 2 h; a reader polling profiles and the monitor the whole time; PostgreSQL statistics and table size sampled every minute | about 4.5 h | 40 GB | stored rows equal accepted rows, no errors, p99 steady, restart recovers with no loss or duplicate, and the slowdown seen in the 25-minute soak is explained (table or index growth, vacuum, or something in the api) or shown not to recur |
+| E21-10 identities | release `cdp`, PostgreSQL 17 | 10,000,000 profiles loaded in the shape `match_scale.rs` uses, one full scan, one incremental scan, memory of the scanning process | 2 to 4 h | 60 GB | full-scan time, incremental time and peak memory are measured at 10M |
+| E23-7 release | release `cdp`, PostgreSQL 17 | the Explorer scale benchmarks at 10M on a release build; `profile_write_cost.py` with 1, 4 and 16 concurrent writers; the behaviour filters | 1 to 2 h | 30 GB | p95 per query type, write cost per writer count, behaviour filters timed |
+
+The disk and time figures are estimates from the 10M table (2.3 GB plus indexes) and the 25-minute soak;
+the first run of each corrects them. **I do not know the VPS size.** Please tell me its cores, memory and
+free disk. If E21-10 does not fit, I will say so and run it at the size that does, labelled as such, not
+extrapolate.
+
+## Order
+
+1. Build E18-3 and E19-1 in CI, one PR each, merged on green.
+2. Run E16-8 at 10M here; write up and update the plan status.
+3. After you approve this plan: add `stage-bench` and the three scenario files in one PR (no container is
+   started by merging it).
+4. You create the `qa-bench` environment with yourself as reviewer. I start E23-7 first (shortest), then
+   E19-8, then E21-10, one at a time, each waiting for your Approve.
+5. After each run: report, plan status updated, containers confirmed gone.
+
+## What I will not do
+
+- Start anything on the VPS that is not in a scenario file you have merged and a run you have approved.
+- Touch the QA stack, its volumes or its Caddy.
+- Mark an item done on a smaller run than the story asks for. A run that did not fit is reported as
+  what it was.
+- Put a credential in a workflow input, a scenario file or a log.
