@@ -1707,6 +1707,14 @@ function checkRows(test) {
 const HEALTH_BADGE = { healthy: 'succeeded', failing: 'failed', stale: 'queued', paused: 'queued', never_synced: 'queued' };
 const healthBadge = (x) => h('span', { class: 'badge ' + (HEALTH_BADGE[x.state] || 'queued') }, x.state.replace('_', ' '));
 
+// What the wizard can connect: the config key that names the data, and how to label it.
+const CONNECT_KINDS = [
+  { id: 'postgresql', label: 'PostgreSQL', key: 'table', target: 'Table', placeholder: 'public.customers', hint: 'schema-qualified if it is not in the default schema' },
+  { id: 'mysql', label: 'MySQL', key: 'table', target: 'Table', placeholder: 'customers', hint: 'in the database the secret names' },
+  { id: 'sqlserver', label: 'SQL Server', key: 'table', target: 'Table', placeholder: 'dbo.customers', hint: 'schema.table' },
+  { id: 'sftp', label: 'SFTP files', key: 'path', target: 'Path', placeholder: '/drop/customers_*.csv', hint: 'a file or a pattern on the server', file: true },
+];
+
 // The connection wizard (E18-5): details, then the connection (secret
 // references only), then a test. The source is saved before it is tested and
 // can be edited and tested again; nothing here ever takes a password.
@@ -1718,7 +1726,24 @@ async function connectView() {
     owner: h('input', { type: 'text', maxlength: '512', placeholder: 'Who to ask', 'aria-label': 'Owner' }),
     url: h('input', { type: 'text', placeholder: 'secret://env/CRM_DATABASE_URL', 'aria-label': 'Connection secret reference' }),
     table: h('input', { type: 'text', placeholder: 'customers', 'aria-label': 'Table' }),
+    format: h('select', { 'aria-label': 'File format' }, ['csv', 'json', 'parquet', 'excel', 'fixed_width'].map((x) => h('option', { value: x }, x))),
+    hostKey: h('input', { type: 'text', placeholder: 'ssh-ed25519 AAAA… (the server public key)', 'aria-label': 'Host key' }),
   };
+  const connector = h('select', { 'aria-label': 'Connector' }, CONNECT_KINDS.map((k) => h('option', { value: k.id }, k.label)));
+  const kind = () => CONNECT_KINDS.find((k) => k.id === connector.value);
+  const tableRow = h('div', { class: 'row' });
+  const formatRow = h('div', { class: 'row' });
+  const hostRow = h('div', { class: 'row' });
+  const adapt = () => {
+    const k = kind();
+    f.table.setAttribute('aria-label', k.target);
+    f.table.placeholder = k.placeholder;
+    tableRow.replaceChildren(h('b', {}, k.target), f.table, h('span', { class: 'mute' }, k.hint));
+    formatRow.replaceChildren(...(k.file ? [h('b', {}, 'File format'), f.format, h('span', { class: 'mute' }, 'how the files are read')] : []));
+    hostRow.replaceChildren(...(k.file ? [h('b', {}, 'Host key'), f.hostKey, h('span', { class: 'mute' }, 'the server public key to trust; not a secret')] : []));
+  };
+  connector.addEventListener('change', adapt);
+  adapt();
   const message = h('div', {});
   const result = h('div', {});
   const save = h('button', { class: 'primary', onclick: async () => {
@@ -1726,10 +1751,15 @@ async function connectView() {
     const name = f.name.value.trim();
     if (!/^[a-z0-9_-]{1,64}$/.test(name)) { message.replaceChildren(h('div', { class: 'error' }, 'Name: 1 to 64 lower-case letters, digits, - or _.')); return; }
     if (!f.url.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The connection must be a secret reference such as secret://env/CRM_DATABASE_URL. The platform never stores a password.')); return; }
-    if (!f.table.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Name the table to read.')); return; }
+    const k = kind();
+    if (!f.table.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Name the ' + k.target.toLowerCase() + ' to read.')); return; }
+    if (f.table.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The ' + k.target.toLowerCase() + ' is a plain name, not a secret reference.')); return; }
     save.disabled = true;
     try {
-      const body = { connector: 'postgresql', config: { url: f.url.value.trim(), table: f.table.value.trim() }, description: f.description.value.trim() || null, owner: f.owner.value.trim() || null };
+      const config = { url: f.url.value.trim() };
+      config[k.key] = f.table.value.trim();
+      if (k.file) { config.format = f.format.value; if (f.hostKey.value.trim()) config.host_key = f.hostKey.value.trim(); }
+      const body = { connector: k.id, config, description: f.description.value.trim() || null, owner: f.owner.value.trim() || null };
       await call('PUT', ws('/v1/sources/' + encodeURIComponent(name)), JSON.stringify(body));
       const test = await post(ws('/v1/sources/' + encodeURIComponent(name) + '/test'));
       result.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, 'Connection test · ' + (test.ok ? 'passed' : 'failed')), h('div', { class: 'pb' }, checkRows(test),
@@ -1740,9 +1770,9 @@ async function connectView() {
   } }, 'Connect and test');
   const row = (label, el, hint) => h('div', { class: 'row' }, h('b', {}, label), el, hint ? h('span', { class: 'mute' }, hint) : null);
   view.replaceChildren(h('h1', {}, 'Connect a data source'),
-    h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. Only PostgreSQL is offered here; other connectors are registered through the API (PUT /v1/sources/{name}).'),
+    h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. PostgreSQL, MySQL, SQL Server and SFTP files are offered here; other connectors are registered through the API (PUT /v1/sources/{name}).'),
     h('div', { class: 'pn' }, h('h3', {}, '1 · Details'), h('div', { class: 'pb' }, row('Name', f.name, 'lower-case, no spaces'), row('Description', f.description), row('Owner', f.owner))),
-    h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Secret', f.url, 'a reference to where the connection URL is kept'), row('Table', f.table))),
+    h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Connector', connector), row('Secret', f.url, 'a reference to where the connection URL is kept'), tableRow, formatRow, hostRow)),
     h('div', { class: 'pn' }, h('h3', {}, '3 · Test'), h('div', { class: 'pb' }, h('div', { class: 'row' }, save), message)),
     result);
 }
