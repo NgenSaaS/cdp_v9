@@ -19,8 +19,9 @@ need() { # need <cores> <disk_gb>
   cores=$(nproc); free=$(df -BG --output=avail "$ROOT" | tail -1 | tr -dc 0-9)
   log "machine: ${cores} cores, $(free -g | awk '/Mem:/{print $2}') GB RAM, ${free} GB free disk"
   if [ "${BENCH_REHEARSAL:-0}" = 1 ]; then log "rehearsal: size check skipped; the numbers from this run mean nothing"; return 0; fi
-  if [ "$cores" -lt "$1" ] || [ "$free" -lt $(($2 + 10)) ]; then
-    log "does not fit: needs ${1} cores and $(($2 + 10)) GB free (its disk plus 10 GB spare). Stopping."
+  local spare="${BENCH_SPARE_GB:-10}"
+  if [ "$cores" -lt "$1" ] || [ "$free" -lt $(($2 + spare)) ]; then
+    log "does not fit: needs ${1} cores and $(($2 + spare)) GB free (its disk plus ${spare} GB spare). Stopping."
     exit 3
   fi
   { echo "cores=$cores"; echo "free_gb=$free"; uname -a; lscpu | sed -n '1,20p'; } > "$OUT/machine.txt"
@@ -30,6 +31,12 @@ build() { # a release build of the platform
   [ -x "$CLI" ] && return 0
   log "building release pipeline-cli (first run: 10 to 20 minutes)"
   (cd "$ROOT" && cargo build --release -p pipeline-cli) >> "$OUT/build.log" 2>&1
+  if [ "${BENCH_SLIM:-0}" = 1 ]; then
+    # Small disk: keep the binary, drop the 5 GB of build products around it.
+    mkdir -p "$ROOT/.bench-bin" && cp "$CLI" "$ROOT/.bench-bin/pipeline-cli"
+    rm -rf "$ROOT/target"; mkdir -p "$ROOT/target/release"; cp "$ROOT/.bench-bin/pipeline-cli" "$CLI"
+    log "slim build: kept the binary, removed the rest of target/ ($(df -BG --output=avail "$ROOT" | tail -1 | tr -dc 0-9) GB free now)"
+  fi
 }
 
 db_up() { # starts the bench database, unless BENCH_PG_URL points at one already running
