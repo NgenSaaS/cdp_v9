@@ -11,6 +11,11 @@ use crate::{Control, db_error};
 use platform_core::Diagnostic;
 use serde_json::{Map, Value, json};
 
+/// The most rows of one run kept in the database; the evidence bundle has them all.
+pub const PIPELINE_REJECTS_PER_RUN: usize = 500;
+/// The most open rows kept for one pipeline; the oldest are dropped first.
+const PIPELINE_REJECTS_KEPT: i64 = 5000;
+
 fn bad(message: &str) -> Diagnostic {
     Diagnostic::invalid("quarantine", message.to_owned()).with_code("PLAT-DSRC-001")
 }
@@ -32,6 +37,53 @@ impl Control {
             .map_err(|e| db_error("close rejected row", &e))
     }
 
+    /// Keeps the rows a pipeline run quarantined (E22-4), masked, under the source
+    /// `pipeline:<name>`, so they show in the failed-records view like a customer
+    /// source's. A run keeps at most [`PIPELINE_REJECTS_PER_RUN`] rows here (the evidence
+    /// bundle has the rest) and a pipeline at most [`PIPELINE_REJECTS_KEPT`] open rows,
+    /// oldest dropped first. Personal values are masked before they are stored.
+    ///
+    /// # Errors
+    /// A bad workspace or pipeline name; a database diagnostic.
+    pub fn record_pipeline_rejects(
+        &mut self,
+        workspace: &str,
+        pipeline: &str,
+        run_id: &str,
+        rows: &[(Vec<String>, Map<String, Value>)],
+    ) -> Result<u64, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(pipeline) {
+            return Err(bad(
+                "workspace and pipeline: lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let source = format!("pipeline:{pipeline}");
+        let db = |e: postgres::Error| db_error("record pipeline rejects", &e);
+        let mut kept = 0_u64;
+        for (n, (reasons, record)) in rows.iter().take(PIPELINE_REJECTS_PER_RUN).enumerate() {
+            let id = format!("{run_id}:{}", n + 1);
+            kept += self
+                .client
+                .execute(
+                    &format!("INSERT INTO {s}.customer_rejects (workspace, source, profile_id, reasons, row_data, failed_values) VALUES ($1, $2, $3, $4, $5, '{{}}'::jsonb) ON CONFLICT (workspace, source, profile_id) WHERE profile_id <> '' DO NOTHING"),
+                    &[&workspace, &source, &id, &json!(reasons), &Value::Object(mask_attributes(record))],
+                )
+                .map_err(db)?;
+        }
+        self.client
+            .execute(
+                &format!("DELETE FROM {s}.customer_rejects WHERE workspace = $1 AND source = $2 AND status = 'open' AND id NOT IN (SELECT id FROM {s}.customer_rejects WHERE workspace = $1 AND source = $2 AND status = 'open' ORDER BY id DESC LIMIT $3)"),
+                &[&workspace, &source, &PIPELINE_REJECTS_KEPT],
+            )
+            .map_err(db)?;
+        Ok(kept)
+    }
+
     /// Failed records, newest first, with the counts by status.
     ///
     /// `status` is `open`, `dismissed` or `resolved`; `source` narrows to one source.
@@ -46,7 +98,10 @@ impl Control {
         limit: i64,
         offset: i64,
     ) -> Result<Value, Diagnostic> {
-        if !valid_workspace(workspace) || source.is_some_and(|x| !valid_name(x)) {
+        // A pipeline's rows are filed under `pipeline:<name>`.
+        let valid_source =
+            |x: &str| valid_name(x) || x.strip_prefix("pipeline:").is_some_and(valid_name);
+        if !valid_workspace(workspace) || source.is_some_and(|x| !valid_source(x)) {
             return Err(bad(
                 "workspace and source: lower-case letters, digits, '-' or '_'",
             ));

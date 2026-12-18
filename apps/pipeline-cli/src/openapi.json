@@ -4612,7 +4612,7 @@
     },
     "/v1/quality/failed": {
       "get": {
-        "summary": "Failed (quarantined) customer records with the rule, the masked value and the source",
+        "summary": "Failed (quarantined) records with the rule, the masked value and the source (customer sources, and pipelines as pipeline:<name>)",
         "responses": {
           "200": {
             "description": "Counts by status and a page of records"

@@ -253,6 +253,8 @@ pub(crate) struct Quarantine<'a> {
     sink: Option<(String, Value)>,
     writers: HashMap<String, Writer>,
     pub targets: Vec<String>,
+    /// The first rows that took the default target, for the failed-records store.
+    pub kept: Vec<(Vec<String>, serde_json::Map<String, Value>)>,
 }
 
 impl<'a> Quarantine<'a> {
@@ -269,6 +271,7 @@ impl<'a> Quarantine<'a> {
             sink,
             writers: HashMap::new(),
             targets: Vec::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -278,6 +281,15 @@ impl<'a> Quarantine<'a> {
         rows: Vec<QuarantinedRow>,
     ) -> Result<(), Diagnostic> {
         let key = format!("{:?}", step.quarantine);
+        if matches!(step.quarantine, QuarantineTarget::Default) {
+            let room =
+                control::quarantine::PIPELINE_REJECTS_PER_RUN.saturating_sub(self.kept.len());
+            self.kept.extend(
+                rows.iter()
+                    .take(room)
+                    .map(|r| (r.reasons.clone(), r.record.clone())),
+            );
+        }
         if !self.writers.contains_key(&key) {
             let (writer, label) = match &step.quarantine {
                 QuarantineTarget::Default | QuarantineTarget::Path(_) => {
@@ -956,6 +968,7 @@ fn run_inner(
             checkpoint: live,
             run_id: run_id.to_owned(),
             quarantined: progress.quarantined,
+            quarantined_rows: std::mem::take(&mut quarantine.kept),
             evidence: None,
             lineage: evidence.lineage.clone(),
         });
@@ -1073,6 +1086,7 @@ fn run_inner(
         checkpoint: position,
         run_id: run_id.to_owned(),
         quarantined: progress.quarantined,
+        quarantined_rows: std::mem::take(&mut quarantine.kept),
         evidence: None,
         lineage: evidence.lineage.clone(),
     })
