@@ -6,7 +6,8 @@
 //! and `read` (the account can read). Each failure carries a stable code and
 //! a remediation; nothing a secret resolved to is ever returned.
 //!
-//! `PostgreSQL` sources are tested and discovered; file sources are checked
+//! `PostgreSQL`, `MySQL`, SQL Server and SFTP sources are tested and discovered (SFTP
+//! lists the files and reads the first one's header); local file sources are checked
 //! for their path. Other connectors answer `PLAT-DSRC-100` until theirs is
 //! written.
 use connectors::secrets::PlatformSecrets;
@@ -79,6 +80,68 @@ fn resolve_all(config: &Value, secrets: &PlatformSecrets) -> Result<String, Diag
     Ok(format!("{count} secret reference(s) resolved"))
 }
 
+/// Records one named check of a connection test.
+type Run<'a> = &'a mut dyn FnMut(&str, Result<String, Diagnostic>);
+
+fn mysql_checks(source: &Source, secrets: &PlatformSecrets, run: Run<'_>) {
+    let mut conn = None;
+    run(
+        "connect",
+        config_text(&source.config, "url", secrets).and_then(|url| {
+            conn = Some(connectors::mysql_io::connect(&url, &source.config)?);
+            Ok("connected".to_owned())
+        }),
+    );
+    run(
+        "read",
+        match conn.as_mut() {
+            Some(c) => connectors::mysql_io::read_check(
+                c,
+                source.config.get("table").and_then(Value::as_str),
+            ),
+            None => Ok(String::new()),
+        },
+    );
+}
+
+fn sqlserver_checks(source: &Source, secrets: &PlatformSecrets, run: Run<'_>) {
+    let mut conn = None;
+    run(
+        "connect",
+        config_text(&source.config, "url", secrets).and_then(|url| {
+            conn = Some(connectors::sqlserver_io::connect(&url, &source.config)?);
+            Ok("connected".to_owned())
+        }),
+    );
+    run(
+        "read",
+        match conn.as_mut() {
+            Some(c) => c.read_check(source.config.get("table").and_then(Value::as_str)),
+            None => Ok(String::new()),
+        },
+    );
+}
+
+fn sftp_checks(source: &Source, secrets: &PlatformSecrets, run: Run<'_>) {
+    let mut conn = None;
+    run(
+        "connect",
+        config_text(&source.config, "url", secrets).and_then(|url| {
+            conn = Some(connectors::sftp_io::connect(&url, &source.config)?);
+            Ok("connected, host key verified".to_owned())
+        }),
+    );
+    run(
+        "read",
+        match conn.as_ref() {
+            Some(c) => config_text(&source.config, "path", secrets)
+                .and_then(|path| c.list(&path))
+                .map(|files| format!("{} file(s) match", files.len())),
+            None => Ok(String::new()),
+        },
+    );
+}
+
 /// Runs the connection test for `source`.
 #[must_use]
 pub fn test(source: &Source, secrets: &PlatformSecrets) -> Value {
@@ -112,6 +175,9 @@ pub fn test(source: &Source, secrets: &PlatformSecrets) -> Value {
                 },
             );
         }
+        "mysql" => mysql_checks(source, secrets, &mut run),
+        "sqlserver" => sqlserver_checks(source, secrets, &mut run),
+        "sftp" => sftp_checks(source, secrets, &mut run),
         "csv" | "json" | "parquet" => run(
             "read",
             config_text(&source.config, "path", secrets).and_then(|path| {
@@ -181,22 +247,200 @@ pub fn discover(
     schema: Option<&str>,
     secrets: &PlatformSecrets,
 ) -> Result<Value, Diagnostic> {
-    if source.connector == "csv" {
-        return discover_csv(source, secrets);
+    discover_with(
+        source,
+        &Discovery {
+            schema,
+            table: None,
+            samples: 0,
+        },
+        secrets,
+    )
+}
+
+/// What a discovery is asked for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Discovery<'a> {
+    /// Only this database schema.
+    pub schema: Option<&'a str>,
+    /// A table to give shape samples for (databases; a file source always has its one file).
+    pub table: Option<&'a str>,
+    /// How many sample rows to take, 0 for none, at most `MAX_SAMPLES`.
+    pub samples: usize,
+}
+
+/// The most sample values shown for a column.
+pub const MAX_SAMPLES: usize = 5;
+
+/// The shape of a value, never the value: letters become `a` or `A`, digits `9`, anything else
+/// stays as it is, and at most 24 characters are kept. `Ada Lovelace` is `Aaa Aaaaaaaa`, a
+/// date `9999-99-99`.
+#[must_use]
+pub fn shape(value: &str) -> String {
+    value
+        .chars()
+        .take(24)
+        .map(|c| match c {
+            c if c.is_ascii_digit() => '9',
+            c if c.is_alphabetic() && c.is_uppercase() => 'A',
+            c if c.is_alphabetic() => 'a',
+            c => c,
+        })
+        .collect()
+}
+
+/// Puts the shapes of `rows` (one cell per column) into the columns of the one table in `found`.
+fn attach_samples(found: &mut Value, rows: &[Vec<Option<String>>]) {
+    let Some(Value::Array(columns)) = found.pointer_mut("/tables/0/columns") else {
+        return;
+    };
+    for (i, column) in columns.iter_mut().enumerate() {
+        let shapes: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.get(i).cloned().flatten())
+            .filter(|v| !v.is_empty())
+            .map(|v| shape(&v))
+            .collect();
+        column["samples"] = json!(shapes);
     }
-    if source.connector != "postgresql" {
+}
+
+/// The table `name` (as written, `schema.table` or `table`) from a discovery answer, alone.
+fn only_table(mut found: Value, name: &str) -> Result<Value, Diagnostic> {
+    let (schema, table) = name.rsplit_once('.').map_or(("", name), |(s, t)| (s, t));
+    let kept: Vec<Value> = found["tables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["table"] == table && (schema.is_empty() || t["schema"] == schema))
+        .take(1)
+        .cloned()
+        .collect();
+    if kept.is_empty() {
         return Err(failure(
-            "PLAT-DSRC-100",
-            format!(
-                "schema discovery is not available for '{}' yet",
-                source.connector
-            ),
-            "describe the schema in the pipeline's mapping instead",
+            "PLAT-DSRC-103",
+            format!("the account cannot see a table named {name}"),
+            "check the name, or grant the account access to it",
         ));
     }
+    found["tables"] = json!(kept);
+    Ok(found)
+}
+
+/// As [`discover`], and with a table and a number of samples, shapes of the first rows of the
+/// table's columns (E18-3). A sample is the shape of a value, never the value, so the answer
+/// holds nothing personal; for a file source the rows already read for the types are used.
+///
+/// # Errors
+/// As [`discover`]; `PLAT-DSRC-103` when the table is not one the account can see.
+pub fn discover_with(
+    source: &Source,
+    ask: &Discovery<'_>,
+    secrets: &PlatformSecrets,
+) -> Result<Value, Diagnostic> {
+    let samples = ask.samples.min(MAX_SAMPLES);
+    let schema = ask.schema.unwrap_or("");
+    let mut found = match source.connector.as_str() {
+        "csv" => return discover_csv(source, secrets, samples),
+        "sftp" => return discover_sftp(source, secrets, samples),
+        "mysql" => {
+            let url = config_text(&source.config, "url", secrets)?;
+            tables_from(connectors::mysql_io::catalog(&url, &source.config, schema)?)
+        }
+        "sqlserver" => {
+            let url = config_text(&source.config, "url", secrets)?;
+            let mut conn = connectors::sqlserver_io::connect(&url, &source.config)?;
+            tables_from(conn.catalog(schema)?)
+        }
+        "postgresql" => discover_pg(source, schema, secrets)?,
+        other => {
+            return Err(failure(
+                "PLAT-DSRC-100",
+                format!("schema discovery is not available for '{other}' yet"),
+                "describe the schema in the pipeline's mapping instead",
+            ));
+        }
+    };
+    let (Some(table), true) = (ask.table, samples > 0) else {
+        return Ok(found);
+    };
+    found = only_table(found, table)?;
+    let names: Vec<String> = found["tables"][0]["columns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["name"].as_str().map(str::to_owned))
+        .collect();
+    let url = config_text(&source.config, "url", secrets)?;
+    let qualified = match found["tables"][0]["schema"].as_str() {
+        Some(s) if !s.is_empty() => format!(
+            "{s}.{table}",
+            table = found["tables"][0]["table"].as_str().unwrap_or(table)
+        ),
+        _ => table.to_owned(),
+    };
+    let rows = match source.connector.as_str() {
+        "mysql" => connectors::mysql_io::sample(&url, &source.config, &qualified, &names, samples)?,
+        "sqlserver" => connectors::sqlserver_io::connect(&url, &source.config)?
+            .sample(&qualified, &names, samples)?,
+        _ => pg_sample(&url, &source.config, &qualified, &names, samples)?,
+    };
+    attach_samples(&mut found, &rows);
+    Ok(found)
+}
+
+fn pg_sample(
+    url: &str,
+    config: &Value,
+    table: &str,
+    columns: &[String],
+    limit: usize,
+) -> Result<Vec<Vec<Option<String>>>, Diagnostic> {
+    let (mut client, _) = connectors::pg::connect(url, config)?;
+    let quoted = |name: &str| {
+        name.split('.')
+            .map(connectors::pg::quote)
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    let select: Vec<String> = columns
+        .iter()
+        .map(|c| format!("{}::text", connectors::pg::quote(c)))
+        .collect();
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {} FROM {} LIMIT {limit}",
+                select.join(", "),
+                quoted(table)
+            ),
+            &[],
+        )
+        .map_err(|e| {
+            failure(
+                "PLAT-DSRC-103",
+                e.as_db_error()
+                    .map_or_else(|| e.to_string(), |d| d.message().to_owned()),
+                "grant the account SELECT on the table",
+            )
+        })?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (0..columns.len())
+                .map(|i| r.get::<_, Option<String>>(i))
+                .collect()
+        })
+        .collect())
+}
+
+fn discover_pg(
+    source: &Source,
+    schema: &str,
+    secrets: &PlatformSecrets,
+) -> Result<Value, Diagnostic> {
     let url = config_text(&source.config, "url", secrets)?;
     let (mut client, _) = connectors::pg::connect(&url, &source.config)?;
-    let filter = schema.unwrap_or("");
     let rows = client
         .query(
             "SELECT c.table_schema, c.table_name, t.table_type, c.column_name, c.data_type, c.is_nullable
@@ -206,7 +450,7 @@ pub fn discover(
              WHERE c.table_schema NOT IN ('pg_catalog', 'information_schema')
                AND ($1 = '' OR c.table_schema = $1)
              ORDER BY c.table_schema, c.table_name, c.ordinal_position",
-            &[&filter],
+            &[&schema],
         )
         .map_err(|e| {
             failure(
@@ -215,36 +459,98 @@ pub fn discover(
                 "grant the account access to the catalog",
             )
         })?;
+    Ok(tables_from(rows.iter().map(|row| {
+        connectors::mysql_io::CatalogColumn {
+            schema: row.get(0),
+            table: row.get(1),
+            kind: row.get::<_, String>(2).to_lowercase(),
+            column: row.get(3),
+            data_type: row.get(4),
+            nullable: row.get::<_, String>(5) == "YES",
+        }
+    })))
+}
+
+/// Groups catalog rows (in table order) into the `tables` answer: at most `MAX_TABLES`, with
+/// `truncated` saying there were more.
+fn tables_from(rows: impl IntoIterator<Item = connectors::mysql_io::CatalogColumn>) -> Value {
     let mut tables: Vec<Map<String, Value>> = Vec::new();
     let mut truncated = false;
-    for row in &rows {
-        let (schema, table): (String, String) = (row.get(0), row.get(1));
+    for row in rows {
         let fresh = tables
             .last()
-            .is_none_or(|t| t["schema"] != schema || t["table"] != table);
+            .is_none_or(|t| t["schema"] != row.schema || t["table"] != row.table);
         if fresh {
             if tables.len() == MAX_TABLES {
                 truncated = true;
                 break;
             }
-            let kind: String = row.get(2);
             let mut t = Map::new();
-            t.insert("schema".into(), json!(schema));
-            t.insert("table".into(), json!(table));
-            t.insert("type".into(), json!(kind.to_lowercase()));
+            t.insert("schema".into(), json!(row.schema));
+            t.insert("table".into(), json!(row.table));
+            t.insert("type".into(), json!(row.kind));
             t.insert("columns".into(), json!([]));
             tables.push(t);
         }
-        let nullable: String = row.get(5);
         if let Some(Value::Array(columns)) = tables.last_mut().and_then(|t| t.get_mut("columns")) {
             columns.push(json!({
-                "name": row.get::<_, String>(3),
-                "type": row.get::<_, String>(4),
-                "nullable": nullable == "YES",
+                "name": row.column,
+                "type": row.data_type,
+                "nullable": row.nullable,
             }));
         }
     }
-    Ok(json!({ "tables": tables, "truncated": truncated }))
+    json!({ "tables": tables, "truncated": truncated })
+}
+
+/// The most bytes of a remote file read to find its columns.
+const SFTP_HEAD_BYTES: usize = 1 << 20;
+/// The most remote files a discovery names.
+const SFTP_MAX_FILES: usize = 200;
+
+/// The files an SFTP source's `path` (a file or a pattern) names, with the columns of the first
+/// one read as CSV from its first megabyte. Only names, sizes, times and column names and types
+/// come back; no cell value is returned.
+fn discover_sftp(
+    source: &Source,
+    secrets: &PlatformSecrets,
+    samples: usize,
+) -> Result<Value, Diagnostic> {
+    let url = config_text(&source.config, "url", secrets)?;
+    let path = config_text(&source.config, "path", secrets)?;
+    let connection = connectors::sftp_io::connect(&url, &source.config)?;
+    let files = connection.list(&path)?;
+    let listed: Vec<Value> = files
+        .iter()
+        .take(SFTP_MAX_FILES)
+        .map(|f| json!({"path": f.path, "size": f.size, "modified": f.mtime}))
+        .collect();
+    let first = &files[0];
+    let delimiter = source
+        .config
+        .get("delimiter")
+        .and_then(Value::as_str)
+        .and_then(|d| u8::try_from(d.chars().next()?).ok())
+        .unwrap_or(b',');
+    let (mut bytes, cut) = connection.head(&first.path, SFTP_HEAD_BYTES)?;
+    if cut {
+        // The last line is probably half a row.
+        if let Some(end) = bytes.iter().rposition(|b| *b == b'\n') {
+            bytes.truncate(end + 1);
+        }
+    }
+    let reader = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .flexible(true)
+        .from_reader(bytes.as_slice());
+    let (columns, rows) = csv_columns(reader, samples)?;
+    let name = first.path.rsplit('/').next().unwrap_or(&first.path);
+    Ok(json!({
+        "tables": [{ "schema": "sftp", "table": name, "type": "file", "columns": columns, "rows_read": rows, "size": first.size }],
+        "files": listed,
+        "columns_from": first.path,
+        "truncated": files.len() > SFTP_MAX_FILES,
+    }))
 }
 
 /// The most rows read to infer a CSV column's type.
@@ -315,10 +621,68 @@ pub fn allowed_file(path: &str) -> Result<String, Diagnostic> {
     Ok(under_file_root(&root, path)?.to_string_lossy().into_owned())
 }
 
+fn csv_unreadable(e: &csv::Error) -> Diagnostic {
+    failure(
+        "PLAT-DSRC-103",
+        format!("not readable as CSV: {e}"),
+        "check the file's delimiter and quoting",
+    )
+}
+
+/// The columns of a CSV read from `reader`: names from the header, types from the first rows,
+/// and how many rows that was. No cell value is returned.
+fn csv_columns<R: std::io::Read>(
+    mut reader: csv::Reader<R>,
+    samples: usize,
+) -> Result<(Vec<Value>, usize), Diagnostic> {
+    let names: Vec<String> = reader
+        .headers()
+        .map_err(|e| csv_unreadable(&e))?
+        .iter()
+        .map(str::to_owned)
+        .collect();
+    let mut cells: Vec<Vec<String>> = vec![Vec::new(); names.len()];
+    let mut rows = 0_usize;
+    for record in reader.records().take(CSV_SAMPLE_ROWS) {
+        let record = record.map_err(|e| csv_unreadable(&e))?;
+        for (i, column) in cells.iter_mut().enumerate() {
+            column.push(record.get(i).unwrap_or("").to_owned());
+        }
+        rows += 1;
+    }
+    let columns = names
+        .iter()
+        .zip(&cells)
+        .map(|(name, values)| {
+            let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+            let mut column = json!({
+                "name": name,
+                "type": infer_type(&refs),
+                "nullable": values.iter().any(String::is_empty),
+            });
+            if samples > 0 {
+                let shapes: Vec<String> = values
+                    .iter()
+                    .filter(|v| !v.is_empty())
+                    .take(samples)
+                    .map(|v| shape(v))
+                    .collect();
+                column["samples"] = json!(shapes);
+            }
+            column
+        })
+        .collect();
+    Ok((columns, rows))
+}
+
 /// The columns of a CSV source's file: names from the header, types read
 /// from its first rows. No cell value is returned. Only files under
 /// `CDP_SOURCE_FILE_ROOT` are read.
-fn discover_csv(source: &Source, secrets: &PlatformSecrets) -> Result<Value, Diagnostic> {
+fn discover_csv(
+    source: &Source,
+    secrets: &PlatformSecrets,
+    samples: usize,
+) -> Result<Value, Diagnostic> {
     let root = std::env::var(FILE_ROOT_ENV)
         .ok()
         .and_then(|r| std::fs::canonicalize(r).ok())
@@ -337,45 +701,12 @@ fn discover_csv(source: &Source, secrets: &PlatformSecrets) -> Result<Value, Dia
         .and_then(Value::as_str)
         .and_then(|d| u8::try_from(d.chars().next()?).ok())
         .unwrap_or(b',');
-    let bad = |e: &csv::Error| {
-        failure(
-            "PLAT-DSRC-103",
-            format!("not readable as CSV: {e}"),
-            "check the file's delimiter and quoting",
-        )
-    };
-    let mut reader = csv::ReaderBuilder::new()
+    let reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .flexible(true)
         .from_path(&file)
-        .map_err(|e| bad(&e))?;
-    let names: Vec<String> = reader
-        .headers()
-        .map_err(|e| bad(&e))?
-        .iter()
-        .map(str::to_owned)
-        .collect();
-    let mut cells: Vec<Vec<String>> = vec![Vec::new(); names.len()];
-    let mut rows = 0_usize;
-    for record in reader.records().take(CSV_SAMPLE_ROWS) {
-        let record = record.map_err(|e| bad(&e))?;
-        for (i, column) in cells.iter_mut().enumerate() {
-            column.push(record.get(i).unwrap_or("").to_owned());
-        }
-        rows += 1;
-    }
-    let columns: Vec<Value> = names
-        .iter()
-        .zip(&cells)
-        .map(|(name, values)| {
-            let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-            json!({
-                "name": name,
-                "type": infer_type(&refs),
-                "nullable": values.iter().any(String::is_empty),
-            })
-        })
-        .collect();
+        .map_err(|e| csv_unreadable(&e))?;
+    let (columns, rows) = csv_columns(reader, samples)?;
     let table = file
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());

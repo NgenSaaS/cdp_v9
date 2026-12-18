@@ -2660,7 +2660,7 @@
     "/v1/sources/{name}/schema": {
       "get": {
         "operationId": "sourceSchema",
-        "summary": "Tables and columns the source's account can see (PostgreSQL)",
+        "summary": "Tables and columns the source's account can see (PostgreSQL, MySQL, SQL Server, CSV and SFTP files); with table and samples, the shapes of a few values",
         "tags": [
           "sources"
         ],
@@ -2690,6 +2690,24 @@
             "description": "Only this database schema.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "query",
+            "description": "Give shape samples for this table (databases); a file source always has its one file.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "samples",
+            "in": "query",
+            "description": "How many sample rows, at most 5. A sample is the shape of a value (letters a or A, digits 9), never the value.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5
             }
           }
         ],

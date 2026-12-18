@@ -463,6 +463,24 @@ impl Connection {
         Ok(bytes)
     }
 
+    /// The first `max` bytes of a file, for reading a header; `truncated` says there was more.
+    ///
+    /// # Errors
+    /// Returns a transfer diagnostic.
+    pub fn head(&self, remote: &str, max: usize) -> Result<(Vec<u8>, bool), Diagnostic> {
+        let file = self
+            .sftp
+            .open(Path::new(remote))
+            .map_err(|e| transfer_error(remote, &e))?;
+        let mut bytes = Vec::new();
+        file.take(max as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| transfer_error(remote, &e))?;
+        let truncated = bytes.len() > max;
+        bytes.truncate(max);
+        Ok((bytes, truncated))
+    }
+
     /// Whether a remote path exists.
     #[must_use]
     pub fn exists(&self, remote: &str) -> bool {

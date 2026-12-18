@@ -134,6 +134,118 @@ pub fn connect(url: &str, config: &Value) -> Result<Conn, Diagnostic> {
     })
 }
 
+/// One column of a table or view the account can see (schema discovery, E18-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogColumn {
+    pub schema: String,
+    pub table: String,
+    /// `base table`, `view` and so on, in lower case.
+    pub kind: String,
+    pub column: String,
+    pub data_type: String,
+    pub nullable: bool,
+}
+
+/// The most catalog rows one discovery reads.
+pub const CATALOG_LIMIT: usize = 20_000;
+
+/// The tables, views and columns the account can see, system schemas left out. `schema` (a `MySQL`
+/// database) narrows it, `""` is all of them. No row of any table is read.
+///
+/// # Errors
+/// The connection diagnostics, or `PLAT-MY-002` when the catalog cannot be read.
+pub fn catalog(url: &str, config: &Value, schema: &str) -> Result<Vec<CatalogColumn>, Diagnostic> {
+    let mut conn = connect(url, config)?;
+    let rows: Vec<(String, String, String, String, String, String)> = conn
+        .exec(
+            format!(
+                "SELECT c.table_schema, c.table_name, t.table_type, c.column_name, c.data_type, c.is_nullable \
+                 FROM information_schema.columns c \
+                 JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name \
+                 WHERE c.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') \
+                   AND (? = '' OR c.table_schema = ?) \
+                 ORDER BY c.table_schema, c.table_name, c.ordinal_position LIMIT {CATALOG_LIMIT}"
+            ),
+            (schema, schema),
+        )
+        .map_err(|e| {
+            my_error("PLAT-MY-002", &e).with_remediation("grant the account access to information_schema")
+        })?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(schema, table, kind, column, data_type, nullable)| CatalogColumn {
+                schema,
+                table,
+                kind: kind.to_lowercase(),
+                column,
+                data_type,
+                nullable: nullable == "YES",
+            },
+        )
+        .collect())
+}
+
+/// Up to `limit` rows of the named columns of `table`, every cell as text (`None` for NULL), for
+/// the shape samples of schema discovery (E18-3).
+///
+/// # Errors
+/// `PLAT-MY-002` with the server's message.
+pub fn sample(
+    url: &str,
+    config: &Value,
+    table: &str,
+    columns: &[String],
+    limit: usize,
+) -> Result<Vec<Vec<Option<String>>>, Diagnostic> {
+    let mut conn = connect(url, config)?;
+    let select: Vec<String> = columns
+        .iter()
+        .map(|c| format!("CAST({} AS CHAR)", quote(c)))
+        .collect();
+    let rows: Vec<mysql::Row> = conn
+        .query(format!(
+            "SELECT {} FROM {} LIMIT {limit}",
+            select.join(", "),
+            quote_table(table)?
+        ))
+        .map_err(|e| {
+            my_error("PLAT-MY-002", &e).with_remediation("grant the account SELECT on the table")
+        })?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (0..columns.len())
+                .map(|i| {
+                    row.get_opt::<Option<String>, usize>(i)
+                        .and_then(Result::ok)
+                        .flatten()
+                })
+                .collect()
+        })
+        .collect())
+}
+
+/// What a connection test checks after it has connected: the catalog can be read and, when a
+/// table is named, that the account can select from it. Nothing is returned from the table.
+///
+/// # Errors
+/// `PLAT-MY-002` with the server's message.
+pub fn read_check(conn: &mut Conn, table: Option<&str>) -> Result<String, Diagnostic> {
+    let fail = |e: &mysql::Error| {
+        my_error("PLAT-MY-002", e)
+            .with_remediation("grant the account SELECT on what the source reads")
+    };
+    conn.query_drop("SELECT COUNT(*) FROM information_schema.tables")
+        .map_err(|e| fail(&e))?;
+    let Some(table) = table else {
+        return Ok("catalog readable (no table configured)".to_owned());
+    };
+    conn.query_drop(format!("SELECT 1 FROM {} LIMIT 0", quote_table(table)?))
+        .map_err(|e| fail(&e))?;
+    Ok(format!("table {table} readable"))
+}
+
 /// Backtick-quotes an identifier.
 #[must_use]
 pub fn quote(identifier: &str) -> String {
