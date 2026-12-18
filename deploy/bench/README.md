@@ -13,6 +13,15 @@ outside the machine. The plan and the reasons are in `docs/plan/STAGE_TEST_PLAN.
 Each script reads the machine first and stops if it has fewer cores than the scenario needs or less
 free disk than the scenario plus 10 GB. Choose the 8-core machine with the 64 GB disk. Run one at a time.
 
+## Full size on a rented machine (AWS, OVH, any Ubuntu 24.04 host)
+
+For the planned 10M sizes (a 16 vCPU / 64 GB machine is enough; an AWS m6a.8xlarge with a 300 GB gp3 disk
+was chosen). On the fresh machine: run `deploy/bench/ec2_bootstrap.sh` (installs tools, clones the repo),
+log out and in once, then `cd ~/cdp_v9 && deploy/bench/run_all.sh`. It runs E23-7, E19-8 and E21-10 in
+order inside tmux (about 12 to 14 hours in all), then zips `bench-out` to `~/bench-results.zip`. Copy it
+back with `scp`, then stop and delete the instance and its disk. Use On-Demand, not Spot: a reclaimed
+instance loses a 4.5 h soak.
+
 ## Automated: one command from your computer
 
 `deploy/bench/codespace.sh e23-7` (or `e19-8`, `e21-10`, `all`) creates the Codespace, installs `psql`,
