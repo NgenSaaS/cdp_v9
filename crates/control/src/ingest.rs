@@ -88,7 +88,7 @@ pub fn check_mapping(
 ///
 /// # Errors
 /// `PLAT-ING-001` for anything that cannot be loaded: a source that is not a
-/// `PostgreSQL` table (or a CSV or Parquet source without a path), an unknown attribute, a column name that is not an
+/// `PostgreSQL`, `MySQL` or SQL Server table (or a CSV, Parquet or SFTP source without a path), an unknown attribute, a column name that is not an
 /// identifier.
 #[allow(clippy::too_many_arguments)] // one document, built from its parts
 pub fn ingest_pipeline(
@@ -104,8 +104,8 @@ pub fn ingest_pipeline(
 ) -> Result<Value, Vec<Diagnostic>> {
     let mut problems = check_mapping(id_column, mapping, custom);
     let readable = match source.connector.as_str() {
-        "postgresql" => source.config.get("table").is_some(),
-        "csv" | "parquet" => source
+        "postgresql" | "mysql" | "sqlserver" => source.config.get("table").is_some(),
+        "csv" | "parquet" | "sftp" => source
             .config
             .get("path")
             .and_then(Value::as_str)
@@ -114,12 +114,17 @@ pub fn ingest_pipeline(
     };
     if !readable {
         problems.push(invalid(
-            "only PostgreSQL sources with a configured table, and CSV or Parquet sources with a file path (not a secret reference), can be ingested so far",
+            "only PostgreSQL, MySQL and SQL Server sources with a configured table, and CSV, Parquet or SFTP sources with a file path (not a secret reference), can be ingested so far",
         ));
     }
-    if incremental.is_some() && source.connector != "postgresql" {
+    if incremental.is_some()
+        && !matches!(
+            source.connector.as_str(),
+            "postgresql" | "mysql" | "sqlserver"
+        )
+    {
         problems.push(invalid(
-            "incremental loads need a PostgreSQL source: a file source is loaded in full",
+            "incremental loads need a PostgreSQL, MySQL or SQL Server source: a file source is loaded in full",
         ));
     }
     if !valid_name(landing_secret.replace('.', "-").as_str()) {
