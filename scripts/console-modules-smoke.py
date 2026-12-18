@@ -527,6 +527,31 @@ def main():
         page.get_by_text("Connection test · passed").wait_for(timeout=20000)
         check(True, "connect: pressing it again with a real table passes and offers the mapping")
 
+        # The other connectors (E18-5): picking SFTP swaps the table for a path, a file format and a
+        # host key; the source is saved with that config and still never holds a password.
+        open_page("connect", "button:text-is('Connect and test')")
+        page.select_option("select[aria-label='Connector']", "sftp")
+        check(page.locator("input[aria-label='Path']").count() == 1
+              and page.locator("select[aria-label='File format']").count() == 1
+              and page.locator("input[aria-label='Host key']").count() == 1
+              and page.locator("input[aria-label='Table']").count() == 0,
+              "connect: choosing SFTP asks for a path, a file format and a host key instead of a table")
+        page.fill("input[aria-label='Source name']", "wizard-sftp")
+        page.fill("input[aria-label='Connection secret reference']", "secret://env/SMOKE_NO_SUCH_SFTP_URL")
+        page.fill("input[aria-label='Path']", "/drop/people_*.csv")
+        page.select_option("select[aria-label='File format']", "csv")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("Connection test").wait_for(timeout=20000)
+        check("failed" in view.inner_text(), "connect: an SFTP source whose secret is unset fails its test and is saved")
+        saved = api("GET", "/v1/sources/wizard-sftp")
+        cfg = saved.get("config", {})
+        check(saved.get("connector") == "sftp" and cfg.get("path") == "/drop/people_*.csv" and cfg.get("format") == "csv"
+              and "password" not in json.dumps(saved).lower(),
+              "connect: the saved SFTP source holds the path and format and no password")
+        page.select_option("select[aria-label='Connector']", "mysql")
+        check(page.locator("input[aria-label='Table']").count() == 1 and page.locator("input[aria-label='Path']").count() == 0,
+              "connect: choosing MySQL goes back to a table")
+
         # Run link on a profile (E24-9): the attribute's origin names the run that loaded it, and the
         # link opens that run.
         seed_run_provenance()
