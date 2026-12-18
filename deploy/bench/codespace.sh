@@ -8,7 +8,8 @@
 #
 # One-time set-up:   gh auth login   then   gh auth refresh -h github.com -s codespace
 # Options (environment):
-#   BENCH_FORK     your fork to run in, default <you>/cdp_v9. Codespaces on an organisation's
+#   BENCH_FORK     your repository to run in, default <you>/cdp_v9 (run from an up-to-date clone of main:
+#                  it is pushed there first). Codespaces on an organisation's
 #                  repository are billed to the organisation, which has no free quota, so the run
 #                  is done in your own fork (created if missing) and billed to your free quota.
 #   BENCH_PROFILES profiles for e21-10 (default 10000000; 5000000 fits an 8-core machine)
@@ -38,9 +39,15 @@ spec() {
 ensure_fork() {
   if gh repo view "$FORK" >/dev/null 2>&1; then return; fi
   echo "creating your fork $FORK"
-  gh repo fork "$UPSTREAM" --clone=false >/dev/null
-  for _ in $(seq 1 30); do gh repo view "$FORK" >/dev/null 2>&1 && return; sleep 5; done
-  echo "the fork did not appear" >&2; exit 1
+  if gh repo fork "$UPSTREAM" --clone=false; then
+    for _ in $(seq 1 30); do gh repo view "$FORK" >/dev/null 2>&1 && return; sleep 5; done
+  fi
+  # A private organisation repository usually cannot be forked into a personal account. Make a
+  # private copy of this clone in your account instead (Codespaces there bill your free quota).
+  echo "the fork was refused or did not appear; making a private copy of this clone as $FORK instead"
+  gh repo create "$FORK" --private || { echo "could not create $FORK" >&2; exit 1; }
+  git -C "$(git rev-parse --show-toplevel)" push "https://github.com/$FORK" HEAD:refs/heads/main \
+    || { echo "could not push this clone to $FORK" >&2; exit 1; }
 }
 
 run_one() {
@@ -48,6 +55,10 @@ run_one() {
   spec "$s"
   echo "== $s: $MACHINE ($CORES cores), about $HOURS h = about $((CORES * HOURS)) core-hours of your quota (120 a month on the free plan)"
   ensure_fork
+  # The Codespace runs what is in your copy, so put this clone's current main there first.
+  echo "updating $FORK from this clone"
+  git -C "$(git rev-parse --show-toplevel)" push --force "https://github.com/$FORK" HEAD:refs/heads/main \
+    || { echo "could not push to $FORK" >&2; exit 1; }
   name=$(gh codespace create -R "$FORK" -b main -m "$MACHINE" --idle-timeout 240m --display-name "bench-$s" \
          --default-permissions 2>&1 | tail -1)
   # gh prints the codespace name on success; anything else is the error.
@@ -63,8 +74,7 @@ run_one() {
 
   echo "checking the machine and bringing the code up to date"
   ssh_ 'set -e; nproc; df -BG --output=avail /workspaces | tail -1; docker --version'
-  ssh_ "set -e; cd /workspaces/cdp_v9; git remote get-url upstream >/dev/null 2>&1 || git remote add upstream https://github.com/$UPSTREAM; \
-        git fetch -q upstream main; git checkout -q -B main upstream/main; \
+  ssh_ "set -e; cd /workspaces/cdp_v9; git checkout -q main; \
         (command -v psql >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)) >/dev/null"
 
   echo "starting $s (it keeps running if this connection drops)"
