@@ -245,12 +245,12 @@ Each connector names its conformance tests. Every database connector runs the sh
 | write | yes | — | one Parquet file per run, renamed into place |
 
 - **Configuration schema:** `sftp/v1`; secret references: `url`, `private_key`, `passphrase`.
-- **Key sign-in needs a Linux or macOS build** (the container image is one). On a plain Windows build, `private_key` is refused with `PLAT-SFTP-001`; use a password in the `url` secret there.
 - **State:** remote files are archived only after the run commits; uploads appear by rename.
 - **Retries:** transfers reconnect and resume up to three times; a later run resumes a staged download.
 - **Limitations:**
   - the host key must be pinned (host_key or known_hosts)
   - files are staged on local disk before they are read
+  - private_key sign-in needs a Linux or macOS build; a plain Windows build refuses it (use a password in the url secret)
 - **Conformance tests:**
   - `apps/pipeline-cli/tests/sftp.rs::sftp_feed_resumes_archives_and_uploads`
   - `crates/connectors/src/sftp_io.rs::host_keys_must_be_pinned`

@@ -58,6 +58,7 @@ impl Connector for SftpConnector {
             limitations: vec![
                 "the host key must be pinned (host_key or known_hosts)".into(),
                 "files are staged on local disk before they are read".into(),
+                "private_key sign-in needs a Linux or macOS build; a plain Windows build refuses it (use a password in the url secret)".into(),
             ],
             conformance_evidence: vec![
                 "apps/pipeline-cli/tests/sftp.rs::sftp_feed_resumes_archives_and_uploads".into(),
