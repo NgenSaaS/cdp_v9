@@ -1,7 +1,12 @@
-# Plan: groups 1 and 2 on the stage VPS
+# Plan: production-standard tests (E19-8, E21-10, E23-7)
 
-Status: proposed, waiting for approval. Nothing here has been started, and nothing will start on the
-VPS without an approval for that run.
+Status, 19 Dec: **testing pending**. The Codespace route is dropped and the VPS is too small. The three
+runs wait for a dedicated test server of 32 to 64 cores (founder is arranging it). The scripts are in
+`deploy/bench/` (`run_all.sh` runs the three in order; `terraform/` can create an AWS machine with a
+hard cost cap). The first Codespace attempts found and fixed script faults, but no result at full size
+was produced. Nothing below starts without the founder's go-ahead for that run.
+
+_Original plan follows (the VPS parts are superseded)._
 
 ## What changed since the groups were drawn up
 

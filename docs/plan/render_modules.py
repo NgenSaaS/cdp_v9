@@ -7,6 +7,7 @@ _pts = {i[0]: i[2] for e in m.EPICS for i in e[3]}
 done_pts = sum(_pts[k] for k, v in m.STATUS.items() if v[0] == 'done')
 done_n = sum(1 for v in m.STATUS.values() if v[0] == 'done')
 part_n = sum(1 for v in m.STATUS.values() if v[0] == 'partial')
+test_n = sum(1 for v in m.STATUS.values() if v[0] == 'testing pending')
 total = sum(by_rel.values()); n = sum(len(e[3]) for e in m.EPICS)
 cap = {r[0]: r[4] for r in m.RELEASES}
 o = []; w = o.append
@@ -143,7 +144,7 @@ w("|---|---|---|---|---|---|")
 for rid, name, spr, dates, c, gate in m.RELEASES:
     w(f"| {rid} | {name} | {spr} | {dates} | {by_rel[rid]} / {c} ({round(100*by_rel[rid]/c)}%) | {gate} |")
 w(f"""
-Done: {done_pts} of {total} points ({done_n} stories done, {part_n} partly). Total {total} points against {sum(cap.values())} of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: {done_pts} of {total} points ({done_n} stories done, {part_n} partly, {test_n} testing pending). Total {total} points against {sum(cap.values())} of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 """)
