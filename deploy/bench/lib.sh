@@ -50,7 +50,7 @@ db_up() { # starts the bench database, unless BENCH_PG_URL points at one already
     || { log "docker compose could not start the database; last lines:"; tail -n 15 "$OUT/compose.log"; return 5; }
   # Belt and braces: a database that is "running" may not accept connections for a few seconds.
   for _ in $(seq 1 60); do psql "$PG_URL" -qAt -c "select 1" >/dev/null 2>&1 && break; sleep 2; done
-  psql "$PG_URL" -qAt -c "create role app login password 'app'" >> "$OUT/compose.log" 2>&1 \
+  psql "$PG_URL" -qAt -c "create role app login password 'app'" -c "grant create on database bench to app" >> "$OUT/compose.log" 2>&1 \
     || { log "the database did not accept a connection; last lines:"; tail -n 15 "$OUT/compose.log"; return 6; }
 }
 
