@@ -82,8 +82,15 @@ serve() { # serve <schema> <port> [notoken]
     "$CLI" serve --listen "127.0.0.1:$2" >> "$OUT/server.log" 2>&1 &
   SERVER_PID=$!
   BASE="http://127.0.0.1:$2"
-  for _ in $(seq 1 60); do curl -fs -o /dev/null "$BASE/healthz" 2>/dev/null && return 0; sleep 1; done
-  log "the server did not answer"; return 1
+  for _ in $(seq 1 60); do
+    curl -fs -o /dev/null "$BASE/healthz" 2>/dev/null && return 0
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then log "the server exited at start"; break; fi
+    sleep 1
+  done
+  log "the server did not answer; last lines of server.log:"; tail -n 20 "$OUT/server.log" 2>&1 | tee -a "$OUT/log.txt"
+  log "schemas and roles seen by the app role:"
+  psql "$APP_URL" -qAt -c "select current_user, current_schema()" 2>&1 | tee -a "$OUT/log.txt"
+  return 1
 }
 
 # Best effort against a Codespace going idle: prints a line to the terminal every 4 minutes. A
