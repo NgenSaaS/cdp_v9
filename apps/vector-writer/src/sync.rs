@@ -1,0 +1,472 @@
+//! The sync loop (E29-7): the platform's change feed, through the guardrails and the embedding
+//! provider, into a vector database, so that running it twice changes nothing.
+//!
+//! - A page of the feed is processed as a unit; the place to resume from is saved to a file only
+//!   after the whole page is written, so a crash replays at most one page, and a replay writes
+//!   the same points again (writes are by id).
+//! - A customer who is no longer eligible (withdrawn consent, a rule that now blocks them) has
+//!   their vector removed, not left behind.
+//! - The platform keeps no list of erased customers, so a sweep compares the ids the database
+//!   holds with the ids the platform says are eligible now and removes the rest. The sweep reads
+//!   the database first and the platform second, so a point written in between is never taken
+//!   for a stranger.
+//! - What is current in the database is read back from it (each point keeps a hash of its text),
+//!   so a lost checkpoint costs time, not correctness.
+use crate::ConfigError;
+use crate::budget::{Budget, BudgetConfig, Refused, embed_within};
+use crate::embed::Embedder;
+use crate::guard::{Guard, Record, Verdict};
+use crate::target::{Point, Target};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// What to sync and how.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyncConfig {
+    /// The purpose a customer must have agreed to for their data to be copied.
+    pub purpose: String,
+    /// Profiles per page, 1 to 500.
+    #[serde(default = "page")]
+    pub page_size: usize,
+    /// Where the place to resume from is kept.
+    pub checkpoint: PathBuf,
+    /// Seconds between sweeps for customers who were erased or merged away, 60 to 604800.
+    #[serde(default = "sweep")]
+    pub sweep_interval_seconds: u64,
+}
+
+fn page() -> usize {
+    200
+}
+fn sweep() -> u64 {
+    3600
+}
+
+impl SyncConfig {
+    /// Checks the settings.
+    ///
+    /// # Errors
+    /// With the setting at fault.
+    pub fn check(&self) -> Result<(), ConfigError> {
+        let bad = |m: &str| Err(ConfigError(format!("sync: {m}")));
+        if self.purpose.is_empty() || self.purpose.len() > 64 {
+            return bad("purpose: 1 to 64 characters");
+        }
+        if !(1..=500).contains(&self.page_size) {
+            return bad("page_size: 1 to 500");
+        }
+        if !(60..=604_800).contains(&self.sweep_interval_seconds) {
+            return bad("sweep_interval_seconds: 60 to 604800");
+        }
+        Ok(())
+    }
+}
+
+/// What is saved between runs.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Checkpoint {
+    /// The feed place to ask from next.
+    pub after: i64,
+    /// The embedding budget's counts, so a restart does not reset the day.
+    #[serde(default)]
+    pub budget: Option<crate::budget::State>,
+}
+
+impl Checkpoint {
+    /// Reads the file, or starts from the beginning when there is none.
+    ///
+    /// # Errors
+    /// When the file exists but cannot be read or understood.
+    pub fn load(path: &std::path::Path) -> Result<Self, SyncError> {
+        match std::fs::read_to_string(path) {
+            Ok(t) => serde_json::from_str(&t)
+                .map_err(|e| SyncError::Local(format!("checkpoint {}: {e}", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(SyncError::Local(format!(
+                "checkpoint {}: {e}",
+                path.display()
+            ))),
+        }
+    }
+
+    /// Writes the file whole or not at all.
+    ///
+    /// # Errors
+    /// When it cannot be written.
+    pub fn save(&self, path: &std::path::Path) -> Result<(), SyncError> {
+        let tmp = path.with_extension("tmp");
+        let text = serde_json::to_string(self).map_err(|e| SyncError::Local(e.to_string()))?;
+        std::fs::write(&tmp, text)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(|e| SyncError::Local(format!("checkpoint {}: {e}", path.display())))
+    }
+}
+
+/// Why a run stopped.
+#[derive(Debug)]
+pub enum SyncError {
+    /// The platform could not be read.
+    Platform(String),
+    /// The embedding budget said stop (a cap or the breaker); progress so far is kept.
+    Budget(crate::budget::Stop),
+    /// The embedding provider failed.
+    Embed(crate::embed::EmbedError),
+    /// The vector database failed.
+    Target(crate::target::TargetError),
+    /// A local file or setting.
+    Local(String),
+}
+
+impl std::fmt::Display for SyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Platform(m) | Self::Local(m) => f.write_str(m),
+            Self::Budget(s) => s.fmt(f),
+            Self::Embed(e) => e.fmt(f),
+            Self::Target(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SyncError {}
+
+/// What one run did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub pages: u64,
+    pub upserted: u64,
+    pub unchanged: u64,
+    pub blocked: u64,
+    pub removed: u64,
+    /// Points the sweep removed because the platform no longer lists the customer.
+    pub swept: u64,
+}
+
+/// Where and how to read the platform.
+pub struct Platform {
+    pub url: String,
+    pub token: String,
+    pub workspace: String,
+}
+
+/// The loop.
+pub struct Syncer {
+    platform: Platform,
+    config: SyncConfig,
+    fields: Vec<String>,
+    guard: Guard,
+    embedder: Embedder,
+    budget: Option<Budget>,
+    target: Box<dyn Target>,
+    agent: ureq::Agent,
+    checkpoint: Checkpoint,
+    dimensions: usize,
+    ready: bool,
+}
+
+fn urlencode(s: &str) -> String {
+    use std::fmt::Write;
+    s.bytes().fold(String::new(), |mut o, b| {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            o.push(char::from(b));
+        } else {
+            let _ = write!(o, "%{b:02X}");
+        }
+        o
+    })
+}
+
+impl Syncer {
+    /// Puts the parts together and reads the checkpoint.
+    ///
+    /// `dimensions` is the vector size the embedding gives (the collection is made for it).
+    ///
+    /// # Errors
+    /// When the settings do not fit together (a provider that does not embed cannot serve a
+    /// feed of text) or the checkpoint cannot be read.
+    #[allow(clippy::too_many_arguments)] // the parts of one service, each different
+    pub fn new(
+        platform: Platform,
+        config: SyncConfig,
+        guard: Guard,
+        embedder: Embedder,
+        budget: Option<BudgetConfig>,
+        target: Box<dyn Target>,
+        fields: Vec<String>,
+        dimensions: usize,
+    ) -> Result<Self, SyncError> {
+        config.check().map_err(|e| SyncError::Local(e.0))?;
+        if !embedder.calls_out() {
+            return Err(SyncError::Local(
+                "sync: the feed carries text, so the embedding provider must call an API"
+                    .to_owned(),
+            ));
+        }
+        let checkpoint = Checkpoint::load(&config.checkpoint)?;
+        let budget = budget
+            .map(|c| Budget::new(c, checkpoint.budget.clone()).map_err(|e| SyncError::Local(e.0)))
+            .transpose()?;
+        Ok(Self {
+            platform,
+            config,
+            fields,
+            guard,
+            embedder,
+            budget,
+            target,
+            dimensions,
+            agent: ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(60))
+                .redirects(0)
+                .build(),
+            checkpoint,
+            ready: false,
+        })
+    }
+
+    /// The place to resume from.
+    #[must_use]
+    pub fn after(&self) -> i64 {
+        self.checkpoint.after
+    }
+
+    #[must_use]
+    pub fn guard(&self) -> &Guard {
+        &self.guard
+    }
+
+    #[must_use]
+    pub fn target(&mut self) -> &mut dyn Target {
+        self.target.as_mut()
+    }
+
+    fn get(&self, path_and_query: &str) -> Result<Value, SyncError> {
+        let url = format!(
+            "{}{path_and_query}",
+            self.platform.url.trim_end_matches('/')
+        );
+        let resp = self
+            .agent
+            .get(&url)
+            .set("Authorization", &format!("Bearer {}", self.platform.token))
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => {
+                    SyncError::Platform(format!("the platform answered {code}"))
+                }
+                ureq::Error::Transport(t) => {
+                    SyncError::Platform(format!("cannot reach the platform: {:?}", t.kind()))
+                }
+            })?;
+        let text = resp
+            .into_string()
+            .map_err(|_| SyncError::Platform("the platform's answer was cut off".to_owned()))?;
+        serde_json::from_str(&text)
+            .map_err(|_| SyncError::Platform("the platform's answer is not JSON".to_owned()))
+    }
+
+    /// Makes the collection and learns what it already holds, once.
+    fn prepare(&mut self) -> Result<(), SyncError> {
+        if self.ready {
+            return Ok(());
+        }
+        let dims = self.dimensions;
+        if !self.guard.dry_run() {
+            self.target.ensure(dims).map_err(SyncError::Target)?;
+            let mut after: Option<String> = None;
+            loop {
+                let page = self
+                    .target
+                    .entries(after.as_deref(), 1000)
+                    .map_err(SyncError::Target)?;
+                for (id, hash) in &page {
+                    self.guard.mark_written(id, hash);
+                }
+                match page.last() {
+                    Some((id, _)) if page.len() == 1000 => after = Some(id.clone()),
+                    _ => break,
+                }
+            }
+        }
+        self.ready = true;
+        Ok(())
+    }
+
+    fn save(&mut self) -> Result<(), SyncError> {
+        self.checkpoint.budget = self.budget.as_ref().map(|b| b.state().clone());
+        self.checkpoint.save(&self.config.checkpoint)
+    }
+
+    /// Reads the feed from the saved place to its end, a page at a time. With `dry_run` on
+    /// nothing is embedded or written and the place is not saved.
+    ///
+    /// # Errors
+    /// When the platform, the provider, the budget or the database stops it; the pages already
+    /// done stay done.
+    pub fn run_once(&mut self) -> Result<Stats, SyncError> {
+        self.prepare()?;
+        let mut stats = Stats::default();
+        let mut after = self.checkpoint.after;
+        loop {
+            let mut q = format!(
+                "/v1/feed/profiles?workspace={}&purpose={}&after={after}&limit={}",
+                urlencode(&self.platform.workspace),
+                urlencode(&self.config.purpose),
+                self.config.page_size
+            );
+            if !self.fields.is_empty() {
+                q.push_str("&fields=");
+                q.push_str(&urlencode(&self.fields.join(",")));
+            }
+            let page = self.get(&q)?;
+            let events = page["events"].as_array().cloned().unwrap_or_default();
+            self.apply_page(&events, &mut stats)?;
+            let next = page["next"].as_i64().unwrap_or(after);
+            stats.pages += 1;
+            after = next;
+            if !self.guard.dry_run() {
+                self.checkpoint.after = after;
+                self.save()?;
+            }
+            if page["more"].as_bool() != Some(true) {
+                return Ok(stats);
+            }
+        }
+    }
+
+    fn apply_page(&mut self, events: &[Value], stats: &mut Stats) -> Result<(), SyncError> {
+        let dry = self.guard.dry_run();
+        let mut gone: Vec<String> = Vec::new();
+        let mut pending: Vec<(String, String, serde_json::Map<String, Value>, String)> = Vec::new();
+        for e in events {
+            let Some(id) = e["id"].as_str() else { continue };
+            if e["type"] == "remove" {
+                gone.push(id.to_owned());
+                continue;
+            }
+            let record = Record {
+                id: id.to_owned(),
+                attributes: e["attributes"].as_object().cloned().unwrap_or_default(),
+            };
+            match self.guard.check(&record) {
+                Verdict::Pass {
+                    id,
+                    text,
+                    metadata,
+                    hash,
+                    ..
+                } => pending.push((id, text, metadata, hash)),
+                Verdict::Unchanged { .. } => stats.unchanged += 1,
+                // A customer who now breaks a rule must not keep an old vector either.
+                Verdict::Blocked { id, .. } => {
+                    stats.blocked += 1;
+                    gone.push(id);
+                }
+            }
+        }
+        if dry {
+            stats.upserted += pending.len() as u64;
+            stats.removed += gone.len() as u64;
+            return Ok(());
+        }
+        if !pending.is_empty() {
+            let texts: Vec<String> = pending.iter().map(|p| p.1.clone()).collect();
+            let vectors = match &mut self.budget {
+                Some(b) => embed_within(b, &self.embedder, &texts).map_err(|e| match e {
+                    Refused::Budget(s) => SyncError::Budget(s),
+                    Refused::Provider(e) => SyncError::Embed(e),
+                })?,
+                None => self.embedder.embed(&texts).map_err(SyncError::Embed)?,
+            };
+            let points: Vec<Point> = pending
+                .iter()
+                .zip(vectors)
+                .map(|((id, _, metadata, hash), vector)| Point {
+                    id: id.clone(),
+                    vector,
+                    metadata: metadata.clone(),
+                    hash: hash.clone(),
+                })
+                .collect();
+            self.target.upsert(&points).map_err(SyncError::Target)?;
+            for p in &points {
+                self.guard.mark_written(&p.id, &p.hash);
+            }
+            stats.upserted += points.len() as u64;
+        }
+        if !gone.is_empty() {
+            self.target.delete(&gone).map_err(SyncError::Target)?;
+            for id in &gone {
+                self.guard.forget(id);
+            }
+            stats.removed += gone.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// Removes every point whose customer the platform no longer lists as eligible: erased,
+    /// merged away, or withdrawn while this service was not looking. Returns how many.
+    ///
+    /// # Errors
+    /// When the platform or the database stops it.
+    pub fn sweep(&mut self) -> Result<u64, SyncError> {
+        self.prepare()?;
+        // The database first, the platform second: whatever was written in between is not a
+        // candidate, so it cannot be taken for a stranger.
+        let mut held: Vec<String> = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = self
+                .target
+                .entries(after.as_deref(), 1000)
+                .map_err(SyncError::Target)?;
+            held.extend(page.iter().map(|(id, _)| id.clone()));
+            match page.last() {
+                Some((id, _)) if page.len() == 1000 => after = Some(id.clone()),
+                _ => break,
+            }
+        }
+        let mut eligible: HashSet<String> = HashSet::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut q = format!(
+                "/v1/feed/ids?workspace={}&purpose={}&limit=500",
+                urlencode(&self.platform.workspace),
+                urlencode(&self.config.purpose),
+            );
+            if let Some(c) = &cursor {
+                q.push_str("&after=");
+                q.push_str(&urlencode(c));
+            }
+            let page = self.get(&q)?;
+            eligible.extend(
+                page["ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned)),
+            );
+            match page["next"].as_str() {
+                Some(n) => cursor = Some(n.to_owned()),
+                None => break,
+            }
+        }
+        let strangers: Vec<String> = held
+            .into_iter()
+            .filter(|id| !eligible.contains(id))
+            .collect();
+        if !self.guard.dry_run() {
+            for chunk in strangers.chunks(500) {
+                self.target.delete(chunk).map_err(SyncError::Target)?;
+                for id in chunk {
+                    self.guard.forget(id);
+                }
+            }
+        }
+        Ok(strangers.len() as u64)
+    }
+}

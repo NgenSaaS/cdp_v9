@@ -19,6 +19,21 @@ services:
       timeout: 2s
       retries: 20
 
+  # PostgreSQL with the pgvector extension, for the vector writer (E29-8).
+  pgvector:
+    profiles: [it]
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: platform
+      POSTGRES_PASSWORD: platform
+      POSTGRES_DB: platform_test
+    ports: ["55434:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U platform -d platform_test"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
   # PostgreSQL with TLS for E8-1. Run infra/tls/generate.sh first.
   postgres-tls:
     profiles: [it]

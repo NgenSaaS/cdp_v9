@@ -14,6 +14,9 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
 clap.workspace = true
+native-tls = "0.2"
+postgres = "0.19"
+postgres-native-tls = "0.5"
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
@@ -23,6 +26,10 @@ tokio = { workspace = true, features = ["net", "signal", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "json", "std"] }
 ureq = { version = "2", default-features = false, features = ["native-tls"] }
+
+[features]
+# Tests that need real vector databases (CI starts them; see docker-compose.yml).
+it = []
 
 [lints]
 workspace = true

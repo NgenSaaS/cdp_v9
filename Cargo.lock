@@ -7965,6 +7965,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "native-tls",
+ "postgres",
+ "postgres-native-tls",
  "serde",
  "serde_json",
  "serde_yaml_ng",
