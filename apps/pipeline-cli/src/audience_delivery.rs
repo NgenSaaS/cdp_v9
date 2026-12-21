@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn failure(message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("audience.destination", message).with_code("PLAT-AUD-010")
@@ -745,6 +745,12 @@ fn send_all(
     secrets: &PlatformSecrets,
 ) -> Result<Sent, Diagnostic> {
     let size = batch_size(&delivery.destination);
+    // A destination can limit how fast batches are sent (E28-7): the gap is kept between starts.
+    let gap = delivery.destination["max_batches_per_minute"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .map(|n| Duration::from_millis(60_000 / n.min(6000)));
+    let mut last_batch: Option<Instant> = None;
     let mut output: Option<Box<dyn Output>> = None;
     let mut sent = Sent::default();
     let mut hasher = Sha256::new();
@@ -756,6 +762,10 @@ fn send_all(
             if output.is_none() {
                 output = Some(open(delivery, secrets)?);
             }
+            if let (Some(gap), Some(at)) = (gap, last_batch) {
+                std::thread::sleep(gap.saturating_sub(at.elapsed()));
+            }
+            last_batch = Some(Instant::now());
             if let Some(out) = output.as_mut() {
                 sent.batches += 1;
                 sent.bytes += out.send(sent.batches, &page.changes)?;

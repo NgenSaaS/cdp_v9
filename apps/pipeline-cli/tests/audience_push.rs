@@ -637,3 +637,96 @@ fn a_sql_server_destination_is_changed_by_adds_and_removes_and_repeats_are_harml
     });
     db.execute(&format!("DROP TABLE {table}")).unwrap();
 }
+
+#[test]
+fn a_destination_sets_its_retry_wait_and_the_pace_of_its_batches() {
+    let Some(url) = env("CDP_IT_PG_URL") else {
+        return;
+    };
+    let tag = std::process::id();
+    let schema = format!("cdp_it_policy_{tag}");
+    let mut c = Control::connect(&url, &schema).unwrap();
+    for id in ["p1", "p2", "p3"] {
+        put(&mut c, id);
+        c.set_consent("acme", id, "ads", "granted", "ana", None)
+            .unwrap();
+    }
+    c.put_segment(
+        "acme",
+        "pune",
+        "ana",
+        None,
+        &json!({"filter": {"field": "city", "op": "eq", "value": "Pune"}}),
+    )
+    .unwrap();
+    c.publish_segment("acme", "pune", "eve", None).unwrap();
+    let dir = std::env::temp_dir().join(format!("cdp-policy-{tag}"));
+    let (hook_url, seen) = hook(0);
+    let secrets = secrets_in(
+        &dir,
+        &[
+            ("ok-url", &hook_url),
+            ("dead-url", "http://127.0.0.1:1/none"),
+        ],
+    );
+
+    // Three one-member batches at 600 a minute (a tenth of a second apart) take at least 0.2 s.
+    c.put_audience(
+        "acme",
+        "paced",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &json!({"kind": "rest", "url": "secret://file/ok-url", "batch_size": 1, "max_batches_per_minute": 600}),
+    )
+    .unwrap();
+    let sync = n(
+        &c.sync_audience("acme", "paced", "eve", None).unwrap(),
+        "id",
+    );
+    let started = std::time::Instant::now();
+    let done = deliver_now(&mut c, "acme", "paced", sync, &secrets).unwrap();
+    assert_eq!(done["status"], "delivered", "{done}");
+    assert_eq!(n(&done, "batches"), 3);
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(200),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+
+    // A failed attempt waits the destination's own base time, not the default 30 seconds.
+    c.put_audience(
+        "acme",
+        "slow",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &json!({"kind": "rest", "url": "secret://file/dead-url", "max_attempts": 3,
+            "retry_base_seconds": 5, "retry_max_seconds": 8}),
+    )
+    .unwrap();
+    let dead = n(&c.sync_audience("acme", "slow", "eve", None).unwrap(), "id");
+    let failed = deliver_now(&mut c, "acme", "slow", dead, &secrets).unwrap();
+    assert_eq!(failed["status"], "retrying", "{failed}");
+    let wait: f64 = raw(&url)
+        .query_one(
+            &format!(
+                "SELECT EXTRACT(EPOCH FROM (next_attempt_at - now()))::float8 FROM {schema}.audience_deliveries WHERE sync_id = $1"
+            ),
+            &[&dead],
+        )
+        .unwrap()
+        .get(0);
+    assert!(
+        (0.0..=5.5).contains(&wait),
+        "waits about 5 seconds, not 30: {wait}"
+    );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+    raw(&url)
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}

@@ -115,7 +115,16 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
         .ok_or_else(|| bad("destination: expected an object"))?;
     let kind = object.get("kind").and_then(Value::as_str).unwrap_or("");
     let allowed: &[&str] = match kind {
-        "file" => &["kind", "directory", "format", "max_attempts", "batch_size"],
+        "file" => &[
+            "kind",
+            "directory",
+            "format",
+            "max_attempts",
+            "retry_base_seconds",
+            "retry_max_seconds",
+            "max_batches_per_minute",
+            "batch_size",
+        ],
         "sftp" => &[
             "kind",
             "url",
@@ -123,6 +132,9 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "format",
             "host_key",
             "max_attempts",
+            "retry_base_seconds",
+            "retry_max_seconds",
+            "max_batches_per_minute",
             "batch_size",
         ],
         "postgresql" | "mysql" | "sqlserver" => &[
@@ -132,6 +144,9 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "id_column",
             "audience_column",
             "max_attempts",
+            "retry_base_seconds",
+            "retry_max_seconds",
+            "max_batches_per_minute",
             "batch_size",
         ],
         "kafka" => &[
@@ -144,6 +159,9 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "tls_ca_file",
             "sasl",
             "max_attempts",
+            "retry_base_seconds",
+            "retry_max_seconds",
+            "max_batches_per_minute",
             "batch_size",
         ],
         "snowflake" => &[
@@ -157,6 +175,9 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "role",
             "token_type",
             "max_attempts",
+            "retry_base_seconds",
+            "retry_max_seconds",
+            "max_batches_per_minute",
             "batch_size",
         ],
         "databricks" => &[
@@ -168,6 +189,9 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "audience_column",
             "warehouse_id",
             "max_attempts",
+            "retry_base_seconds",
+            "retry_max_seconds",
+            "max_batches_per_minute",
             "batch_size",
         ],
         "bigquery" => &[
@@ -179,6 +203,9 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "audience_column",
             "location",
             "max_attempts",
+            "retry_base_seconds",
+            "retry_max_seconds",
+            "max_batches_per_minute",
             "batch_size",
         ],
         "rest" => &[
@@ -188,6 +215,9 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "item_template",
             "signing_secret",
             "max_attempts",
+            "retry_base_seconds",
+            "retry_max_seconds",
+            "max_batches_per_minute",
             "batch_size",
         ],
         _ => return Err(bad("destination: needs a kind")),
@@ -343,14 +373,49 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             }
         }
     }
-    for (key, low, high) in [("max_attempts", 1, 10), ("batch_size", 1, MAX_PAGE)] {
+    for (key, low, high) in [
+        ("max_attempts", 1, 10),
+        ("batch_size", 1, MAX_PAGE),
+        ("retry_base_seconds", 1, 3600),
+        ("retry_max_seconds", 1, 86_400),
+        ("max_batches_per_minute", 1, 6000),
+    ] {
         if let Some(v) = object.get(key)
             && !v.as_i64().is_some_and(|n| (low..=high).contains(&n))
         {
             return Err(bad(format!("destination.{key}: {low} to {high}")));
         }
     }
+    let base = object
+        .get("retry_base_seconds")
+        .and_then(Value::as_i64)
+        .unwrap_or(30);
+    let ceiling = object
+        .get("retry_max_seconds")
+        .and_then(Value::as_i64)
+        .unwrap_or(3600);
+    if ceiling < base {
+        return Err(bad(
+            "destination.retry_max_seconds: not less than retry_base_seconds",
+        ));
+    }
     Ok(destination.clone())
+}
+
+/// Seconds a delivery waits before its next attempt (E28-7): the destination's base wait
+/// (30 by default) doubling with each attempt, up to its ceiling (an hour by default).
+#[must_use]
+pub fn retry_delay(destination: &Value, attempts: i32) -> i64 {
+    let base = destination["retry_base_seconds"]
+        .as_i64()
+        .unwrap_or(30)
+        .clamp(1, 3600);
+    let ceiling = destination["retry_max_seconds"]
+        .as_i64()
+        .unwrap_or(3600)
+        .clamp(base, 86_400);
+    let doublings = u32::try_from((attempts - 1).clamp(0, 30)).unwrap_or(0);
+    base.saturating_mul(1_i64 << doublings).min(ceiling)
 }
 
 /// What a delivery job needs.
@@ -706,7 +771,7 @@ impl Control {
         tx.commit().map_err(db)
     }
 
-    /// Records a failed attempt: the delivery waits (30 seconds, doubling, at most an hour) and
+    /// Records a failed attempt: the delivery waits (30 seconds, doubling, at most an hour, unless the destination sets its own `retry_base_seconds` and `retry_max_seconds`) and
     /// is tried again until its attempts are used, then it is failed and stays for an engineer.
     ///
     /// # Errors
@@ -719,18 +784,20 @@ impl Control {
         let s = self.delivery_scope(&delivery.workspace, &delivery.audience)?;
         let reason: String = reason.chars().take(500).collect();
         let attempt = json!([{ "attempt": delivery.attempts, "at": Utc::now().to_rfc3339(), "error": reason }]);
+        #[allow(clippy::cast_precision_loss)] // a few seconds, far below 2^53
+        let delay = retry_delay(&delivery.destination, delivery.attempts) as f64;
         let row = self
             .client
             .query_one(
                 &format!(
                     "UPDATE {s}.audience_deliveries
                      SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'retrying' END,
-                         next_attempt_at = now() + make_interval(secs => LEAST(3600, 30 * power(2, GREATEST(attempts - 1, 0)))),
+                         next_attempt_at = now() + make_interval(secs => $4::float8),
                          claimed_at = NULL, last_error = $2,
                          evidence = jsonb_set(evidence, '{{attempts}}', COALESCE(evidence -> 'attempts', '[]'::jsonb) || $3)
                      WHERE id = $1 RETURNING status"
                 ),
-                &[&delivery.id, &reason, &attempt],
+                &[&delivery.id, &reason, &attempt, &delay],
             )
             .map_err(|e| db_error("record delivery failure", &e))?;
         Ok(row.get(0))
@@ -838,6 +905,40 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_destination_sets_its_own_retry_wait_and_pace() {
+        let ok = |d: Value| clean_push_destination(&d).is_ok();
+        let file = |extra: Value| {
+            let mut d = json!({"kind": "file", "directory": "x"});
+            for (k, v) in extra.as_object().unwrap() {
+                d[k] = v.clone();
+            }
+            d
+        };
+        assert!(ok(file(
+            json!({"retry_base_seconds": 5, "retry_max_seconds": 60, "max_batches_per_minute": 30})
+        )));
+        assert!(!ok(file(json!({"retry_base_seconds": 0}))));
+        assert!(!ok(file(json!({"max_batches_per_minute": 0}))));
+        assert!(!ok(file(json!({"max_batches_per_minute": 7000}))));
+        assert!(
+            !ok(file(
+                json!({"retry_base_seconds": 600, "retry_max_seconds": 60})
+            )),
+            "ceiling below base"
+        );
+        let plain = json!({"kind": "file"});
+        let set = json!({"retry_base_seconds": 5, "retry_max_seconds": 60});
+        assert_eq!(
+            [1, 2, 3, 4, 9, 40].map(|n| retry_delay(&plain, n)),
+            [30, 60, 120, 240, 3600, 3600]
+        );
+        assert_eq!(
+            [1, 2, 3, 4, 5, 40].map(|n| retry_delay(&set, n)),
+            [5, 10, 20, 40, 60, 60]
+        );
+    }
 
     #[test]
     fn destinations_are_checked_per_kind() {
