@@ -420,6 +420,7 @@ mod tests {
 
     #[test]
     fn nothing_changed_means_no_statement() {
-        assert!(statements(Kind::Snowflake, &json!({"table": "a.b.c"}), "x", &[]).is_empty());
+        let none = statements(Kind::Snowflake, &json!({"table": "a.b.c"}), "x", &[]);
+        assert_eq!(none.len(), 0);
     }
 }
