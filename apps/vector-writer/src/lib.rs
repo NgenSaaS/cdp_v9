@@ -1,0 +1,343 @@
+//! The vector writer service (E29-1): a separate process that will stream platform data, through
+//! guardrails, into vector databases.
+//!
+//! It reaches the platform only through its HTTP API with a bearer token; the platform does not
+//! depend on it. This first piece is the frame the rest hangs on: a checked configuration file,
+//! a token that is only ever a `secret://` reference, health, readiness and metrics endpoints, a
+//! poller that keeps asking the platform and recovers when it comes back, and a clean stop.
+use axum::{Router, extract::State as AxState, http::StatusCode, routing::get};
+use serde::Deserialize;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Where the platform is and how to speak to it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlatformConfig {
+    /// The platform's address, for example `https://cdp.example.com`.
+    pub url: String,
+    /// A `secret://env/NAME` or `secret://file/NAME` reference to the bearer token.
+    pub token: String,
+    /// The workspace this service reads.
+    pub workspace: String,
+}
+
+/// The service's settings.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub platform: PlatformConfig,
+    /// Where health, readiness and metrics are served.
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    /// Seconds between asks of the platform, 1 to 3600.
+    #[serde(default = "default_poll")]
+    pub poll_seconds: u64,
+}
+
+fn default_listen() -> String {
+    "127.0.0.1:9120".to_owned()
+}
+
+fn default_poll() -> u64 {
+    5
+}
+
+/// Why a configuration or its secrets cannot be used.
+#[derive(Debug)]
+pub struct ConfigError(pub String);
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+    /// Reads and checks a configuration file.
+    ///
+    /// # Errors
+    /// When the file cannot be read or holds anything this service does not understand.
+    pub fn load(path: &std::path::Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| ConfigError(format!("cannot read {}: {e}", path.display())))?;
+        Self::parse(&text)
+    }
+
+    /// Checks configuration text.
+    ///
+    /// # Errors
+    /// When it is not valid, with the reason; never with a secret's value.
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let config: Self = serde_yaml_ng::from_str(text)
+            .map_err(|e| ConfigError(format!("configuration: {e}")))?;
+        let url = &config.platform.url;
+        let local = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+        if !(url.starts_with("https://") || local) {
+            return Err(ConfigError(
+                "platform.url: must start with https:// (http:// only for the machine itself)"
+                    .to_owned(),
+            ));
+        }
+        if !config.platform.token.starts_with("secret://") {
+            return Err(ConfigError(
+                "platform.token: must be a secret:// reference, never the token itself".to_owned(),
+            ));
+        }
+        let ws = &config.platform.workspace;
+        if ws.is_empty()
+            || ws.len() > 64
+            || !ws
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(ConfigError(
+                "platform.workspace: lower-case letters, digits, '-' or '_'".to_owned(),
+            ));
+        }
+        if !(1..=3600).contains(&config.poll_seconds) {
+            return Err(ConfigError("poll_seconds: 1 to 3600".to_owned()));
+        }
+        if config.listen.parse::<SocketAddr>().is_err() {
+            return Err(ConfigError(
+                "listen: an address such as 127.0.0.1:9120".to_owned(),
+            ));
+        }
+        Ok(config)
+    }
+}
+
+/// Reads a secret reference: `secret://env/NAME` reads the variable; `secret://file/NAME` reads
+/// the file `NAME` in the directory named by `VECTOR_WRITER_SECRET_DIR`.
+///
+/// # Errors
+/// When the reference is not one of those or its value is missing or empty. The message names the
+/// reference, never a value.
+pub fn resolve_secret(reference: &str) -> Result<String, ConfigError> {
+    resolve_secret_in(
+        reference,
+        std::env::var("VECTOR_WRITER_SECRET_DIR").ok().as_deref(),
+    )
+}
+
+/// As [`resolve_secret`], with the directory for `secret://file/` references given.
+///
+/// # Errors
+/// As [`resolve_secret`].
+pub fn resolve_secret_in(reference: &str, dir: Option<&str>) -> Result<String, ConfigError> {
+    let plain = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+            && !name.starts_with('.')
+    };
+    let value = if let Some(name) = reference.strip_prefix("secret://env/") {
+        if !plain(name) {
+            return Err(ConfigError(format!("{reference}: not a valid name")));
+        }
+        std::env::var(name).ok()
+    } else if let Some(name) = reference.strip_prefix("secret://file/") {
+        if !plain(name) {
+            return Err(ConfigError(format!("{reference}: not a valid name")));
+        }
+        let dir = dir.ok_or_else(|| {
+            ConfigError(format!("{reference}: VECTOR_WRITER_SECRET_DIR is not set"))
+        })?;
+        std::fs::read_to_string(std::path::Path::new(dir).join(name))
+            .ok()
+            .map(|t| t.trim().to_owned())
+    } else {
+        return Err(ConfigError(format!(
+            "{reference}: only secret://env/ and secret://file/ are understood"
+        )));
+    };
+    value
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| ConfigError(format!("{reference}: no value found")))
+}
+
+/// What the service knows about itself, shared between the poller and the endpoints.
+#[derive(Default)]
+pub struct Status {
+    platform_up: AtomicBool,
+    last_ok: AtomicI64,
+    polls: AtomicU64,
+    failures: AtomicU64,
+    started: AtomicI64,
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+impl Status {
+    fn metrics(&self) -> String {
+        let up = u8::from(self.platform_up.load(Ordering::Relaxed));
+        format!(
+            "# TYPE vector_writer_platform_up gauge\nvector_writer_platform_up {up}\n\
+             # TYPE vector_writer_platform_last_ok_timestamp_seconds gauge\nvector_writer_platform_last_ok_timestamp_seconds {}\n\
+             # TYPE vector_writer_platform_polls_total counter\nvector_writer_platform_polls_total {}\n\
+             # TYPE vector_writer_platform_poll_failures_total counter\nvector_writer_platform_poll_failures_total {}\n\
+             # TYPE vector_writer_started_timestamp_seconds gauge\nvector_writer_started_timestamp_seconds {}\n",
+            self.last_ok.load(Ordering::Relaxed),
+            self.polls.load(Ordering::Relaxed),
+            self.failures.load(Ordering::Relaxed),
+            self.started.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// A running service. Dropping it does not stop it; call [`Handle::stop`].
+pub struct Handle {
+    /// Where the endpoints are served (useful when the configured port was 0).
+    pub addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Handle {
+    /// Asks the service to stop and waits until it has.
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+
+    /// Whether a stop was asked for.
+    #[must_use]
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// Starts the service: the endpoints and the poller. The platform does not have to be up.
+///
+/// # Errors
+/// When the token reference cannot be resolved or the listen address cannot be bound.
+pub fn start(config: &Config, stop: Arc<AtomicBool>) -> Result<Handle, ConfigError> {
+    let token = resolve_secret(&config.platform.token)?;
+    start_with_token(config, token, stop)
+}
+
+/// As [`start`], with the token already read.
+///
+/// # Errors
+/// When the listen address cannot be bound.
+pub fn start_with_token(
+    config: &Config,
+    token: String,
+    stop: Arc<AtomicBool>,
+) -> Result<Handle, ConfigError> {
+    let listener = std::net::TcpListener::bind(&config.listen)
+        .map_err(|e| ConfigError(format!("listen {}: {e}", config.listen)))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| ConfigError(format!("listen: {e}")))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| ConfigError(format!("listen: {e}")))?;
+    let status = Arc::new(Status::default());
+    status.started.store(now(), Ordering::Relaxed);
+
+    let poller = {
+        let (status, stop) = (status.clone(), stop.clone());
+        let base = config.platform.url.trim_end_matches('/').to_owned();
+        let every = Duration::from_secs(config.poll_seconds);
+        std::thread::spawn(move || poll_loop(&base, &token, every, &status, &stop))
+    };
+    let server = {
+        let (status, stop) = (status.clone(), stop.clone());
+        std::thread::spawn(move || serve(listener, status, stop))
+    };
+    Ok(Handle {
+        addr,
+        stop,
+        threads: vec![poller, server],
+    })
+}
+
+/// Asks the platform who the token belongs to, again and again; a failure marks the platform down
+/// and the next success marks it up. Nothing here ends the process.
+fn poll_loop(base: &str, token: &str, every: Duration, status: &Status, stop: &AtomicBool) {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .redirects(0)
+        .build();
+    while !stop.load(Ordering::SeqCst) {
+        status.polls.fetch_add(1, Ordering::Relaxed);
+        let answer = agent
+            .get(&format!("{base}/v1/me"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .call();
+        match answer {
+            Ok(_) => {
+                if !status.platform_up.swap(true, Ordering::Relaxed) {
+                    tracing::info!("the platform is reachable");
+                }
+                status.last_ok.store(now(), Ordering::Relaxed);
+            }
+            Err(e) => {
+                status.failures.fetch_add(1, Ordering::Relaxed);
+                if status.platform_up.swap(false, Ordering::Relaxed) {
+                    tracing::warn!("the platform cannot be reached; waiting");
+                }
+                // The reason without the request: a status or a kind, never a header.
+                let why = match e {
+                    ureq::Error::Status(code, _) => format!("answered {code}"),
+                    ureq::Error::Transport(t) => format!("{:?}", t.kind()),
+                };
+                tracing::debug!(%why, "platform check failed");
+            }
+        }
+        let until = std::time::Instant::now() + every;
+        while std::time::Instant::now() < until && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn serve(listener: std::net::TcpListener, status: Arc<Status>, stop: Arc<AtomicBool>) {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    runtime.block_on(async move {
+        let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+            return;
+        };
+        let app = Router::new()
+            .route("/healthz", get(|| async { "ok" }))
+            .route("/readyz", get(ready))
+            .route("/metrics", get(metrics))
+            .with_state(status);
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                while !stop.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await;
+    });
+}
+
+async fn ready(AxState(status): AxState<Arc<Status>>) -> (StatusCode, &'static str) {
+    if status.platform_up.load(Ordering::Relaxed) {
+        (StatusCode::OK, "ready")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "platform unreachable")
+    }
+}
+
+async fn metrics(AxState(status): AxState<Arc<Status>>) -> String {
+    status.metrics()
+}

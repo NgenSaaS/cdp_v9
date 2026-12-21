@@ -133,7 +133,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 | M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 195 / 330 (59%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 610 of 797 points (90 stories done, 9 partly, 3 testing pending). Total 797 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 615 of 797 points (91 stories done, 9 partly, 3 testing pending). Total 797 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -359,7 +359,7 @@ A separate service that streams platform data, with guardrails, into vector data
 
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
-| E29-1 | Service skeleton: own binary and container, config file, health, metrics, token to the platform, graceful stop | 5 | M5 | Runs with the platform down and recovers when it returns |  |
+| E29-1 | Service skeleton: own binary and container, config file, health, metrics, token to the platform, graceful stop | 5 | M5 | Runs with the platform down and recovers when it returns | done: A new binary and container image (apps/vector-writer, its own Dockerfile) that depends on no platform crate (enforced by scripts/check-deps.py) and reaches the platform only through its HTTP API with a bearer token. A YAML configuration file is checked (https only, except the machine itself; the token must be a secret://env or secret://file reference, never the value; unknown keys refused); "check" validates it and the secret without printing it; "run" serves /healthz, /readyz (503 while the platform is unreachable or refuses the token) and /metrics (platform up, last success, polls, failures), polls the platform and recovers with no restart, and stops on SIGTERM or SIGINT. Tested with a platform that is down, then up, then answering 401. Nothing is written to a vector database yet (E29-2 onward). |
 | E29-2 | Platform change feed: profiles and events changed since a cursor, with consent and masking applied before they leave | 8 | M5 | A withdrawn or erased customer never appears in the feed |  |
 | E29-3 | Second source: a Kafka topic or a pipeline output | 5 | M5 | Reads from a saved offset after a restart |  |
 | E29-4 | Embedding providers: bring your own vectors, OpenAI-compatible HTTP, Cohere, self-hosted; batching, retries, key by secret reference | 8 | M5 | A provider outage retries and does not lose records |  |

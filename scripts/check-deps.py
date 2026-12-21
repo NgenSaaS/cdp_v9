@@ -31,6 +31,8 @@ ALLOWED = {
     "executor-risingwave": {"platform-core", "pipeline-model", "connectors"},
     "control-plane": {"platform-core", "pipeline-model", "governance", "state"},
     "pipeline-cli": None,  # application: may use any crate
+    # The vector writer (E29) reaches the platform only through its HTTP API: no platform crate.
+    "vector-writer": set(),
 }
 
 meta = json.loads(subprocess.check_output(
