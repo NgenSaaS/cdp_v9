@@ -9,7 +9,7 @@ Ten modules in two groups, shown in the console navigation:
 - **Workspace:** Overview, Customer 360, Customer Explorer, Segments, Audiences.
 - **Data management:** Data Sources, Data Ingestion, Data Mapping, Identity Resolution, Data Quality.
 
-The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **11 new epics (E16–E26), 87 stories, 602 points**, in four releases after GA.
+The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **14 epics (E16–E29), 122 stories, 797 points**, in 5 releases after GA.
 
 **This conflicts with two scope cuts in the GA plan (section 3 there) and needs a founders' decision:**
 
@@ -131,8 +131,9 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M2 | Ingest, map, resolve, check | S20–S24 | 13 Sep – 19 Nov 2027 | 164 / 175 (94%) | A client source flows through mapping and deterministic identity resolution into the profile store, with quality scores |
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
+| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 195 / 330 (59%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 558 of 602 points (80 stories done, 4 partly, 3 testing pending). Total 602 points against 665 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 558 of 797 points (80 stories done, 4 partly, 3 testing pending). Total 797 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -149,6 +150,9 @@ Done: 558 of 602 points (80 stories done, 4 partly, 3 testing pending). Total 60
 | E24 | Customer 360 | One page that explains a customer: attributes, identity, history, consent. | 68 | M3, M4 |
 | E25 | Segments | Define groups of customers once, keep them current, and know how big they are. | 68 | M4 |
 | E26 | Audiences | Hand a segment to another system, with consent applied, and prove what was sent. | 45 | M4 |
+| E27 | Computed traits | Traits computed from events (total spend, last purchase, orders in 30 days) that behave like any attribute. | 39 | M5 |
+| E28 | Activation depth | More destinations, per-member sync status and rules so the wrong people are not contacted. | 53 | M5 |
+| E29 | Vector writer service | A separate service that streams platform data, with guardrails, into vector databases. It depends on the platform only through its API and feeds; the platform does not depend on it. | 103 | M5 |
 
 ## 10. Backlog by epic
 
@@ -317,6 +321,62 @@ Hand a segment to another system, with consent applied, and prove what was sent.
 | E26-4 | Sync diff (adds and removes only) and idempotency | 8 | M4 | Replay does not duplicate | done: A sync writes only adds and removes against what the destination holds; syncing again changes nothing; a repeated key returns the first answer without a new sync (tested). Changes are append-only. |
 | E26-5 | Console: audiences list, sync status and history, manual sync | 8 | M4 | Failure reason visible | done: Console Audiences list and page (#/audiences, #/audience/<name>): create or save a version (segment and purpose), manual sync (admin), sync history with changes, left-out count, holds, failure reason or reconciliation result. A refused sync now redraws the page so the failed run and its reason show at once. Create, sync, list and the failure display are all driven in a real browser by scripts/console-modules-smoke.py, which runs in the CI job Console in a real browser. |
 | E26-6 | Audience reconciliation report: sent vs received counts | 3 | M4 | Report stored with the run | done: The destination reports how many members it holds (POST .../ack); the count is stored with the run and flagged when it differs from what was sent. The received count is self-reported by the destination. |
+
+### E27 — Computed traits
+
+Traits computed from events (total spend, last purchase, orders in 30 days) that behave like any attribute.
+
+| ID | Story | Pts | Release | Acceptance | Status |
+|---|---|---|---|---|---|
+| E27-1 | Trait definition model: aggregate (sum, count, min, max, first, last, distinct count) over an event kind and field, with a time window; versioned and validated | 5 | M5 | A bad definition is refused with the reason |  |
+| E27-2 | Batch compute of a trait for a workspace, with a backfill over past events | 8 | M5 | Values equal a plain SQL recount on a test set |  |
+| E27-3 | Incremental update as events arrive and when a window moves | 8 | M5 | A late or repeated event changes the value once |  |
+| E27-4 | API: save, list, preview on a sample, recompute, delete; audited; admin or engineer role | 5 | M5 | Preview shows values for a few profiles without saving |  |
+| E27-5 | Traits usable in the Explorer, saved searches, segments and audience payloads | 5 | M5 | A segment on a trait returns the same members as the SQL |  |
+| E27-6 | Console: trait list, builder with preview, last computed time and failures | 5 | M5 | A failed compute shows its reason |  |
+| E27-7 | Scale test of trait compute and refresh on a large server | 3 | M5 | Time and memory published with the hardware named |  |
+
+### E28 — Activation depth
+
+More destinations, per-member sync status and rules so the wrong people are not contacted.
+
+| ID | Story | Pts | Release | Acceptance | Status |
+|---|---|---|---|---|---|
+| E28-1 | MySQL destination (add if absent, remove) with run evidence | 3 | M5 | Replay does not duplicate |  |
+| E28-2 | SQL Server destination | 5 | M5 | Replay does not duplicate |  |
+| E28-3 | Snowflake destination (staged load and merge, key-pair or secret-reference credentials) | 8 | M5 | Counts sent equal counts received |  |
+| E28-4 | Databricks destination (SQL warehouse and Delta table merge, token by secret reference) | 8 | M5 | Counts sent equal counts received |  |
+| E28-5 | Google BigQuery destination (recommended addition) | 5 | M5 | Counts sent equal counts received |  |
+| E28-6 | Webhook destination with a payload template and signing | 5 | M5 | Receiver can verify the signature; template cannot read personal data not in the audience |  |
+| E28-7 | Per-destination rate limit and retry policy | 3 | M5 | A slow destination is not overrun |  |
+| E28-8 | Suppression and frequency rules: leave out anyone sent to in the last N days | 5 | M5 | Excluded count is reported with the reason |  |
+| E28-9 | Triggered audiences: act when a profile enters or leaves a segment | 8 | M5 | A new member is sent within the set delay |  |
+| E28-10 | Console: destination setup for the new kinds, per-member status | 3 | M5 | Failure reason visible |  |
+
+### E29 — Vector writer service
+
+A separate service that streams platform data, with guardrails, into vector databases. It depends on the platform only through its API and feeds; the platform does not depend on it.
+
+| ID | Story | Pts | Release | Acceptance | Status |
+|---|---|---|---|---|---|
+| E29-1 | Service skeleton: own binary and container, config file, health, metrics, token to the platform, graceful stop | 5 | M5 | Runs with the platform down and recovers when it returns |  |
+| E29-2 | Platform change feed: profiles and events changed since a cursor, with consent and masking applied before they leave | 8 | M5 | A withdrawn or erased customer never appears in the feed |  |
+| E29-3 | Second source: a Kafka topic or a pipeline output | 5 | M5 | Reads from a saved offset after a restart |  |
+| E29-4 | Embedding providers: bring your own vectors, OpenAI-compatible HTTP, Cohere, self-hosted; batching, retries, key by secret reference | 8 | M5 | A provider outage retries and does not lose records |  |
+| E29-5 | Guardrail engine: field allowlist, personal-data detection and redaction before embedding, size and language limits, content deny rules, de-duplication by hash, dry run, audit of every blocked record | 13 | M5 | A record that breaks a rule is blocked, counted and never embedded |  |
+| E29-6 | Spend and rate guardrails: per-workspace daily token and request caps, circuit breaker on provider errors | 5 | M5 | The cap stops embedding at the limit, with a report |  |
+| E29-7 | Idempotent write, update and delete with checkpoints; erasure in the platform deletes the vectors | 8 | M5 | Replay does not duplicate; an erased customer's vectors are removed |  |
+| E29-8 | Writer: pgvector (PostgreSQL) | 5 | M5 | Upsert, delete and a nearest-neighbour check pass in CI |  |
+| E29-9 | Writer: Qdrant | 5 | M5 | Same checks pass in CI |  |
+| E29-10 | Writer: Weaviate | 5 | M5 | Same checks pass in CI |  |
+| E29-11 | Writer: Milvus | 5 | M5 | Same checks pass in CI |  |
+| E29-12 | Writer: Elasticsearch and OpenSearch | 5 | M5 | Same checks pass in CI |  |
+| E29-13 | Writer: Redis (vector search) | 5 | M5 | Same checks pass in CI |  |
+| E29-14 | Writer: Chroma | 3 | M5 | Same checks pass in CI |  |
+| E29-15 | Writer: MongoDB Atlas vector search | 5 | M5 | Checked against a real Atlas cluster only when the founder supplies one; otherwise tested against the wire format |  |
+| E29-16 | Dead-letter store, backfill, evidence and lineage per run | 5 | M5 | Each run has counts and a checksum, no customer values |  |
+| E29-17 | Console page: pipelines, guardrail settings, blocked counts, spend | 5 | M5 | A blocked record's reason is visible without its content |  |
+| E29-18 | Throughput and recall test on a large server | 3 | M5 | Numbers published with the hardware named |  |
 
 ## 11. Order of work inside each release
 
