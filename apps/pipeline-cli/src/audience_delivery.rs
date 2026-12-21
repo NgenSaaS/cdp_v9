@@ -334,6 +334,154 @@ impl Output for PgOutput {
     }
 }
 
+/// The same change as for `PostgreSQL`, through `MySQL` prepared statements: add what is absent,
+/// remove what is present, all in one transaction, so a repeat changes nothing.
+struct MysqlOutput {
+    conn: mysql::Conn,
+    table: String,
+    id: String,
+    audience_column: Option<String>,
+    audience: String,
+    shown: String,
+}
+
+fn backticked(name: &str) -> String {
+    format!("`{name}`")
+}
+
+impl MysqlOutput {
+    fn open(config: &Value, context: &Context) -> Result<Self, Diagnostic> {
+        let url = config["url"].as_str().unwrap_or_default();
+        let conn = connectors::mysql_io::connect(url, config)?;
+        let table = config["table"].as_str().unwrap_or_default();
+        Ok(Self {
+            conn,
+            table: table
+                .split('.')
+                .map(backticked)
+                .collect::<Vec<_>>()
+                .join("."),
+            id: backticked(config["id_column"].as_str().unwrap_or("profile_id")),
+            audience_column: config["audience_column"].as_str().map(backticked),
+            audience: context.audience.clone(),
+            shown: table.to_owned(),
+        })
+    }
+}
+
+impl Output for MysqlOutput {
+    fn send(&mut self, _: u32, changes: &[Change]) -> Result<u64, Diagnostic> {
+        use mysql::prelude::Queryable;
+        let db = |e: mysql::Error| {
+            failure(platform_core::redact(&format!(
+                "the destination table refused the change: {e}"
+            )))
+        };
+        let (t, id) = (&self.table, &self.id);
+        let mut tx = self
+            .conn
+            .start_transaction(mysql::TxOpts::default())
+            .map_err(db)?;
+        let mut touched = 0;
+        for change in changes {
+            let statement = match (&self.audience_column, change.add) {
+                (Some(column), true) => format!(
+                    "INSERT INTO {t} ({id}, {column}) SELECT ?, ? FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM {t} WHERE {id} = ? AND {column} = ?)"
+                ),
+                (None, true) => format!(
+                    "INSERT INTO {t} ({id}) SELECT ? FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM {t} WHERE {id} = ?)"
+                ),
+                (Some(column), false) => {
+                    format!("DELETE FROM {t} WHERE {id} = ? AND {column} = ?")
+                }
+                (None, false) => format!("DELETE FROM {t} WHERE {id} = ?"),
+            };
+            let params: Vec<&str> = match (self.audience_column.is_some(), change.add) {
+                (true, true) => vec![&change.id, &self.audience, &change.id, &self.audience],
+                (false, true) => vec![&change.id, &change.id],
+                (true, false) => vec![&change.id, &self.audience],
+                (false, false) => vec![&change.id],
+            };
+            tx.exec_drop(statement, params).map_err(db)?;
+            touched += tx.affected_rows();
+        }
+        tx.commit().map_err(db)?;
+        Ok(touched)
+    }
+
+    fn finish(self: Box<Self>) -> Result<String, Diagnostic> {
+        Ok(self.shown)
+    }
+}
+
+/// SQL Server takes no parameters on the connection used here, so values are written as
+/// Unicode literals with every quote doubled; the table and column names were checked as plain
+/// identifiers when the destination was saved and are bracket-quoted.
+struct SqlServerOutput {
+    connection: connectors::sqlserver_io::Connection,
+    table: String,
+    id: String,
+    audience_column: Option<String>,
+    audience: String,
+    shown: String,
+}
+
+fn literal(text: &str) -> String {
+    format!("N'{}'", text.replace('\'', "''"))
+}
+
+impl SqlServerOutput {
+    fn open(config: &Value, context: &Context) -> Result<Self, Diagnostic> {
+        use connectors::sqlserver_io::quote;
+        let url = config["url"].as_str().unwrap_or_default();
+        let connection = connectors::sqlserver_io::connect(url, config)?;
+        let table = config["table"].as_str().unwrap_or_default();
+        Ok(Self {
+            connection,
+            table: table.split('.').map(quote).collect::<Vec<_>>().join("."),
+            id: quote(config["id_column"].as_str().unwrap_or("profile_id")),
+            audience_column: config["audience_column"].as_str().map(quote),
+            audience: context.audience.clone(),
+            shown: table.to_owned(),
+        })
+    }
+}
+
+impl Output for SqlServerOutput {
+    fn send(&mut self, _: u32, changes: &[Change]) -> Result<u64, Diagnostic> {
+        let (t, id) = (&self.table, &self.id);
+        let audience = literal(&self.audience);
+        let mut sql = String::from("SET XACT_ABORT ON; BEGIN TRANSACTION; ");
+        for change in changes {
+            let who = literal(&change.id);
+            let statement = match (&self.audience_column, change.add) {
+                (Some(column), true) => format!(
+                    "INSERT INTO {t} ({id}, {column}) SELECT {who}, {audience} WHERE NOT EXISTS (SELECT 1 FROM {t} WHERE {id} = {who} AND {column} = {audience}); "
+                ),
+                (None, true) => format!(
+                    "INSERT INTO {t} ({id}) SELECT {who} WHERE NOT EXISTS (SELECT 1 FROM {t} WHERE {id} = {who}); "
+                ),
+                (Some(column), false) => {
+                    format!("DELETE FROM {t} WHERE {id} = {who} AND {column} = {audience}; ")
+                }
+                (None, false) => format!("DELETE FROM {t} WHERE {id} = {who}; "),
+            };
+            sql.push_str(&statement);
+        }
+        sql.push_str("COMMIT TRANSACTION;");
+        self.connection.execute(&sql).map_err(|e| {
+            failure(platform_core::redact(&format!(
+                "the destination table refused the change: {}",
+                e.message
+            )))
+        })
+    }
+
+    fn finish(self: Box<Self>) -> Result<String, Diagnostic> {
+        Ok(self.shown)
+    }
+}
+
 struct RestOutput {
     agent: ureq::Agent,
     url: String,
@@ -472,6 +620,8 @@ fn open(delivery: &Delivery, secrets: &PlatformSecrets) -> Result<Box<dyn Output
         "file" => Box::new(FileOutput::open(&config, context)?),
         "sftp" => Box::new(SftpOutput::open(&config, context)?),
         "postgresql" => Box::new(PgOutput::open(&config, &context)?),
+        "mysql" => Box::new(MysqlOutput::open(&config, &context)?),
+        "sqlserver" => Box::new(SqlServerOutput::open(&config, &context)?),
         "rest" => Box::new(RestOutput::open(&config, context)?),
         #[cfg(feature = "kafka")]
         "kafka" => Box::new(KafkaOutput::open(&config, context)?),
@@ -627,7 +777,9 @@ fn expected_target(facts: &Value) -> String {
                 .unwrap_or("")
                 .trim_end_matches('/')
         ),
-        "postgresql" => destination["table"].as_str().unwrap_or_default().to_owned(),
+        "postgresql" | "mysql" | "sqlserver" => {
+            destination["table"].as_str().unwrap_or_default().to_owned()
+        }
         "kafka" => destination["topic"].as_str().unwrap_or_default().to_owned(),
         "rest" => "REST endpoint".to_owned(),
         _ => "read through the API".to_owned(),
@@ -647,7 +799,7 @@ pub fn plan(facts: &Value) -> Value {
         "file" | "sftp" => {
             "the file is written under a temporary name and renamed into place; a repeat replaces it"
         }
-        "postgresql" => {
+        "postgresql" | "mysql" | "sqlserver" => {
             "additions insert only rows that are absent and removals delete; a repeat changes nothing"
         }
         "kafka" => {

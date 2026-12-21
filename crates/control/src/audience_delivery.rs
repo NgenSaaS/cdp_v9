@@ -2,7 +2,7 @@
 //!
 //! A sync works out who to add and who to remove (see `audiences`). When the audience's
 //! destination is a push destination, that sync queues a delivery: the changes are sent to a
-//! file, an SFTP server, a `PostgreSQL` table, a Kafka topic or a REST endpoint by the scheduler
+//! file, an SFTP server, a `PostgreSQL`, `MySQL` or SQL Server table, a Kafka topic or a REST endpoint by the scheduler
 //! process, with retries and a growing wait between them. What is sent is checked again at the
 //! moment of sending: someone who withdrew consent since the sync is not added, and someone who
 //! is a member again is not removed. The evidence of a delivery is counts, a checksum, the
@@ -20,7 +20,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// The kinds of push destination.
-pub const PUSH_KINDS: [&str; 5] = ["file", "sftp", "postgresql", "kafka", "rest"];
+pub const PUSH_KINDS: [&str; 7] = [
+    "file",
+    "sftp",
+    "postgresql",
+    "mysql",
+    "sqlserver",
+    "kafka",
+    "rest",
+];
 const MAX_PAGE: i64 = 5000;
 
 fn valid_identifier(text: &str) -> bool {
@@ -64,7 +72,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_attempts",
             "batch_size",
         ],
-        "postgresql" => &[
+        "postgresql" | "mysql" | "sqlserver" => &[
             "kind",
             "url",
             "table",
@@ -125,7 +133,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
                 ));
             }
         }
-        "postgresql" => {
+        "postgresql" | "mysql" | "sqlserver" => {
             let table = text("table").ok_or_else(|| bad("destination.table: required"))?;
             let parts: Vec<&str> = table.split('.').collect();
             if parts.len() > 2 || !parts.iter().all(|p| valid_identifier(p)) {
@@ -683,6 +691,20 @@ mod tests {
         assert!(!ok(
             json!({"kind": "postgresql", "url": "secret://env/P", "table": "x; drop table y"})
         ));
+        for kind in ["mysql", "sqlserver"] {
+            assert!(ok(
+                json!({"kind": kind, "url": "secret://env/P", "table": "dbo.members", "audience_column": "audience"})
+            ));
+            assert!(!ok(
+                json!({"kind": kind, "url": "mysql://u:p@h/d", "table": "members"})
+            ));
+            assert!(!ok(
+                json!({"kind": kind, "url": "secret://env/P", "table": "x; drop table y"})
+            ));
+            assert!(!ok(
+                json!({"kind": kind, "url": "secret://env/P", "table": "t", "topic": "x"})
+            ));
+        }
         assert!(ok(
             json!({"kind": "kafka", "url": "secret://env/K", "topic": "aud", "sasl": {"mechanism": "plain", "username": "secret://env/U", "password": "secret://env/W"}})
         ));

@@ -61,6 +61,8 @@ url = "2"
 # Sends the activity digest by email (E17-7); TLS through the system library like ureq.
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls"] }
 serde_json.workspace = true
+# Writes audience changes to a MySQL table (E28-1); the same crate and features the connectors use.
+mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }
 # Writes the mapping workbook (E20-5); reading uses calamine in the connectors.
 rust_xlsxwriter = { version = "0.105", default-features = false }
 
@@ -72,7 +74,6 @@ tower = { version = "0.5", features = ["util"] }
 ring = "0.17"
 jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
 jsonschema = { version = "0.64", default-features = false }
-mysql = { version = "28", default-features = false, features = ["minimal-rust", "native-tls"] }
 # Raw Debezium-shaped messages for the NATS and Kafka source tests.
 rskafka = { version = "0.6", default-features = false }
 async-nats = { version = "0.53", default-features = false, features = ["ring", "jetstream"] }
