@@ -5,6 +5,7 @@
 //! depend on it. This first piece is the frame the rest hangs on: a checked configuration file,
 //! a token that is only ever a `secret://` reference, health, readiness and metrics endpoints, a
 //! poller that keeps asking the platform and recovers when it comes back, and a clean stop.
+pub mod budget;
 pub mod embed;
 pub mod guard;
 
@@ -44,6 +45,9 @@ pub struct Config {
     /// The rules a record must pass before it is embedded (E29-5).
     #[serde(default)]
     pub guard: Option<guard::GuardConfig>,
+    /// Caps on embedding spend and a circuit breaker (E29-6).
+    #[serde(default)]
+    pub budget: Option<budget::BudgetConfig>,
 }
 
 fn default_listen() -> String {
@@ -121,6 +125,9 @@ impl Config {
         }
         if let Some(g) = &config.guard {
             g.check()?;
+        }
+        if let Some(b) = &config.budget {
+            b.check()?;
         }
         Ok(config)
     }

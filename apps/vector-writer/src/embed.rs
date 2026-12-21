@@ -306,6 +306,12 @@ impl Embedder {
         Ok(Self { config, key, agent })
     }
 
+    /// Texts sent per call.
+    #[must_use]
+    pub fn batch_size(&self) -> usize {
+        self.config.common().batch_size
+    }
+
     /// Whether this provider calls out (false when vectors are brought along).
     #[must_use]
     pub fn calls_out(&self) -> bool {
