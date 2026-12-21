@@ -9,6 +9,7 @@ pub mod budget;
 pub mod elastic;
 pub mod embed;
 pub mod guard;
+pub mod milvus;
 pub mod pgvector;
 pub mod qdrant;
 pub mod sync;

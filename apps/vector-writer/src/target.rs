@@ -116,6 +116,8 @@ pub enum TargetConfig {
     Elastic(crate::elastic::ElasticConfig),
     /// Weaviate over its REST and GraphQL APIs.
     Weaviate(crate::weaviate::WeaviateConfig),
+    /// Milvus (and Zilliz Cloud) over its REST API.
+    Milvus(crate::milvus::MilvusConfig),
 }
 
 impl TargetConfig {
@@ -129,6 +131,7 @@ impl TargetConfig {
             Self::Qdrant(c) => c.check(),
             Self::Elastic(c) => c.check(),
             Self::Weaviate(c) => c.check(),
+            Self::Milvus(c) => c.check(),
         }
     }
 
@@ -148,6 +151,7 @@ impl TargetConfig {
                 c,
                 secrets_dir,
             )?)),
+            Self::Milvus(c) => Ok(Box::new(crate::milvus::Milvus::connect(c, secrets_dir)?)),
         }
     }
 }
