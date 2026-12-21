@@ -40,7 +40,7 @@ Things to know:
 - Embedding usage is capped per UTC day and the provider is protected by a circuit breaker; token counts are estimates, so the caps are a safety net on cost, not an invoice.
 - Personal-data detection is pattern based (email, phone, card, SSN, IBAN, IPv4). It does not find names or free-form addresses, so choose `text_fields` with that in mind.
 - Erasure reaches the vectors at the next sweep, not at once. Lower `sync.sweep_interval_seconds` (minimum 60) if that matters.
-- Only profiles are copied today. Customer events from the platform feed, and databases other than pgvector, Qdrant, Elasticsearch, OpenSearch, Weaviate, Milvus, Redis and Chroma, are on the plan (E29-3, E29-15).
+- Only profiles are copied today. Customer events from the platform feed, and databases other than pgvector, Qdrant, Elasticsearch, OpenSearch, Weaviate, Milvus, Redis, Chroma and MongoDB Atlas, are on the plan.
 
 Qdrant instead of pgvector:
 
@@ -135,3 +135,14 @@ sync:
 - The place to resume from is one offset per partition in the checkpoint file, saved after each batch is written. After a restart only new messages are read.
 - The platform's consent and erasure do not reach a topic. The pipeline that writes the topic applies them, and removal is by tombstone. The hourly erasure sweep does nothing for a topic.
 - If the topic's retention deleted messages before they were read, the run stops with a message that says so rather than skipping them silently. Delete the `offsets` entry in the checkpoint to accept the loss.
+
+MongoDB Atlas (the connection string holds the password, so it is a secret reference; the vector index is built in the background, so a search can trail a write by a few seconds; tested against Atlas Local, not yet the hosted service; the container image has MongoDB support, a build from source needs `--features mongodb`):
+
+```yaml
+target:
+  kind: mongodb
+  uri: secret://env/MONGODB_URI
+  database: cdp
+  collection: customers
+  index: cdp_vector
+```

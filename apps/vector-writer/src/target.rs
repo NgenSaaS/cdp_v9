@@ -97,6 +97,11 @@ pub trait Target: Send {
             }
         }
     }
+    /// How long a search may trail a write (a search index built in the background); none for
+    /// databases that search what they just stored.
+    fn search_lag(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
     /// The `k` nearest points to `vector`.
     ///
     /// # Errors
@@ -122,6 +127,8 @@ pub enum TargetConfig {
     Redis(crate::redis_vec::RedisConfig),
     /// Chroma (1.0 and later) and Chroma Cloud, over REST.
     Chroma(crate::chroma::ChromaConfig),
+    /// `MongoDB` Atlas vector search (and Atlas Local).
+    Mongodb(crate::mongo::MongoConfig),
 }
 
 impl TargetConfig {
@@ -138,6 +145,7 @@ impl TargetConfig {
             Self::Milvus(c) => c.check(),
             Self::Redis(c) => c.check(),
             Self::Chroma(c) => c.check(),
+            Self::Mongodb(c) => c.check(),
         }
     }
 
@@ -163,6 +171,13 @@ impl TargetConfig {
                 secrets_dir,
             )?)),
             Self::Chroma(c) => Ok(Box::new(crate::chroma::Chroma::connect(c, secrets_dir)?)),
+            #[cfg(feature = "mongodb")]
+            Self::Mongodb(c) => Ok(Box::new(crate::mongo::Mongo::connect(c, secrets_dir)?)),
+            #[cfg(not(feature = "mongodb"))]
+            Self::Mongodb(_) => Err(TargetError(
+                "mongodb: this build of vector-writer was made without MongoDB support (build with --features mongodb; the container image has it)"
+                    .to_owned(),
+            )),
         }
     }
 }

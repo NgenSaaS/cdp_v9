@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
 clap.workspace = true
+futures-util = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
+mongodb = { version = "3.10.2", default-features = false, features = ["rustls-tls", "compat-3-0-0"], optional = true }
 native-tls = "0.2"
 postgres = "0.19"
 postgres-native-tls = "0.5"
@@ -37,6 +39,10 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 [features]
 # Tests that need real vector databases (CI starts them; see docker-compose.yml).
 it = []
+# MongoDB Atlas support. Off by default because the driver's BSON library turns on serde_json's
+# preserve_order for every crate built in the same cargo invocation, which would change the
+# platform's own column order in a workspace build. The container image builds with it.
+mongodb = ["dep:mongodb", "dep:futures-util"]
 
 [lints]
 workspace = true

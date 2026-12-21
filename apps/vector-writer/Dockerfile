@@ -8,7 +8,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY apps ./apps
 COPY crates ./crates
 COPY templates ./templates
-RUN cargo build --release --locked -p vector-writer
+RUN cargo build --release --locked -p vector-writer --features mongodb
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
