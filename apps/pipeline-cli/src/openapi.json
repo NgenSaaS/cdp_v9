@@ -7738,6 +7738,37 @@
         }
       }
     },
+    "/v1/feed/profiles": {
+      "get": {
+        "summary": "Profiles changed after a place in the sequence, for one consent purpose: an upsert with masked attributes where the customer agreed, a remove where not (E29-2)",
+        "parameters": [
+          {"name": "purpose", "in": "query", "required": true, "schema": {"type": "string"}},
+          {"name": "after", "in": "query", "schema": {"type": "string"}},
+          {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+          {"name": "fields", "in": "query", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/feed/ids": {
+      "get": {
+        "summary": "Ids of the profiles eligible for a purpose now, in id order, so a reader finds customers who were erased or merged away (E29-2)",
+        "parameters": [
+          {"name": "purpose", "in": "query", "required": true, "schema": {"type": "string"}},
+          {"name": "after", "in": "query", "schema": {"type": "string"}},
+          {"name": "limit", "in": "query", "schema": {"type": "integer"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/v1/traits": {
       "get": {
         "summary": "The workspace's computed traits with their last compute",

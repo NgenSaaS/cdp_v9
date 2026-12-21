@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 182] = [
+pub const ROUTES: [Route; 184] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -499,6 +499,8 @@ pub const ROUTES: [Route; 182] = [
         Permission::SourceManage,
         Some("quality.custom_rule_delete"),
     ),
+    route("get", "/v1/feed/profiles", Permission::Read, None),
+    route("get", "/v1/feed/ids", Permission::Read, None),
     route("get", "/v1/traits", Permission::Read, None),
     route("get", "/v1/traits/{name}", Permission::Read, None),
     route(
@@ -1092,6 +1094,8 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
             axum::routing::delete(revoke_write_key),
         )
         .route("/v1/quality/rule-templates", get(rule_templates))
+        .route("/v1/feed/profiles", get(feed_profiles))
+        .route("/v1/feed/ids", get(feed_ids))
         .route("/v1/traits", get(list_traits))
         .route(
             "/v1/traits/{name}",
@@ -1737,6 +1741,10 @@ struct CustomerParams {
     tag: Option<String>,
     /// Evaluate every profile instead of only those written since the last pass.
     full: Option<bool>,
+    /// The consent purpose a change feed is read for (E29-2).
+    purpose: Option<String>,
+    /// The attributes a change feed keeps, comma separated.
+    fields: Option<String>,
 }
 
 fn workspace(param: Option<String>) -> String {
@@ -4689,6 +4697,53 @@ async fn rule_templates() -> ApiResult {
 }
 
 /// The workspace's event streams (E19-4).
+/// The change feed (E29-2): profiles changed after a place, consent applied and personal values
+/// masked before anything leaves.
+async fn feed_profiles(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let purpose = params.purpose.clone().unwrap_or_default();
+    let after = match params.after.as_deref() {
+        None | Some("") => 0,
+        Some(a) => a.parse::<i64>().map_err(|_| {
+            platform_core::Diagnostic::invalid(
+                "feed",
+                "after: 0 or a place returned by an earlier call",
+            )
+            .with_code("PLAT-FED-001")
+        })?,
+    };
+    let limit = params.limit.unwrap_or(100);
+    let fields: Vec<String> = params
+        .fields
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .filter(|f| !f.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let workspace = workspace(params.workspace);
+    let out = with_control(&state, move |c| {
+        c.feed_profiles(&workspace, &purpose, after, limit, &fields)
+    })
+    .await?;
+    Ok(ok(out))
+}
+
+/// The ids eligible for a purpose now, so a reader can find the customers who are gone.
+async fn feed_ids(State(state): State<Shared>, Query(params): Query<CustomerParams>) -> ApiResult {
+    let purpose = params.purpose.clone().unwrap_or_default();
+    let after = params.after.clone().unwrap_or_default();
+    let limit = params.limit.unwrap_or(500);
+    let workspace = workspace(params.workspace);
+    let out = with_control(&state, move |c| {
+        c.feed_ids(&workspace, &purpose, &after, limit)
+    })
+    .await?;
+    Ok(ok(out))
+}
+
 async fn list_traits(
     State(state): State<Shared>,
     Query(params): Query<CustomerParams>,

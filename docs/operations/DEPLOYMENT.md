@@ -150,3 +150,13 @@ SSH, with Caddy getting the certificate. The API listens on 127.0.0.1 only;
 The first run installs Docker if it is missing and writes `/opt/cdp/.env` with
 generated secrets (mode 600). Later runs keep those secrets and only change the
 version. Read the admin token on the server: `grep CDP_API_TOKEN /opt/cdp/.env`.
+
+
+## Change feed for outside copies (E29-2)
+
+A separate service that keeps a copy of customer data elsewhere (the vector writer, E29) reads two endpoints with an ordinary API token that may read:
+
+- `GET /v1/feed/profiles?purpose=<purpose>&after=<place>&limit=<n>&fields=<a,b>` lists profiles changed after a place in one sequence, oldest first, and says where to ask next. A customer who has agreed to the purpose comes as an `upsert` with personal values masked (only the named fields when `fields` is set). A customer who has not, or has withdrawn, comes as a `remove` with nothing else.
+- `GET /v1/feed/ids?purpose=<purpose>&after=<id>&limit=<n>` lists the ids that are eligible now, in id order. A reader that compares this with the ids it holds finds customers who were erased or merged away. The platform keeps no list of erased ids, so an erasure reaches a copy at the reader's next sweep rather than at once.
+
+The feed holds back changes of the last two seconds so a change that commits late is not skipped. Events can repeat; a reader must write them in a way that repeating changes nothing.

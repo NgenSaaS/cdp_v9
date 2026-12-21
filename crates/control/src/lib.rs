@@ -43,6 +43,7 @@ pub mod erasure;
 pub mod erasure_requests;
 pub mod events;
 pub mod exports;
+pub mod feed;
 pub mod identity;
 pub mod ingest;
 pub mod ingestlog;
@@ -1387,6 +1388,32 @@ CREATE POLICY workspace_isolation ON {s}.customer_traits
 ALTER TABLE {s}.refresh_schedules DROP CONSTRAINT refresh_schedules_kind_check;
 ALTER TABLE {s}.refresh_schedules ADD CONSTRAINT refresh_schedules_kind_check
     CHECK (kind IN ('segment', 'audience', 'trait'));
+",
+    // The change feed (E29-2): every change to a profile, or to its consent, gives the profile a
+    // new place in one sequence, so a reader can ask for what changed after the last place it saw.
+    // No id is kept anywhere new: an erased profile's row is simply gone.
+    r"
+CREATE SEQUENCE IF NOT EXISTS {s}.feed_seq;
+ALTER TABLE {s}.customer_profiles
+    ADD COLUMN feed_seq bigint NOT NULL DEFAULT nextval('{s}.feed_seq'),
+    ADD COLUMN feed_at timestamptz NOT NULL DEFAULT now();
+CREATE INDEX customer_profiles_feed ON {s}.customer_profiles (workspace, feed_seq);
+CREATE OR REPLACE FUNCTION {s}.feed_touch() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    NEW.feed_seq := nextval('{s}.feed_seq');
+    NEW.feed_at := now();
+    RETURN NEW;
+END $f$;
+CREATE TRIGGER customer_profiles_feed BEFORE UPDATE ON {s}.customer_profiles
+    FOR EACH ROW EXECUTE FUNCTION {s}.feed_touch();
+CREATE OR REPLACE FUNCTION {s}.feed_consent_touch() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    UPDATE {s}.customer_profiles SET feed_seq = nextval('{s}.feed_seq')
+    WHERE workspace = NEW.workspace AND profile_id = NEW.profile_id;
+    RETURN NEW;
+END $f$;
+CREATE TRIGGER consent_records_feed AFTER INSERT OR UPDATE ON {s}.consent_records
+    FOR EACH ROW EXECUTE FUNCTION {s}.feed_consent_touch();
 ",
 ];
 
