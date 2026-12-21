@@ -133,7 +133,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 | M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 195 / 330 (59%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 558 of 797 points (80 stories done, 4 partly, 3 testing pending). Total 797 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 566 of 797 points (82 stories done, 4 partly, 3 testing pending). Total 797 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -342,8 +342,8 @@ More destinations, per-member sync status and rules so the wrong people are not 
 
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
-| E28-1 | MySQL destination (add if absent, remove) with run evidence | 3 | M5 | Replay does not duplicate |  |
-| E28-2 | SQL Server destination | 5 | M5 | Replay does not duplicate |  |
+| E28-1 | MySQL destination (add if absent, remove) with run evidence | 3 | M5 | Replay does not duplicate | done: A push audience can have a MySQL table as its destination ({kind: mysql, url: secret://..., table, id_column, audience_column}). Additions insert only rows that are absent and removals delete, in one transaction per batch, as prepared statements, so a repeat changes nothing; the plan, evidence and lineage read the same facts as the other kinds. Destination settings checked at save (table name, secret reference, unknown keys) with unit tests; delivery tested against MySQL in CI (adds, repeat, withdrawal as a removal, a quiet sync). |
+| E28-2 | SQL Server destination | 5 | M5 | Replay does not duplicate | done: Same for SQL Server ({kind: sqlserver}); values are written as Unicode literals with every quote doubled, because the connection used takes no parameters, and the table and column names are checked as plain identifiers at save and bracket-quoted; one transaction per batch. Delivery tested against SQL Server in CI. |
 | E28-3 | Snowflake destination (staged load and merge, key-pair or secret-reference credentials) | 8 | M5 | Counts sent equal counts received |  |
 | E28-4 | Databricks destination (SQL warehouse and Delta table merge, token by secret reference) | 8 | M5 | Counts sent equal counts received |  |
 | E28-5 | Google BigQuery destination (recommended addition) | 5 | M5 | Counts sent equal counts received |  |

@@ -504,3 +504,136 @@ fn a_postgresql_destination_is_changed_by_adds_and_removes_and_repeats_are_harml
         .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
         .unwrap();
 }
+
+/// The story every table destination tells: three members arrive, a repeat adds nothing, a
+/// withdrawal becomes a removal, and a quiet sync sends nothing. `rows` reads the table back.
+fn table_story(kind: &str, url: &str, table: &str, mut rows: impl FnMut() -> Vec<String>) {
+    let Some(pg) = env("CDP_IT_PG_URL") else {
+        return;
+    };
+    let tag = std::process::id();
+    let schema = format!("cdp_it_{kind}push_{tag}");
+    let mut c = Control::connect(&pg, &schema).unwrap();
+    let secrets_dir = std::env::temp_dir().join(format!("cdp-{kind}push-secrets-{tag}"));
+    let secrets = secrets_in(&secrets_dir, &[("dest-url", url)]);
+    for id in ["p1", "p2", "p3"] {
+        put(&mut c, id);
+        c.set_consent("acme", id, "ads", "granted", "ana", None)
+            .unwrap();
+    }
+    c.put_segment(
+        "acme",
+        "pune",
+        "ana",
+        None,
+        &json!({"filter": {"field": "city", "op": "eq", "value": "Pune"}}),
+    )
+    .unwrap();
+    c.publish_segment("acme", "pune", "eve", None).unwrap();
+    assert!(
+        c.put_audience(
+            "acme",
+            "t",
+            "ana",
+            None,
+            "pune",
+            "ads",
+            &json!({"kind": kind, "url": "secret://file/dest-url", "table": "a; drop table b"})
+        )
+        .is_err(),
+        "a table name that is not a name is refused"
+    );
+    c.put_audience(
+        "acme",
+        "t",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &json!({"kind": kind, "url": "secret://file/dest-url", "table": table,
+                "audience_column": "audience"}),
+    )
+    .unwrap();
+    let mut db = raw(&pg);
+
+    let one = n(&c.sync_audience("acme", "t", "eve", None).unwrap(), "id");
+    let done = deliver_now(&mut c, "acme", "t", one, &secrets).unwrap();
+    assert_eq!(
+        (done["status"].as_str().unwrap(), n(&done, "adds_sent")),
+        ("delivered", 3),
+        "{done}"
+    );
+    assert_eq!(rows(), ["p1", "p2", "p3"]);
+
+    // Sent again, as after a crash before it was recorded: nothing is duplicated.
+    db.execute(
+        &format!("UPDATE {schema}.audience_deliveries SET status = 'queued' WHERE sync_id = $1"),
+        &[&one],
+    )
+    .unwrap();
+    let d = c.claim_delivery().unwrap().unwrap();
+    run_one(&mut c, &d, &secrets).unwrap();
+    assert_eq!(rows(), ["p1", "p2", "p3"], "a repeat adds nothing");
+
+    // A withdrawal becomes a removal in the table.
+    c.set_consent("acme", "p2", "ads", "withdrawn", "ana", None)
+        .unwrap();
+    let two = n(&c.sync_audience("acme", "t", "eve", None).unwrap(), "id");
+    let done = deliver_now(&mut c, "acme", "t", two, &secrets).unwrap();
+    assert_eq!((n(&done, "adds_sent"), n(&done, "removes_sent")), (0, 1));
+    assert_eq!(rows(), ["p1", "p3"]);
+
+    let three = n(&c.sync_audience("acme", "t", "eve", None).unwrap(), "id");
+    let quiet = c.sync_delivery("acme", "t", three).unwrap().unwrap();
+    assert_eq!(quiet["evidence"]["nothing_to_send"], true);
+    drop(c);
+    let _ = std::fs::remove_dir_all(&secrets_dir);
+    drop(db);
+    raw(&pg)
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}
+
+#[test]
+fn a_mysql_destination_is_changed_by_adds_and_removes_and_repeats_are_harmless() {
+    use mysql::prelude::Queryable;
+    let Some(url) = env("CDP_IT_MYSQL_URL") else {
+        return;
+    };
+    let table = format!("members_out_my_{}", std::process::id());
+    let mut db = mysql::Conn::new(mysql::Opts::from_url(&url).unwrap()).unwrap();
+    db.query_drop(format!(
+        "CREATE TABLE {table} (profile_id VARCHAR(128), audience VARCHAR(64))"
+    ))
+    .unwrap();
+    let mut reader = mysql::Conn::new(mysql::Opts::from_url(&url).unwrap()).unwrap();
+    table_story("mysql", &url, &table, || {
+        reader
+            .query(format!("SELECT profile_id FROM {table} ORDER BY 1"))
+            .unwrap()
+    });
+    db.query_drop(format!("DROP TABLE {table}")).unwrap();
+}
+
+#[test]
+fn a_sql_server_destination_is_changed_by_adds_and_removes_and_repeats_are_harmless() {
+    let Some(url) = env("CDP_IT_MSSQL_URL") else {
+        return;
+    };
+    let table = format!("dbo.members_out_ms_{}", std::process::id());
+    let mut db = connectors::sqlserver_io::connect(&url, &Value::Null).unwrap();
+    db.execute(&format!(
+        "CREATE TABLE {table} (profile_id NVARCHAR(128), audience NVARCHAR(64))"
+    ))
+    .unwrap();
+    let mut reader = connectors::sqlserver_io::connect(&url, &Value::Null).unwrap();
+    table_story("sqlserver", &url, &table, || {
+        reader
+            .query_text(&format!("SELECT profile_id FROM {table} ORDER BY 1"))
+            .unwrap()
+            .into_iter()
+            .map(|row| row[0].clone().unwrap_or_default())
+            .collect()
+    });
+    db.execute(&format!("DROP TABLE {table}")).unwrap();
+}
