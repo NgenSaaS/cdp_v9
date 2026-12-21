@@ -5,6 +5,8 @@
 //! depend on it. This first piece is the frame the rest hangs on: a checked configuration file,
 //! a token that is only ever a `secret://` reference, health, readiness and metrics endpoints, a
 //! poller that keeps asking the platform and recovers when it comes back, and a clean stop.
+pub mod embed;
+
 use axum::{Router, extract::State as AxState, http::StatusCode, routing::get};
 use serde::Deserialize;
 use std::net::SocketAddr;
@@ -35,6 +37,9 @@ pub struct Config {
     /// Seconds between asks of the platform, 1 to 3600.
     #[serde(default = "default_poll")]
     pub poll_seconds: u64,
+    /// How text becomes a vector (E29-4); leave out until a target is configured.
+    #[serde(default)]
+    pub embedding: Option<embed::EmbedConfig>,
 }
 
 fn default_listen() -> String {
@@ -106,6 +111,9 @@ impl Config {
             return Err(ConfigError(
                 "listen: an address such as 127.0.0.1:9120".to_owned(),
             ));
+        }
+        if let Some(e) = &config.embedding {
+            e.check()?;
         }
         Ok(config)
     }
