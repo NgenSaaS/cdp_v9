@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 176] = [
+pub const ROUTES: [Route; 182] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -498,6 +498,32 @@ pub const ROUTES: [Route; 176] = [
         "/v1/quality/custom-rules/{name}",
         Permission::SourceManage,
         Some("quality.custom_rule_delete"),
+    ),
+    route("get", "/v1/traits", Permission::Read, None),
+    route("get", "/v1/traits/{name}", Permission::Read, None),
+    route(
+        "put",
+        "/v1/traits/{name}",
+        Permission::CustomerWrite,
+        Some("trait.put"),
+    ),
+    route(
+        "delete",
+        "/v1/traits/{name}",
+        Permission::CustomerWrite,
+        Some("trait.delete"),
+    ),
+    route(
+        "post",
+        "/v1/traits/{name}/preview",
+        Permission::CustomerWrite,
+        None,
+    ),
+    route(
+        "post",
+        "/v1/traits/{name}/compute",
+        Permission::CustomerWrite,
+        Some("trait.compute"),
     ),
     route("get", "/v1/event-streams", Permission::Read, None),
     route(
@@ -1066,6 +1092,13 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
             axum::routing::delete(revoke_write_key),
         )
         .route("/v1/quality/rule-templates", get(rule_templates))
+        .route("/v1/traits", get(list_traits))
+        .route(
+            "/v1/traits/{name}",
+            get(get_trait).put(put_trait).delete(delete_trait),
+        )
+        .route("/v1/traits/{name}/preview", post(preview_trait))
+        .route("/v1/traits/{name}/compute", post(compute_trait))
         .route("/v1/event-streams", get(list_event_streams))
         .route(
             "/v1/event-streams/{name}",
@@ -4656,6 +4689,90 @@ async fn rule_templates() -> ApiResult {
 }
 
 /// The workspace's event streams (E19-4).
+async fn list_traits(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let traits = with_control(&state, move |c| c.list_traits(&workspace)).await?;
+    Ok(ok(json!({ "traits": traits })))
+}
+
+async fn get_trait(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.get_trait(&workspace, &name)
+    })
+    .await?))
+}
+
+/// Saves a trait: a value per profile worked out from its events (E27).
+async fn put_trait(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-TRAIT-001")?;
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: trait {name}");
+    let me = principal.subject;
+    let (out, created) = with_control(&state, move |c| {
+        c.put_trait(&workspace, &name, &me, &document)
+    })
+    .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok(with_detail(
+        (status, axum::Json(out)).into_response(),
+        detail,
+    ))
+}
+
+async fn delete_trait(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: trait {name}");
+    let shown = name.clone();
+    with_control(&state, move |c| c.delete_trait(&workspace, &name)).await?;
+    Ok(with_detail(ok(json!({ "deleted": shown })), detail))
+}
+
+async fn preview_trait(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(10);
+    Ok(ok(with_control(&state, move |c| {
+        c.preview_trait(&workspace, &name, limit)
+    })
+    .await?))
+}
+
+async fn compute_trait(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: trait {name}");
+    let out = with_control(&state, move |c| c.compute_trait(&workspace, &name)).await?;
+    Ok(with_detail(ok(out), detail))
+}
+
 async fn list_event_streams(
     State(state): State<Shared>,
     Query(params): Query<CustomerParams>,

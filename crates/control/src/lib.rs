@@ -71,6 +71,7 @@ pub mod sources;
 pub mod streams;
 pub mod suggest;
 pub mod suggestlog;
+pub mod traits;
 pub mod transforms;
 pub mod writekeys;
 
@@ -1358,6 +1359,28 @@ ALTER TABLE {s}.audience_removals FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.audience_removals
     USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
+",
+    // Computed traits (E27-1): a value per profile worked out from its events and stored as a
+    // custom attribute of the same name.
+    r"
+CREATE TABLE {s}.customer_traits (
+    workspace text NOT NULL,
+    name text NOT NULL,
+    definition jsonb NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    last_computed_at timestamptz,
+    last_profiles bigint,
+    last_error text,
+    PRIMARY KEY (workspace, name)
+);
+ALTER TABLE {s}.customer_traits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.customer_traits FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.customer_traits
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 
