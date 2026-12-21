@@ -277,19 +277,9 @@ impl Syncer {
         let dims = self.dimensions;
         if !self.guard.dry_run() {
             self.target.ensure(dims).map_err(SyncError::Target)?;
-            let mut after: Option<String> = None;
-            loop {
-                let page = self
-                    .target
-                    .entries(after.as_deref(), 1000)
-                    .map_err(SyncError::Target)?;
-                for (id, hash) in &page {
-                    self.guard.mark_written(id, hash);
-                }
-                match page.last() {
-                    Some((id, _)) if page.len() == 1000 => after = Some(id.clone()),
-                    _ => break,
-                }
+            let held = self.target.all_entries().map_err(SyncError::Target)?;
+            for (id, hash) in &held {
+                self.guard.mark_written(id, hash);
             }
         }
         self.ready = true;
@@ -417,19 +407,13 @@ impl Syncer {
         self.prepare()?;
         // The database first, the platform second: whatever was written in between is not a
         // candidate, so it cannot be taken for a stranger.
-        let mut held: Vec<String> = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let page = self
-                .target
-                .entries(after.as_deref(), 1000)
-                .map_err(SyncError::Target)?;
-            held.extend(page.iter().map(|(id, _)| id.clone()));
-            match page.last() {
-                Some((id, _)) if page.len() == 1000 => after = Some(id.clone()),
-                _ => break,
-            }
-        }
+        let held: Vec<String> = self
+            .target
+            .all_entries()
+            .map_err(SyncError::Target)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         let mut eligible: HashSet<String> = HashSet::new();
         let mut cursor: Option<String> = None;
         loop {

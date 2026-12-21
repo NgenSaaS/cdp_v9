@@ -16,6 +16,25 @@ pub struct Point {
     pub hash: String,
 }
 
+/// How near is measured, for databases that let it be chosen.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Distance {
+    #[default]
+    Cosine,
+    L2,
+    InnerProduct,
+}
+
+/// One page of what a collection holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    /// `(id, hash)` pairs.
+    pub entries: Vec<(String, String)>,
+    /// Where the next page starts; `None` at the end.
+    pub next: Option<String>,
+}
+
 /// A nearest-neighbour answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -55,15 +74,29 @@ pub trait Target: Send {
     /// # Errors
     /// When the database refuses or cannot be reached.
     fn delete(&mut self, ids: &[String]) -> Result<(), TargetError>;
-    /// Lists `(id, hash)` in id order after `after`, at most `limit`.
+    /// Lists `(id, hash)` of what is held, at most `limit` at a time. `cursor` is `None` for the
+    /// first page and the previous page's `next` after that; its meaning is the writer's own.
     ///
     /// # Errors
     /// When the database refuses or cannot be reached.
-    fn entries(
-        &mut self,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<(String, String)>, TargetError>;
+    fn entries(&mut self, cursor: Option<&str>, limit: usize) -> Result<Page, TargetError>;
+
+    /// Everything held, page by page.
+    ///
+    /// # Errors
+    /// When the database refuses or cannot be reached.
+    fn all_entries(&mut self) -> Result<Vec<(String, String)>, TargetError> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = self.entries(cursor.as_deref(), 1000)?;
+            out.extend(page.entries);
+            match page.next {
+                Some(n) => cursor = Some(n),
+                None => return Ok(out),
+            }
+        }
+    }
     /// The `k` nearest points to `vector`.
     ///
     /// # Errors
@@ -77,6 +110,8 @@ pub trait Target: Send {
 pub enum TargetConfig {
     /// `PostgreSQL` with the pgvector extension.
     Pgvector(crate::pgvector::PgvectorConfig),
+    /// Qdrant over its REST API.
+    Qdrant(crate::qdrant::QdrantConfig),
 }
 
 impl TargetConfig {
@@ -87,6 +122,7 @@ impl TargetConfig {
     pub fn check(&self) -> Result<(), ConfigError> {
         match self {
             Self::Pgvector(c) => c.check(),
+            Self::Qdrant(c) => c.check(),
         }
     }
 
@@ -100,6 +136,7 @@ impl TargetConfig {
                 c,
                 secrets_dir,
             )?)),
+            Self::Qdrant(c) => Ok(Box::new(crate::qdrant::Qdrant::connect(c, secrets_dir)?)),
         }
     }
 }
