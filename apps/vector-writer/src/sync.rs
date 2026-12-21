@@ -12,10 +12,14 @@
 //!   for a stranger.
 //! - What is current in the database is read back from it (each point keeps a hash of its text),
 //!   so a lost checkpoint costs time, not correctness.
+//!
+//! The same loop serves a second source (E29-3): a Kafka topic, whose place is one offset per
+//! partition in the same checkpoint.
 use crate::ConfigError;
 use crate::budget::{Budget, BudgetConfig, Refused, embed_within};
 use crate::embed::Embedder;
 use crate::guard::{Guard, Record, Verdict};
+use crate::kafka::{KafkaConfig, KafkaSource, Offsets};
 use crate::target::{Point, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,8 +31,13 @@ use std::time::Duration;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncConfig {
-    /// The purpose a customer must have agreed to for their data to be copied.
-    pub purpose: String,
+    /// The purpose a customer must have agreed to for their data to be copied. Needed for the
+    /// platform's feed; not used with a Kafka source, whose pipeline applies consent.
+    #[serde(default)]
+    pub purpose: Option<String>,
+    /// Read a Kafka topic instead of the platform's feed.
+    #[serde(default)]
+    pub kafka: Option<KafkaConfig>,
     /// Profiles per page, 1 to 500.
     #[serde(default = "page")]
     pub page_size: usize,
@@ -53,8 +62,16 @@ impl SyncConfig {
     /// With the setting at fault.
     pub fn check(&self) -> Result<(), ConfigError> {
         let bad = |m: &str| Err(ConfigError(format!("sync: {m}")));
-        if self.purpose.is_empty() || self.purpose.len() > 64 {
-            return bad("purpose: 1 to 64 characters");
+        match (&self.purpose, &self.kafka) {
+            (Some(_), Some(_)) => {
+                return bad("purpose and kafka are two different sources; use one");
+            }
+            (None, None) => return bad("purpose: needed to read the platform's feed"),
+            (Some(p), None) if p.is_empty() || p.len() > 64 => {
+                return bad("purpose: 1 to 64 characters");
+            }
+            (None, Some(k)) => k.check()?,
+            _ => {}
         }
         if !(1..=500).contains(&self.page_size) {
             return bad("page_size: 1 to 500");
@@ -71,6 +88,9 @@ impl SyncConfig {
 pub struct Checkpoint {
     /// The feed place to ask from next.
     pub after: i64,
+    /// For a Kafka source: the next offset to read on each partition.
+    #[serde(default)]
+    pub offsets: Offsets,
     /// The embedding budget's counts, so a restart does not reset the day.
     #[serde(default)]
     pub budget: Option<crate::budget::State>,
@@ -142,6 +162,10 @@ pub struct Stats {
     pub unchanged: u64,
     pub blocked: u64,
     pub removed: u64,
+    /// Kafka messages read, including skipped ones.
+    pub read: u64,
+    /// Kafka messages that were not JSON or had no customer id, skipped.
+    pub malformed: u64,
     /// Points the sweep removed because the platform no longer lists the customer.
     pub swept: u64,
 }
@@ -166,6 +190,7 @@ pub struct Syncer {
     checkpoint: Checkpoint,
     dimensions: usize,
     ready: bool,
+    kafka: Option<KafkaSource>,
 }
 
 fn urlencode(s: &str) -> String {
@@ -225,7 +250,22 @@ impl Syncer {
                 .build(),
             checkpoint,
             ready: false,
+            kafka: None,
         })
+    }
+
+    /// Attaches the Kafka source the configuration names (built by the caller, which knows where
+    /// the secrets are kept).
+    #[must_use]
+    pub fn with_kafka(mut self, source: KafkaSource) -> Self {
+        self.kafka = Some(source);
+        self
+    }
+
+    /// The saved Kafka offsets.
+    #[must_use]
+    pub fn offsets(&self) -> &Offsets {
+        &self.checkpoint.offsets
     }
 
     /// The place to resume from.
@@ -299,13 +339,17 @@ impl Syncer {
     /// done stay done.
     pub fn run_once(&mut self) -> Result<Stats, SyncError> {
         self.prepare()?;
+        if self.config.kafka.is_some() {
+            return self.run_kafka();
+        }
+        let purpose = self.config.purpose.clone().unwrap_or_default();
         let mut stats = Stats::default();
         let mut after = self.checkpoint.after;
         loop {
             let mut q = format!(
                 "/v1/feed/profiles?workspace={}&purpose={}&after={after}&limit={}",
                 urlencode(&self.platform.workspace),
-                urlencode(&self.config.purpose),
+                urlencode(&purpose),
                 self.config.page_size
             );
             if !self.fields.is_empty() {
@@ -323,6 +367,35 @@ impl Syncer {
                 self.save()?;
             }
             if page["more"].as_bool() != Some(true) {
+                return Ok(stats);
+            }
+        }
+    }
+
+    /// Reads the topic from the saved offsets to its end, a batch at a time. The offsets are
+    /// saved after each batch is written (not at all with `dry_run`).
+    fn run_kafka(&mut self) -> Result<Stats, SyncError> {
+        let mut stats = Stats::default();
+        loop {
+            let Some(source) = self.kafka.as_mut() else {
+                return Err(SyncError::Local(
+                    "sync: the Kafka source was not attached".to_owned(),
+                ));
+            };
+            let batch = source
+                .poll(&self.checkpoint.offsets, self.config.page_size)
+                .map_err(SyncError::Platform)?;
+            stats.malformed += batch.malformed;
+            stats.read += batch.read;
+            self.apply_page(&batch.events, &mut stats)?;
+            stats.pages += 1;
+            if self.guard.dry_run() {
+                // A dry run reads once; it must not loop on offsets it does not keep.
+                return Ok(stats);
+            }
+            self.checkpoint.offsets = batch.offsets.clone();
+            self.save()?;
+            if !batch.more || batch.read == 0 {
                 return Ok(stats);
             }
         }
@@ -404,7 +477,12 @@ impl Syncer {
     /// # Errors
     /// When the platform or the database stops it.
     pub fn sweep(&mut self) -> Result<u64, SyncError> {
+        if self.config.kafka.is_some() {
+            // The platform does not list these customers; a topic removes by tombstone.
+            return Ok(0);
+        }
         self.prepare()?;
+        let purpose = self.config.purpose.clone().unwrap_or_default();
         // The database first, the platform second: whatever was written in between is not a
         // candidate, so it cannot be taken for a stranger.
         let held: Vec<String> = self
@@ -420,7 +498,7 @@ impl Syncer {
             let mut q = format!(
                 "/v1/feed/ids?workspace={}&purpose={}&limit=500",
                 urlencode(&self.platform.workspace),
-                urlencode(&self.config.purpose),
+                urlencode(&purpose),
             );
             if let Some(c) = &cursor {
                 q.push_str("&after=");
