@@ -18,11 +18,13 @@
 use crate::ConfigError;
 use crate::budget::{Budget, BudgetConfig, Refused, embed_within};
 use crate::embed::Embedder;
+use crate::evidence::{DeadLetter, Log, RunRecord, checksum, unix_now};
 use crate::guard::{Guard, Record, Verdict};
 use crate::kafka::{KafkaConfig, KafkaSource, Offsets};
 use crate::target::{Point, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -46,6 +48,10 @@ pub struct SyncConfig {
     /// Seconds between sweeps for customers who were erased or merged away, 60 to 604800.
     #[serde(default = "sweep")]
     pub sweep_interval_seconds: u64,
+    /// A folder for `runs.jsonl` (one line per run: counts and a checksum) and
+    /// `dead_letters.jsonl` (records that were not copied, by id and reason, never content).
+    #[serde(default)]
+    pub evidence_dir: Option<PathBuf>,
 }
 
 fn page() -> usize {
@@ -191,6 +197,19 @@ pub struct Syncer {
     dimensions: usize,
     ready: bool,
     kafka: Option<KafkaSource>,
+    logs: Option<(Log, Log)>,
+    tally: Tally,
+    run_id: String,
+    position: String,
+}
+
+/// What a run has done so far, for its evidence record.
+#[derive(Default)]
+struct Tally {
+    written: Vec<(String, String)>,
+    removed: Vec<String>,
+    dead: Vec<(Option<String>, String, String)>,
+    by_reason: BTreeMap<String, u64>,
 }
 
 fn urlencode(s: &str) -> String {
@@ -232,6 +251,13 @@ impl Syncer {
             ));
         }
         let checkpoint = Checkpoint::load(&config.checkpoint)?;
+        let logs = match &config.evidence_dir {
+            Some(d) => Some((
+                Log::open(&d.join("runs.jsonl"), 1000).map_err(SyncError::Local)?,
+                Log::open(&d.join("dead_letters.jsonl"), 10_000).map_err(SyncError::Local)?,
+            )),
+            None => None,
+        };
         let budget = budget
             .map(|c| Budget::new(c, checkpoint.budget.clone()).map_err(|e| SyncError::Local(e.0)))
             .transpose()?;
@@ -251,6 +277,10 @@ impl Syncer {
             checkpoint,
             ready: false,
             kafka: None,
+            logs,
+            tally: Tally::default(),
+            run_id: String::new(),
+            position: String::new(),
         })
     }
 
@@ -338,6 +368,99 @@ impl Syncer {
     /// When the platform, the provider, the budget or the database stops it; the pages already
     /// done stay done.
     pub fn run_once(&mut self) -> Result<Stats, SyncError> {
+        self.recorded("sync")
+    }
+
+    /// Starts again from the beginning of the source and brings the database in line with it:
+    /// whatever differs is rewritten, whatever is the same is left. Sweeps nothing by itself.
+    ///
+    /// # Errors
+    /// As [`Syncer::run_once`].
+    pub fn backfill(&mut self) -> Result<Stats, SyncError> {
+        self.checkpoint.after = 0;
+        self.checkpoint.offsets = Offsets::default();
+        self.recorded("backfill")
+    }
+
+    /// Runs once and writes the evidence: a line for the run, a line for each record that was
+    /// not copied. A failed run is recorded too, with what it had done before it stopped.
+    fn recorded(&mut self, kind: &'static str) -> Result<Stats, SyncError> {
+        let started = unix_now();
+        let from = self.place();
+        self.tally = Tally::default();
+        self.run_id = format!("{started}-{kind}");
+        let result = self.read_all();
+        if self.logs.is_none() || (self.guard.dry_run() && result.is_ok()) {
+            return result;
+        }
+        let tally = std::mem::take(&mut self.tally);
+        let (outcome, error, stats) = match &result {
+            Ok(s) => ("ok", None, s.clone()),
+            Err(e) => ("failed", Some(e.to_string()), Stats::default()),
+        };
+        let mut counts = BTreeMap::new();
+        counts.insert("written", tally.written.len() as u64);
+        counts.insert("removed", tally.removed.len() as u64);
+        counts.insert("blocked", tally.by_reason.values().sum());
+        counts.insert("unchanged", stats.unchanged);
+        counts.insert("read", stats.read);
+        counts.insert("malformed", stats.malformed);
+        let record = RunRecord {
+            run_id: self.run_id.clone(),
+            kind,
+            source: if self.config.kafka.is_some() {
+                "kafka"
+            } else {
+                "platform_feed"
+            },
+            started_at: started,
+            finished_at: unix_now(),
+            outcome,
+            error,
+            counts,
+            blocked_by_reason: tally.by_reason.clone(),
+            redactions: self
+                .guard
+                .report()
+                .redactions
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), *v))
+                .collect(),
+            from,
+            to: self.place(),
+            target: self.target.name().to_owned(),
+            embedding: format!("{} dimensions", self.dimensions),
+            checksum: checksum(&tally.written, &tally.removed),
+        };
+        if let Some((runs, dead)) = self.logs.as_mut() {
+            for (id, reason, detail) in &tally.dead {
+                let _ = dead.append(&DeadLetter {
+                    at: unix_now(),
+                    run_id: record.run_id.clone(),
+                    id: id.clone(),
+                    reason: reason.clone(),
+                    detail: detail.clone(),
+                    position: self.position.clone(),
+                });
+            }
+            // Evidence that cannot be written must not stop the sync, but it must be seen.
+            if let Err(e) = runs.append(&record) {
+                tracing::warn!(error = %e, "the run record could not be written");
+            }
+        }
+        result
+    }
+
+    /// Where the source has been read to: a feed place, or an offset per partition.
+    fn place(&self) -> Value {
+        if self.config.kafka.is_some() {
+            serde_json::to_value(&self.checkpoint.offsets).unwrap_or(Value::Null)
+        } else {
+            serde_json::json!({ "after": self.checkpoint.after })
+        }
+    }
+
+    fn read_all(&mut self) -> Result<Stats, SyncError> {
         self.prepare()?;
         if self.config.kafka.is_some() {
             return self.run_kafka();
@@ -358,6 +481,7 @@ impl Syncer {
             }
             let page = self.get(&q)?;
             let events = page["events"].as_array().cloned().unwrap_or_default();
+            self.position = format!("feed after {after}");
             self.apply_page(&events, &mut stats)?;
             let next = page["next"].as_i64().unwrap_or(after);
             stats.pages += 1;
@@ -387,6 +511,17 @@ impl Syncer {
                 .map_err(SyncError::Platform)?;
             stats.malformed += batch.malformed;
             stats.read += batch.read;
+            self.position = format!("topic offsets {:?}", self.checkpoint.offsets);
+            if batch.malformed > 0 {
+                self.tally.dead.push((
+                    None,
+                    "malformed".to_owned(),
+                    format!(
+                        "{} messages skipped: not JSON or no customer id",
+                        batch.malformed
+                    ),
+                ));
+            }
             self.apply_page(&batch.events, &mut stats)?;
             stats.pages += 1;
             if self.guard.dry_run() {
@@ -425,8 +560,16 @@ impl Syncer {
                 } => pending.push((id, text, metadata, hash)),
                 Verdict::Unchanged { .. } => stats.unchanged += 1,
                 // A customer who now breaks a rule must not keep an old vector either.
-                Verdict::Blocked { id, .. } => {
+                Verdict::Blocked { id, reason, detail } => {
                     stats.blocked += 1;
+                    *self
+                        .tally
+                        .by_reason
+                        .entry(reason.name().to_owned())
+                        .or_default() += 1;
+                    self.tally
+                        .dead
+                        .push((Some(id.clone()), reason.name().to_owned(), detail));
                     gone.push(id);
                 }
             }
@@ -458,6 +601,7 @@ impl Syncer {
             self.target.upsert(&points).map_err(SyncError::Target)?;
             for p in &points {
                 self.guard.mark_written(&p.id, &p.hash);
+                self.tally.written.push((p.id.clone(), p.hash.clone()));
             }
             stats.upserted += points.len() as u64;
         }
@@ -466,6 +610,7 @@ impl Syncer {
             for id in &gone {
                 self.guard.forget(id);
             }
+            self.tally.removed.extend(gone.iter().cloned());
             stats.removed += gone.len() as u64;
         }
         Ok(())

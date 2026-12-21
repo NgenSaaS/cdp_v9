@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vector_writer::{Config, resolve_secret, start};
+use vector_writer::{Config, backfill, resolve_secret, start};
 
 #[derive(Parser)]
 #[command(
@@ -20,6 +20,12 @@ struct Cli {
 enum Command {
     /// Runs the service until it is told to stop (SIGTERM or SIGINT).
     Run {
+        #[arg(long, env = "VECTOR_WRITER_CONFIG")]
+        config: PathBuf,
+    },
+    /// Reads the source again from its beginning and rewrites whatever differs in the database,
+    /// then prints the counts. Stop the running service first so two writers do not overlap.
+    Backfill {
         #[arg(long, env = "VECTOR_WRITER_CONFIG")]
         config: PathBuf,
     },
@@ -43,6 +49,24 @@ fn main() -> ExitCode {
                     println!(
                         "ok: workspace {}, listening on {}",
                         c.platform.workspace, c.listen
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Command::Backfill { config } => {
+            match Config::load(&config)
+                .map_err(|e| e.to_string())
+                .and_then(|c| backfill(&c).map_err(|e| e.to_string()))
+            {
+                Ok(s) => {
+                    println!(
+                        "backfill done: {} written, {} unchanged, {} blocked, {} removed",
+                        s.upserted, s.unchanged, s.blocked, s.removed
                     );
                     ExitCode::SUCCESS
                 }

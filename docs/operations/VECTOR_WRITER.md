@@ -146,3 +146,21 @@ target:
   collection: customers
   index: cdp_vector
 ```
+
+## Evidence, dead letters and backfill
+
+Set `sync.evidence_dir` and every run adds a line to `runs.jsonl` there; every record that was not copied adds a line to `dead_letters.jsonl`. Neither file holds a customer's values.
+
+```yaml
+sync:
+  evidence_dir: /var/lib/vector-writer/evidence
+```
+
+- A run line has the run id, `sync` or `backfill`, the source, start and end times, `ok` or `failed` (with the reason), counts (written, removed, blocked, unchanged, read, malformed), blocked counts by reason, redaction counts, where the source was read from and to, the database kind, the vector size and a checksum.
+- The checksum is SHA-256 over the sorted ids and text hashes written and the ids removed in that run. Two runs over the same data give the same checksum, so two databases can be compared without looking at the data. It covers what the run changed, not everything the database holds.
+- A dead letter has the customer id (none for a message that could not be read), the run, the reason (`deny_term`, `personal_data`, `too_short` and so on), the guard's detail and where in the feed or topic it was. To see the record itself, read it from the source at that place.
+- `runs.jsonl` keeps the newest 1,000 runs; `dead_letters.jsonl` the newest 10,000 lines. Older lines are dropped when a file reaches twice that.
+- A run that fails is recorded too, with what it had done before it stopped. If the evidence files cannot be written the sync goes on and a warning is logged.
+- A dry run writes no evidence.
+
+`vector-writer backfill --config <file>` reads the source again from its beginning and rewrites whatever differs in the database; what is the same is left alone. It is recorded as a `backfill` run. Stop the running service first so two writers do not overlap. It does not remove anything the source no longer lists; the hourly sweep does that.
