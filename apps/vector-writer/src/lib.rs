@@ -6,6 +6,7 @@
 //! a token that is only ever a `secret://` reference, health, readiness and metrics endpoints, a
 //! poller that keeps asking the platform and recovers when it comes back, and a clean stop.
 pub mod budget;
+pub mod elastic;
 pub mod embed;
 pub mod guard;
 pub mod pgvector;
