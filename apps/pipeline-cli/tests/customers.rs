@@ -235,6 +235,7 @@ fn the_database_itself_keeps_workspaces_apart() {
                  THEN CREATE ROLE cdp_rls_probe NOLOGIN; END IF; END $$;
              GRANT USAGE ON SCHEMA {schema} TO cdp_rls_probe;
              GRANT SELECT, INSERT ON {schema}.customer_profiles TO cdp_rls_probe;
+             GRANT USAGE ON SEQUENCE {schema}.feed_seq TO cdp_rls_probe;
              SET ROLE cdp_rls_probe;"
         ))
         .unwrap();
