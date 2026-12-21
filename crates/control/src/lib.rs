@@ -1382,6 +1382,12 @@ CREATE POLICY workspace_isolation ON {s}.customer_traits
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // A trait can be recomputed on a schedule (E27-3), like a segment or an audience.
+    r"
+ALTER TABLE {s}.refresh_schedules DROP CONSTRAINT refresh_schedules_kind_check;
+ALTER TABLE {s}.refresh_schedules ADD CONSTRAINT refresh_schedules_kind_check
+    CHECK (kind IN ('segment', 'audience', 'trait'));
+",
 ];
 
 impl Control {

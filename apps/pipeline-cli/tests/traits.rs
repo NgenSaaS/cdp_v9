@@ -241,6 +241,68 @@ fn a_trait_is_worked_out_from_events_and_filters_like_any_attribute() {
     let (_, _, out) = compute("x_spend_30d");
     assert_eq!(out["changed"].as_i64(), Some(0), "{out}");
 
+    // A segment on a trait evaluates like one on any attribute (E27-5).
+    assert_eq!(
+        admin(
+            "PUT",
+            "/v1/segments/big-spenders",
+            Some(&json!({"definition": {"filter": {"field": "x_spend_30d", "op": "gte", "value": 100}}}))
+        )
+        .0,
+        201
+    );
+    assert_eq!(
+        admin(
+            "POST",
+            "/v1/segments/big-spenders/publish",
+            Some(&json!({}))
+        )
+        .0,
+        200
+    );
+    let (_, _, ev) = admin(
+        "POST",
+        "/v1/segments/big-spenders/evaluate",
+        Some(&json!({})),
+    );
+    assert_eq!(ev["members"], 1, "only p2 spent 100 or more: {ev}");
+
+    // A trait recomputes on a schedule (E27-3). One more purchase arrives; the scheduler pass
+    // (given a later clock, as the real one is) brings the value up to date.
+    let schedule = |kind: &str, name: &str| {
+        admin(
+            "PUT",
+            &format!("/v1/refresh-schedules/{kind}/{name}"),
+            Some(&json!({"cron": "*/10 * * * *"})),
+        )
+    };
+    assert_eq!(schedule("trait", "x_spend_30d").0, 200);
+    assert_ne!(
+        schedule("trait", "x_nope").0,
+        200,
+        "a trait that does not exist has no schedule"
+    );
+    let late = json!({"events": [
+        {"id": "e8", "profile_id": "p3", "type": "purchase", "ts": day(0), "properties": {"amount": 7}},
+    ]});
+    assert_eq!(admin("POST", "/v1/events", Some(&late)).0, 202);
+    assert!(value("p3", "x_spend_30d").is_null(), "not yet");
+    let mut control = control::Control::connect(&url, &schema).unwrap();
+    let runs = control
+        .run_due_refreshes(chrono::Utc::now() + chrono::Duration::days(2))
+        .unwrap();
+    assert!(
+        runs.iter()
+            .any(|r| r.kind == "trait" && r.name == "x_spend_30d" && r.error.is_none()),
+        "{runs:?}"
+    );
+    assert_eq!(
+        value("p3", "x_spend_30d").as_f64(),
+        Some(7.0),
+        "the scheduled run stored it"
+    );
+    drop(control);
+
     // Listing, another workspace, and deleting the definition (the attribute stays).
     let (_, _, list) = admin("GET", "/v1/traits", None);
     assert_eq!(list["traits"].as_array().unwrap().len(), 4);

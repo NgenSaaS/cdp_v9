@@ -1,5 +1,5 @@
-//! Scheduled refresh of segments and audiences (E18/E25): a segment is
-//! re-evaluated, or an audience synced, on a cron schedule, and what each run
+//! Scheduled refresh of segments, audiences and traits (E18/E25/E27): a segment is
+//! re-evaluated, a trait recomputed, or an audience synced, on a cron schedule, and what each run
 //! did stays on the schedule row.
 //!
 //! The scheduler process calls [`Control::run_due_refreshes`]. A run is claimed
@@ -77,7 +77,8 @@ impl Control {
         let exists = match kind {
             "segment" => self.segment(workspace, name)?.is_some(),
             "audience" => self.audience(workspace, name)?.is_some(),
-            _ => return Err(bad("kind: segment or audience")),
+            "trait" => self.get_trait(workspace, name).is_ok(),
+            _ => return Err(bad("kind: segment, audience or trait")),
         };
         if !exists {
             return Err(
@@ -182,6 +183,7 @@ impl Control {
         for (workspace, kind, name, fire) in claimed? {
             let outcome = match kind.as_str() {
                 "segment" => self.evaluate_segment(&workspace, &name).map(|_| ()),
+                "trait" => self.compute_trait(&workspace, &name).map(|_| ()),
                 _ => self
                     .sync_audience(
                         &workspace,
