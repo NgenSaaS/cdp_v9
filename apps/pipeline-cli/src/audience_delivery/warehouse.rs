@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 pub(super) enum Kind {
     Snowflake,
     Databricks,
+    BigQuery,
 }
 
 /// The longest one statement is waited for.
@@ -45,7 +46,7 @@ impl Target {
             // Unquoted: Snowflake folds plain names to upper case, as a table created without
             // quotes is stored.
             Kind::Snowflake => name.to_owned(),
-            Kind::Databricks => format!("`{name}`"),
+            Kind::Databricks | Kind::BigQuery => format!("`{name}`"),
         }
     }
 
@@ -53,12 +54,19 @@ impl Target {
         match self.kind {
             Kind::Snowflake => "?".to_owned(),
             Kind::Databricks => format!(":p{index}"),
+            Kind::BigQuery => format!("@p{index}"),
         }
     }
 
     /// The change as one statement: `adds` true merges the ids in, false deletes them.
     fn statement(&self, audience: &str, ids: &[&str], adds: bool) -> Statement {
-        let (id, table) = (self.quote(&self.id), &self.table);
+        let id = self.quote(&self.id);
+        // A BigQuery project id may hold '-', so its whole path is quoted.
+        let table = if self.kind == Kind::BigQuery {
+            format!("`{}`", self.table)
+        } else {
+            self.table.clone()
+        };
         let columns = self
             .audience
             .as_ref()
@@ -95,6 +103,29 @@ impl Target {
                 )
             }
             Kind::Databricks => format!("SELECT * FROM VALUES {} AS v({columns})", rows.join(", ")),
+            Kind::BigQuery => {
+                // No VALUES list as a source: one SELECT per row, joined.
+                let names: Vec<String> = std::iter::once(id.clone())
+                    .chain(self.audience.as_ref().map(|a| self.quote(a)))
+                    .collect();
+                let selects: Vec<String> = rows
+                    .iter()
+                    .map(|row| {
+                        let cells: Vec<&str> = row
+                            .trim_start_matches('(')
+                            .trim_end_matches(')')
+                            .split(", ")
+                            .collect();
+                        let pairs: Vec<String> = cells
+                            .iter()
+                            .zip(&names)
+                            .map(|(c, n)| format!("{c} AS {n}"))
+                            .collect();
+                        format!("SELECT {}", pairs.join(", "))
+                    })
+                    .collect();
+                selects.join(" UNION ALL ")
+            }
         };
         let join = match &self.audience {
             Some(a) => format!(
@@ -198,10 +229,16 @@ impl WarehouseOutput {
         })
     }
 
+    /// The project of a `BigQuery` table (its first name).
+    fn project(&self) -> &str {
+        self.shown.split('.').next().unwrap_or_default()
+    }
+
     fn name(&self) -> &'static str {
         match self.kind {
             Kind::Snowflake => "Snowflake",
             Kind::Databricks => "Databricks",
+            Kind::BigQuery => "BigQuery",
         }
     }
 
@@ -229,7 +266,12 @@ impl WarehouseOutput {
                 let said = r.into_string().unwrap_or_default();
                 let message = serde_json::from_str::<Value>(&said)
                     .ok()
-                    .and_then(|v| v["message"].as_str().map(str::to_owned))
+                    .and_then(|v| {
+                        v["message"]
+                            .as_str()
+                            .or_else(|| v["error"]["message"].as_str())
+                            .map(str::to_owned)
+                    })
                     .unwrap_or_default();
                 failure(platform_core::redact(&format!(
                     "{} answered {code}{}{}",
@@ -253,9 +295,9 @@ impl WarehouseOutput {
         Ok(value)
     }
 
-    /// Runs one statement and waits for it to end.
-    fn run(&self, statement: &Statement) -> Result<u64, Diagnostic> {
-        let (url, body) = match self.kind {
+    /// The address and body that start a statement.
+    fn start(&self, statement: &Statement) -> (String, Value) {
+        match self.kind {
             Kind::Snowflake => {
                 let bindings: serde_json::Map<String, Value> = statement
                     .values
@@ -275,6 +317,35 @@ impl WarehouseOutput {
                 }
                 (format!("{}/api/v2/statements", self.base), body)
             }
+            Kind::BigQuery => {
+                let parameters: Vec<Value> = statement
+                    .values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        json!({"name": format!("p{i}"), "parameterType": {"type": "STRING"},
+                            "parameterValue": {"value": v}})
+                    })
+                    .collect();
+                let mut body = json!({
+                    "query": statement.sql,
+                    "useLegacySql": false,
+                    "parameterMode": "NAMED",
+                    "queryParameters": parameters,
+                    "timeoutMs": 30_000,
+                });
+                if let Some(l) = self.config["location"].as_str() {
+                    body["location"] = json!(l);
+                }
+                (
+                    format!(
+                        "{}/bigquery/v2/projects/{}/queries",
+                        self.base,
+                        self.project()
+                    ),
+                    body,
+                )
+            }
             Kind::Databricks => {
                 let parameters: Vec<Value> = statement
                     .values
@@ -293,7 +364,12 @@ impl WarehouseOutput {
                     }),
                 )
             }
-        };
+        }
+    }
+
+    /// Runs one statement and waits for it to end.
+    fn run(&self, statement: &Statement) -> Result<u64, Diagnostic> {
+        let (url, body) = self.start(statement);
         let sent = body.to_string().len() as u64;
         let started = Instant::now();
         let mut answer = self.request("POST", &url, Some(&body))?;
@@ -318,6 +394,38 @@ impl WarehouseOutput {
                     }
                     std::thread::sleep(Duration::from_millis(500));
                     answer = self.request("GET", &format!("{}{handle}", self.base), None)?;
+                }
+                Kind::BigQuery => {
+                    if answer["jobComplete"] == true {
+                        // A finished job can still carry errors.
+                        if let Some(first) = answer["errors"].as_array().and_then(|e| e.first()) {
+                            let said = first["message"].as_str().unwrap_or("no reason given");
+                            return Err(failure(platform_core::redact(&format!(
+                                "BigQuery ended the query: {said}"
+                            ))));
+                        }
+                        return Ok(sent);
+                    }
+                    let id = answer["jobReference"]["jobId"]
+                        .as_str()
+                        .ok_or_else(|| failure("BigQuery gave no job id"))?
+                        .to_owned();
+                    if started.elapsed() > STATEMENT_LIMIT {
+                        return Err(failure("the BigQuery query did not finish in time"));
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                    let mut url = format!(
+                        "{}/bigquery/v2/projects/{}/queries/{id}?timeoutMs=10000",
+                        self.base,
+                        self.project()
+                    );
+                    if let Some(l) = answer["jobReference"]["location"]
+                        .as_str()
+                        .filter(|l| l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+                    {
+                        url = format!("{url}&location={l}");
+                    }
+                    answer = self.request("GET", &url, None)?;
                 }
                 Kind::Databricks => {
                     match answer["status"]["state"].as_str().unwrap_or_default() {
@@ -384,7 +492,7 @@ mod tests {
             change("x'); DROP TABLE t; --", true),
             change("cust-88", false),
         ];
-        for kind in [Kind::Snowflake, Kind::Databricks] {
+        for kind in [Kind::Snowflake, Kind::Databricks, Kind::BigQuery] {
             let out = statements(kind, &config, "ads", &changes);
             assert_eq!(out.len(), 2);
             for statement in &out {

@@ -633,6 +633,11 @@ fn open(delivery: &Delivery, secrets: &PlatformSecrets) -> Result<Box<dyn Output
             &config,
             &context,
         )?),
+        "bigquery" => Box::new(warehouse::WarehouseOutput::open(
+            warehouse::Kind::BigQuery,
+            &config,
+            &context,
+        )?),
         "rest" => Box::new(RestOutput::open(&config, context)?),
         #[cfg(feature = "kafka")]
         "kafka" => Box::new(KafkaOutput::open(&config, context)?),
@@ -788,7 +793,7 @@ fn expected_target(facts: &Value) -> String {
                 .unwrap_or("")
                 .trim_end_matches('/')
         ),
-        "postgresql" | "mysql" | "sqlserver" | "snowflake" | "databricks" => {
+        "postgresql" | "mysql" | "sqlserver" | "snowflake" | "databricks" | "bigquery" => {
             destination["table"].as_str().unwrap_or_default().to_owned()
         }
         "kafka" => destination["topic"].as_str().unwrap_or_default().to_owned(),
@@ -810,7 +815,7 @@ pub fn plan(facts: &Value) -> Value {
         "file" | "sftp" => {
             "the file is written under a temporary name and renamed into place; a repeat replaces it"
         }
-        "postgresql" | "mysql" | "sqlserver" | "snowflake" | "databricks" => {
+        "postgresql" | "mysql" | "sqlserver" | "snowflake" | "databricks" | "bigquery" => {
             "additions insert only rows that are absent and removals delete; a repeat changes nothing"
         }
         "kafka" => {

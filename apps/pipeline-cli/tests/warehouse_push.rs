@@ -15,7 +15,10 @@ type Seen = Arc<Mutex<Vec<(String, String, HashMap<String, String>, Value)>>>;
 
 /// A fake warehouse. The first statement posted is "still running" and is asked about once;
 /// after that every statement succeeds, unless `fail` is set (Databricks reports FAILED).
-fn warehouse(databricks: bool, fail: bool) -> (String, Seen) {
+#[allow(clippy::too_many_lines)] // a small HTTP server, top to bottom
+fn warehouse(kind: &'static str, fail: bool) -> (String, Seen) {
+    let databricks = kind == "databricks";
+    let bigquery = kind == "bigquery";
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -67,7 +70,24 @@ fn warehouse(databricks: bool, fail: bool) -> (String, Seen) {
             keep.lock()
                 .unwrap()
                 .push((method.clone(), path.clone(), headers, json_body));
-            let (status, answer) = if method == "POST" {
+            let (status, answer) = if bigquery && fail && method == "POST" {
+                (
+                    403,
+                    json!({"error": {"code": 403, "message": "Access Denied: table members"}}),
+                )
+            } else if bigquery && method == "POST" {
+                posts += 1;
+                if posts == 1 {
+                    (
+                        200,
+                        json!({"jobComplete": false, "jobReference": {"jobId": "j1", "location": "EU"}}),
+                    )
+                } else {
+                    (200, json!({"jobComplete": true}))
+                }
+            } else if bigquery {
+                (200, json!({"jobComplete": true}))
+            } else if method == "POST" {
                 posts += 1;
                 match (databricks, posts, fail) {
                     (true, _, true) => (
@@ -158,7 +178,14 @@ fn snowflake_and_databricks_destinations_send_checked_statements_and_wait_for_th
     };
     for kind in ["snowflake", "databricks"] {
         let databricks = kind == "databricks";
-        let (address, seen) = warehouse(databricks, false);
+        let (address, seen) = warehouse(
+            if databricks {
+                "databricks"
+            } else {
+                "snowflake"
+            },
+            false,
+        );
         let tag = std::process::id();
         let schema = format!("cdp_it_wh{}_{tag}", &kind[..4]);
         let mut c = Control::connect(&pg, &schema).unwrap();
@@ -330,7 +357,7 @@ fn a_statement_the_warehouse_refuses_fails_the_delivery_with_the_warehouse_reaso
     let Some(pg) = env("CDP_IT_PG_URL") else {
         return;
     };
-    let (address, _seen) = warehouse(true, true);
+    let (address, _seen) = warehouse("databricks", true);
     let tag = std::process::id();
     let schema = format!("cdp_it_whfail_{tag}");
     let mut c = Control::connect(&pg, &schema).unwrap();
@@ -361,4 +388,80 @@ fn a_statement_the_warehouse_refuses_fails_the_delivery_with_the_warehouse_reaso
     admin
         .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
         .unwrap();
+}
+
+#[test]
+fn a_bigquery_destination_sends_named_parameters_waits_and_shows_the_refusal() {
+    let Some(pg) = env("CDP_IT_PG_URL") else {
+        return;
+    };
+    let tag = std::process::id();
+    for refuse in [false, true] {
+        let (address, seen) = warehouse("bigquery", refuse);
+        let schema = format!("cdp_it_bq{}_{tag}", u8::from(refuse));
+        let mut c = Control::connect(&pg, &schema).unwrap();
+        let dir = std::env::temp_dir().join(format!("cdp-bq{}-{tag}", u8::from(refuse)));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("wh-url"), &address).unwrap();
+        std::fs::write(dir.join("wh-token"), "ya29.very-secret-token").unwrap();
+        let secrets = PlatformSecrets::with_file_directory(&dir);
+        set_up(&mut c);
+        let dest = json!({"kind": "bigquery", "url": "secret://file/wh-url", "token": "secret://file/wh-token",
+            "table": "my-proj.crm.members", "audience_column": "audience", "location": "EU"});
+        assert!(
+            c.put_audience("acme", "w", "ana", None, "pune", "ads",
+                &json!({"kind": "bigquery", "url": "secret://file/wh-url", "token": "plain", "table": "my-proj.crm.members"}))
+                .is_err(),
+            "the token must be a secret reference"
+        );
+        c.put_audience("acme", "w", "ana", None, "pune", "ads", &dest)
+            .unwrap();
+        let one = n(&c.sync_audience("acme", "w", "eve", None).unwrap(), "id");
+        let done = deliver_now(&mut c, "acme", "w", one, &secrets).unwrap();
+        let text = done.to_string();
+        assert!(
+            !text.contains("ya29.very-secret-token"),
+            "no token in the evidence: {text}"
+        );
+        if refuse {
+            assert_ne!(done["status"], "delivered", "{text}");
+            assert!(
+                text.contains("Access Denied"),
+                "the reason is shown: {text}"
+            );
+        } else {
+            assert_eq!(done["status"], "delivered", "{text}");
+            let sent = statements(&seen);
+            assert_eq!(sent.len(), 1, "one query for three additions");
+            let (path, body) = &sent[0];
+            assert_eq!(path, "/bigquery/v2/projects/my-proj/queries");
+            let sql = body["query"].as_str().unwrap();
+            assert!(sql.starts_with("MERGE INTO `my-proj.crm.members`"), "{sql}");
+            assert!(sql.contains("UNION ALL") && sql.contains("@p0") && !sql.contains('\''));
+            assert_eq!(body["parameterMode"], "NAMED");
+            assert_eq!(body["location"], "EU");
+            let values: Vec<&str> = body["queryParameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["parameterValue"]["value"].as_str().unwrap())
+                .collect();
+            assert_eq!(values, ["p1", "w", "p2", "w", "p3", "w"]);
+            let gets = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, ..)| m == "GET")
+                .count();
+            assert_eq!(gets, 1, "asked about the running job once");
+            let auth = seen.lock().unwrap()[0].2.get("authorization").cloned();
+            assert_eq!(auth.as_deref(), Some("Bearer ya29.very-secret-token"));
+        }
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut admin, _) = connectors::pg::connect(&pg, &Value::Null).unwrap();
+        admin
+            .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+            .unwrap();
+    }
 }
