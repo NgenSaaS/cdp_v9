@@ -148,6 +148,17 @@ impl Config {
                     "sync: needs target, embedding and guard sections as well".to_owned(),
                 ));
             }
+            if config
+                .embedding
+                .as_ref()
+                .and_then(embed::EmbedConfig::dimensions)
+                .is_none()
+            {
+                return Err(ConfigError(
+                    "sync: embedding.dimensions must be set so the collection can be made"
+                        .to_owned(),
+                ));
+            }
         }
         Ok(config)
     }
@@ -211,6 +222,12 @@ pub struct Status {
     polls: AtomicU64,
     failures: AtomicU64,
     started: AtomicI64,
+    sync_runs: AtomicU64,
+    sync_failures: AtomicU64,
+    sync_upserted: AtomicU64,
+    sync_removed: AtomicU64,
+    sync_swept: AtomicU64,
+    sync_last_ok: AtomicI64,
 }
 
 fn now() -> i64 {
@@ -227,11 +244,23 @@ impl Status {
              # TYPE vector_writer_platform_last_ok_timestamp_seconds gauge\nvector_writer_platform_last_ok_timestamp_seconds {}\n\
              # TYPE vector_writer_platform_polls_total counter\nvector_writer_platform_polls_total {}\n\
              # TYPE vector_writer_platform_poll_failures_total counter\nvector_writer_platform_poll_failures_total {}\n\
-             # TYPE vector_writer_started_timestamp_seconds gauge\nvector_writer_started_timestamp_seconds {}\n",
+             # TYPE vector_writer_started_timestamp_seconds gauge\nvector_writer_started_timestamp_seconds {}\n\
+             # TYPE vector_writer_sync_runs_total counter\nvector_writer_sync_runs_total {}\n\
+             # TYPE vector_writer_sync_failures_total counter\nvector_writer_sync_failures_total {}\n\
+             # TYPE vector_writer_points_written_total counter\nvector_writer_points_written_total {}\n\
+             # TYPE vector_writer_points_removed_total counter\nvector_writer_points_removed_total {}\n\
+             # TYPE vector_writer_points_swept_total counter\nvector_writer_points_swept_total {}\n\
+             # TYPE vector_writer_sync_last_ok_timestamp_seconds gauge\nvector_writer_sync_last_ok_timestamp_seconds {}\n",
             self.last_ok.load(Ordering::Relaxed),
             self.polls.load(Ordering::Relaxed),
             self.failures.load(Ordering::Relaxed),
             self.started.load(Ordering::Relaxed),
+            self.sync_runs.load(Ordering::Relaxed),
+            self.sync_failures.load(Ordering::Relaxed),
+            self.sync_upserted.load(Ordering::Relaxed),
+            self.sync_removed.load(Ordering::Relaxed),
+            self.sync_swept.load(Ordering::Relaxed),
+            self.sync_last_ok.load(Ordering::Relaxed),
         )
     }
 }
@@ -289,6 +318,14 @@ pub fn start_with_token(
     let status = Arc::new(Status::default());
     status.started.store(now(), Ordering::Relaxed);
 
+    let mut extra = Vec::new();
+    if config.sync.is_some() {
+        let (status, stop, config, token) =
+            (status.clone(), stop.clone(), config.clone(), token.clone());
+        extra.push(std::thread::spawn(move || {
+            sync_thread(&config, &token, &status, &stop);
+        }));
+    }
     let poller = {
         let (status, stop) = (status.clone(), stop.clone());
         let base = config.platform.url.trim_end_matches('/').to_owned();
@@ -299,10 +336,12 @@ pub fn start_with_token(
         let (status, stop) = (status.clone(), stop.clone());
         std::thread::spawn(move || serve(listener, status, stop))
     };
+    let mut threads = vec![poller, server];
+    threads.extend(extra);
     Ok(Handle {
         addr,
         stop,
-        threads: vec![poller, server],
+        threads,
     })
 }
 
@@ -382,4 +421,127 @@ async fn ready(AxState(status): AxState<Arc<Status>>) -> (StatusCode, &'static s
 
 async fn metrics(AxState(status): AxState<Arc<Status>>) -> String {
     status.metrics()
+}
+
+/// Builds the sync loop from the configuration. Separate so a failure can be retried.
+fn build_syncer(config: &Config, token: &str) -> Result<sync::Syncer, sync::SyncError> {
+    let local = |m: String| sync::SyncError::Local(m);
+    let (Some(embedding), Some(guard), Some(target), Some(sync_cfg)) = (
+        config.embedding.clone(),
+        config.guard.clone(),
+        config.target.as_ref(),
+        config.sync.clone(),
+    ) else {
+        return Err(local(
+            "sync: target, embedding and guard are needed".to_owned(),
+        ));
+    };
+    let dims = embedding.dimensions().unwrap_or(0);
+    let fields: Vec<String> = guard
+        .text_fields
+        .iter()
+        .chain(&guard.metadata_fields)
+        .chain(guard.deny_if.iter().map(|d| &d.field))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let secrets = std::env::var("VECTOR_WRITER_SECRET_DIR").ok();
+    let target = target
+        .open(secrets.as_deref())
+        .map_err(sync::SyncError::Target)?;
+    sync::Syncer::new(
+        sync::Platform {
+            url: config.platform.url.clone(),
+            token: token.to_owned(),
+            workspace: config.platform.workspace.clone(),
+        },
+        sync_cfg,
+        guard::Guard::new(guard).map_err(|e| local(e.0))?,
+        embed::Embedder::new(embedding).map_err(|e| local(e.0))?,
+        config.budget.clone(),
+        target,
+        fields,
+        dims,
+    )
+}
+
+/// Runs the sync until told to stop. A database or provider that is down, a stopped budget or a
+/// platform that cannot be reached is logged and tried again after `poll_seconds`; it never ends
+/// the process. A sweep for erased customers runs when its interval is up.
+fn sync_thread(config: &Config, token: &str, status: &Status, stop: &AtomicBool) {
+    let every = Duration::from_secs(config.poll_seconds);
+    let sweep_every = config
+        .sync
+        .as_ref()
+        .map_or(3600, |s| s.sweep_interval_seconds);
+    let nap = |d: Duration| {
+        let until = std::time::Instant::now() + d;
+        while !stop.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let mut syncer: Option<sync::Syncer> = None;
+    let mut last_sweep = 0i64;
+    while !stop.load(Ordering::SeqCst) {
+        status.sync_runs.fetch_add(1, Ordering::Relaxed);
+        if syncer.is_none() {
+            match build_syncer(config, token) {
+                Ok(s) => syncer = Some(s),
+                Err(e) => {
+                    status.sync_failures.fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(error = %e, "the sync cannot start; will try again");
+                    nap(every);
+                    continue;
+                }
+            }
+        }
+        if let Some(s) = syncer.as_mut() {
+            let mut ok = true;
+            match s.run_once() {
+                Ok(st) => {
+                    status
+                        .sync_upserted
+                        .fetch_add(st.upserted, Ordering::Relaxed);
+                    status.sync_removed.fetch_add(st.removed, Ordering::Relaxed);
+                    if st.upserted + st.removed > 0 {
+                        tracing::info!(
+                            upserted = st.upserted,
+                            removed = st.removed,
+                            blocked = st.blocked,
+                            "synced"
+                        );
+                    }
+                }
+                Err(e) => {
+                    ok = false;
+                    tracing::warn!(error = %e, "the sync stopped; will try again");
+                }
+            }
+            if ok && now() - last_sweep >= i64::try_from(sweep_every).unwrap_or(i64::MAX) {
+                match s.sweep() {
+                    Ok(n) => {
+                        last_sweep = now();
+                        status.sync_swept.fetch_add(n, Ordering::Relaxed);
+                        if n > 0 {
+                            tracing::info!(
+                                removed = n,
+                                "removed vectors of customers no longer eligible"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        ok = false;
+                        tracing::warn!(error = %e, "the sweep failed; will try again");
+                    }
+                }
+            }
+            if ok {
+                status.sync_last_ok.store(now(), Ordering::Relaxed);
+            } else {
+                status.sync_failures.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        nap(every);
+    }
 }
