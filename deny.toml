@@ -34,6 +34,8 @@ allow = [
 # Mozilla's CA bundle as data, pulled in by object storage's HTTPS client (E5-6).
 exceptions = [
   { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+# The same CA bundle as data, pulled in by the MongoDB driver's TLS (E29-15).
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
 # Encodes email bodies for the activity digest (E17-7); 0BSD is as permissive as the licences above.
   { allow = ["0BSD"], crate = "quoted_printable" },
 ]

@@ -147,6 +147,24 @@ pub fn raw() -> postgres::Client {
     postgres::Client::connect(&pg_url(), postgres_native_tls::MakeTlsConnector::new(tls)).unwrap()
 }
 
+/// Asks for the nearest points until `done` is satisfied, for as long as the database says its
+/// search trails its writes; returns the last answer.
+fn nearest_when(
+    t: &mut dyn vector_writer::target::Target,
+    v: &[f32],
+    k: usize,
+    done: impl Fn(&[vector_writer::target::Hit]) -> bool,
+) -> Vec<vector_writer::target::Hit> {
+    let start = std::time::Instant::now();
+    loop {
+        let hits = t.nearest(v, k).unwrap();
+        if done(&hits) || start.elapsed() >= t.search_lag() {
+            return hits;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 /// The checks every vector database writer must pass: the collection is made for one vector
 /// size and refuses another (once it holds something), points are written by id and replaced by the same id, listing
 /// pages through everything, nearest-neighbour answers come nearest first, and deleting is
@@ -200,8 +218,11 @@ pub fn conformance(t: &mut dyn vector_writer::target::Target) {
     );
     assert!(pages >= 2, "three points in pages of two take two pages");
 
-    // Nearest first.
-    let hits = t.nearest(&[0.9, 0.1, 0.0, 0.0], 2).unwrap();
+    // Nearest first. A database whose search index trails its writes (`search_lag`) is asked
+    // again until it catches up or the lag is spent.
+    let hits = nearest_when(t, &[0.9, 0.1, 0.0, 0.0], 2, |h| {
+        h.iter().map(|x| x.id.as_str()).collect::<Vec<_>>() == ["a", "b"]
+    });
     assert_eq!(
         hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
         vec!["a", "b"],
@@ -212,7 +233,10 @@ pub fn conformance(t: &mut dyn vector_writer::target::Target) {
     // The same id replaces the point.
     t.upsert(&[point("a", [0.0, 0.0, 0.0, 1.0], "h-a2")])
         .unwrap();
-    assert_eq!(t.nearest(&[0.0, 0.0, 0.0, 1.0], 1).unwrap()[0].id, "a");
+    let top = nearest_when(t, &[0.0, 0.0, 0.0, 1.0], 1, |h| {
+        h.first().is_some_and(|x| x.id == "a")
+    });
+    assert_eq!(top[0].id, "a");
     let all = t.all_entries().unwrap();
     assert_eq!(all.len(), 3, "replacing does not add");
     assert!(all.contains(&("a".to_owned(), "h-a2".to_owned())));

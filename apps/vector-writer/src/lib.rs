@@ -12,6 +12,7 @@ pub mod embed;
 pub mod guard;
 pub mod kafka;
 pub mod milvus;
+pub mod mongo;
 pub mod pgvector;
 pub mod qdrant;
 pub mod redis_vec;
