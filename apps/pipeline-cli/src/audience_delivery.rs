@@ -10,6 +10,7 @@
 //! table is changed by "add if absent" and "remove", a REST batch carries the same
 //! `Idempotency-Key`, and a Kafka message carries the sync and delivery so a reader can drop a
 //! repeat. The plan and the lineage of a sync are made from the same facts as its evidence.
+mod warehouse;
 use crate::event_streams::resolve;
 use connectors::secrets::PlatformSecrets;
 use control::Control;
@@ -622,6 +623,16 @@ fn open(delivery: &Delivery, secrets: &PlatformSecrets) -> Result<Box<dyn Output
         "postgresql" => Box::new(PgOutput::open(&config, &context)?),
         "mysql" => Box::new(MysqlOutput::open(&config, &context)?),
         "sqlserver" => Box::new(SqlServerOutput::open(&config, &context)?),
+        "snowflake" => Box::new(warehouse::WarehouseOutput::open(
+            warehouse::Kind::Snowflake,
+            &config,
+            &context,
+        )?),
+        "databricks" => Box::new(warehouse::WarehouseOutput::open(
+            warehouse::Kind::Databricks,
+            &config,
+            &context,
+        )?),
         "rest" => Box::new(RestOutput::open(&config, context)?),
         #[cfg(feature = "kafka")]
         "kafka" => Box::new(KafkaOutput::open(&config, context)?),
@@ -777,7 +788,7 @@ fn expected_target(facts: &Value) -> String {
                 .unwrap_or("")
                 .trim_end_matches('/')
         ),
-        "postgresql" | "mysql" | "sqlserver" => {
+        "postgresql" | "mysql" | "sqlserver" | "snowflake" | "databricks" => {
             destination["table"].as_str().unwrap_or_default().to_owned()
         }
         "kafka" => destination["topic"].as_str().unwrap_or_default().to_owned(),
@@ -799,7 +810,7 @@ pub fn plan(facts: &Value) -> Value {
         "file" | "sftp" => {
             "the file is written under a temporary name and renamed into place; a repeat replaces it"
         }
-        "postgresql" | "mysql" | "sqlserver" => {
+        "postgresql" | "mysql" | "sqlserver" | "snowflake" | "databricks" => {
             "additions insert only rows that are absent and removals delete; a repeat changes nothing"
         }
         "kafka" => {
