@@ -234,7 +234,7 @@ fn ids_with_quotes_are_written_into_filters_safely() {
     .unwrap();
     assert_eq!(t.all_entries().unwrap().len(), 1);
     t.delete(&[id.to_owned()]).unwrap();
-    assert!(t.all_entries().unwrap().is_empty());
+    assert_eq!(t.all_entries().unwrap(), Vec::<(String, String)>::new());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
