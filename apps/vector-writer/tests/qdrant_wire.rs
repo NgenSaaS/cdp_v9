@@ -93,7 +93,7 @@ fn serve(state: Arc<Mutex<Fake>>, key: &'static str) -> String {
 fn route(st: &mut Fake, method: &str, path: &str, req: &Value) -> (u16, Value) {
     let rest = path.strip_prefix("/collections/").unwrap_or("");
     let (name, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    assert!(!name.is_empty());
+    assert_ne!(name, "");
     match (method, tail) {
         ("GET", "") => match st.size {
             None => (
