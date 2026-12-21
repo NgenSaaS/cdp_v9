@@ -148,15 +148,13 @@ pub fn raw() -> postgres::Client {
 }
 
 /// The checks every vector database writer must pass: the collection is made for one vector
-/// size and refuses another, points are written by id and replaced by the same id, listing
+/// size and refuses another (once it holds something), points are written by id and replaced by the same id, listing
 /// pages through everything, nearest-neighbour answers come nearest first, and deleting is
 /// safe to repeat and to aim at ids that are not there.
 pub fn conformance(t: &mut dyn vector_writer::target::Target) {
     use vector_writer::target::Point;
     t.ensure(4).unwrap();
     t.ensure(4).unwrap();
-    let err = t.ensure(8).unwrap_err().to_string();
-    assert!(err.contains("holds vectors of 4"), "{err}");
 
     let point = |id: &str, v: [f32; 4], hash: &str| Point {
         id: id.to_owned(),
@@ -171,6 +169,10 @@ pub fn conformance(t: &mut dyn vector_writer::target::Target) {
     ])
     .unwrap();
     t.upsert(&[]).unwrap();
+    // Some databases (Weaviate) record no size until something is stored, so this is checked
+    // once there is a point.
+    let err = t.ensure(8).unwrap_err().to_string();
+    assert!(err.contains("holds vectors of 4"), "{err}");
 
     // Listing pages through everything, two at a time.
     let mut seen = Vec::new();

@@ -114,6 +114,8 @@ pub enum TargetConfig {
     Qdrant(crate::qdrant::QdrantConfig),
     /// `Elasticsearch` or `OpenSearch` (`flavor`).
     Elastic(crate::elastic::ElasticConfig),
+    /// Weaviate over its REST and GraphQL APIs.
+    Weaviate(crate::weaviate::WeaviateConfig),
 }
 
 impl TargetConfig {
@@ -126,6 +128,7 @@ impl TargetConfig {
             Self::Pgvector(c) => c.check(),
             Self::Qdrant(c) => c.check(),
             Self::Elastic(c) => c.check(),
+            Self::Weaviate(c) => c.check(),
         }
     }
 
@@ -141,6 +144,10 @@ impl TargetConfig {
             )?)),
             Self::Qdrant(c) => Ok(Box::new(crate::qdrant::Qdrant::connect(c, secrets_dir)?)),
             Self::Elastic(c) => Ok(Box::new(crate::elastic::Elastic::connect(c, secrets_dir)?)),
+            Self::Weaviate(c) => Ok(Box::new(crate::weaviate::Weaviate::connect(
+                c,
+                secrets_dir,
+            )?)),
         }
     }
 }

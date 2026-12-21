@@ -13,6 +13,7 @@ pub mod pgvector;
 pub mod qdrant;
 pub mod sync;
 pub mod target;
+pub mod weaviate;
 
 use axum::{Router, extract::State as AxState, http::StatusCode, routing::get};
 use serde::Deserialize;
