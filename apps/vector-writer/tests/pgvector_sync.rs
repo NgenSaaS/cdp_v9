@@ -3,7 +3,7 @@
 //! The platform and the embedding API are fakes; the vector database is real.
 #![cfg(feature = "it")]
 mod common;
-use common::{World, pg_url, profile, raw, serve};
+use common::{World, conformance, pg_url, profile, raw, serve};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use vector_writer::embed::{EmbedConfig, Embedder};
@@ -67,7 +67,7 @@ fn rig(base: &str, table: &str, dir: &std::path::Path, guard_extra: &str) -> Rig
 fn ids(r: &mut Rig) -> Vec<String> {
     r.syncer
         .target()
-        .entries(None, 1000)
+        .all_entries()
         .unwrap()
         .into_iter()
         .map(|e| e.0)
@@ -238,22 +238,19 @@ fn a_copy_is_built_kept_current_and_cleaned_in_a_real_pgvector() {
 }
 
 #[test]
-fn a_collection_for_other_vector_sizes_is_refused() {
-    let dir = std::env::temp_dir().join(format!("vw-pg-dims-{}", std::process::id()));
+fn pgvector_passes_the_writer_checks() {
+    let dir = std::env::temp_dir().join(format!("vw-pg-conf-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("PG_URL"), pg_url()).unwrap();
-    let table = format!("vw_dims_{}", std::process::id());
+    let table = format!("vw_conf_{}", std::process::id());
     let cfg: TargetConfig = serde_yaml_ng::from_str(&format!(
         "kind: pgvector\nurl: secret://file/PG_URL\ntable: {table}\n"
     ))
     .unwrap();
     let mut t = cfg.open(dir.to_str()).unwrap();
-    t.ensure(4).unwrap();
-    t.ensure(4).unwrap();
-    let err = t.ensure(8).unwrap_err().to_string();
-    assert!(err.contains("holds vectors of 4"), "{err}");
-    let mut c = raw();
-    c.batch_execute(&format!("DROP TABLE IF EXISTS {table}"))
+    conformance(t.as_mut());
+    raw()
+        .batch_execute(&format!("DROP TABLE IF EXISTS {table}"))
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

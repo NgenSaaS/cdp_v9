@@ -9,6 +9,7 @@ pub mod budget;
 pub mod embed;
 pub mod guard;
 pub mod pgvector;
+pub mod qdrant;
 pub mod sync;
 pub mod target;
 

@@ -146,3 +146,81 @@ pub fn raw() -> postgres::Client {
         .unwrap();
     postgres::Client::connect(&pg_url(), postgres_native_tls::MakeTlsConnector::new(tls)).unwrap()
 }
+
+/// The checks every vector database writer must pass: the collection is made for one vector
+/// size and refuses another, points are written by id and replaced by the same id, listing
+/// pages through everything, nearest-neighbour answers come nearest first, and deleting is
+/// safe to repeat and to aim at ids that are not there.
+pub fn conformance(t: &mut dyn vector_writer::target::Target) {
+    use vector_writer::target::Point;
+    t.ensure(4).unwrap();
+    t.ensure(4).unwrap();
+    let err = t.ensure(8).unwrap_err().to_string();
+    assert!(err.contains("holds vectors of 4"), "{err}");
+
+    let point = |id: &str, v: [f32; 4], hash: &str| Point {
+        id: id.to_owned(),
+        vector: v.to_vec(),
+        metadata: json!({"city": "Oslo"}).as_object().unwrap().clone(),
+        hash: hash.to_owned(),
+    };
+    t.upsert(&[
+        point("a", [1.0, 0.0, 0.0, 0.0], "h-a"),
+        point("b", [0.0, 1.0, 0.0, 0.0], "h-b"),
+        point("c", [0.0, 0.0, 1.0, 0.0], "h-c"),
+    ])
+    .unwrap();
+    t.upsert(&[]).unwrap();
+
+    // Listing pages through everything, two at a time.
+    let mut seen = Vec::new();
+    let mut pages = 0;
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = t.entries(cursor.as_deref(), 2).unwrap();
+        pages += 1;
+        assert!(page.entries.len() <= 2);
+        seen.extend(page.entries);
+        match page.next {
+            Some(n) => cursor = Some(n),
+            None => break,
+        }
+        assert!(pages < 10, "paging must end");
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            ("a".to_owned(), "h-a".to_owned()),
+            ("b".to_owned(), "h-b".to_owned()),
+            ("c".to_owned(), "h-c".to_owned())
+        ]
+    );
+    assert!(pages >= 2, "three points in pages of two take two pages");
+
+    // Nearest first.
+    let hits = t.nearest(&[0.9, 0.1, 0.0, 0.0], 2).unwrap();
+    assert_eq!(
+        hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+        vec!["a", "b"],
+        "{hits:?}"
+    );
+    assert!(hits[0].distance < hits[1].distance, "{hits:?}");
+
+    // The same id replaces the point.
+    t.upsert(&[point("a", [0.0, 0.0, 0.0, 1.0], "h-a2")])
+        .unwrap();
+    assert_eq!(t.nearest(&[0.0, 0.0, 0.0, 1.0], 1).unwrap()[0].id, "a");
+    let all = t.all_entries().unwrap();
+    assert_eq!(all.len(), 3, "replacing does not add");
+    assert!(all.contains(&("a".to_owned(), "h-a2".to_owned())));
+
+    // Deleting what is not there is not an error; deleting twice is not either.
+    t.delete(&["c".to_owned(), "never-existed".to_owned()])
+        .unwrap();
+    t.delete(&["c".to_owned()]).unwrap();
+    t.delete(&[]).unwrap();
+    let mut ids: Vec<String> = t.all_entries().unwrap().into_iter().map(|e| e.0).collect();
+    ids.sort();
+    assert_eq!(ids, vec!["a", "b"]);
+}

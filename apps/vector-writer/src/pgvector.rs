@@ -4,7 +4,7 @@
 //! updated_at`, made on first use (the extension must be installable by the connecting role, or
 //! already there). Names are checked and quoted; values only ever travel as parameters. TLS is
 //! verified for any host but this machine; there is no way to switch verification off.
-use crate::target::{Hit, Point, Target, TargetError};
+use crate::target::{Hit, Page, Point, Target, TargetError};
 use crate::{ConfigError, resolve_secret_in};
 use postgres::Client;
 use serde::Deserialize;
@@ -27,15 +27,7 @@ pub struct PgvectorConfig {
     pub tls_ca_file: Option<String>,
 }
 
-/// How near is measured.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Distance {
-    #[default]
-    Cosine,
-    L2,
-    InnerProduct,
-}
+pub use crate::target::Distance;
 
 impl Distance {
     fn op(self) -> &'static str {
@@ -269,11 +261,8 @@ impl Target for Pgvector {
             .map_err(|e| fail("delete", &e))
     }
 
-    fn entries(
-        &mut self,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<(String, String)>, TargetError> {
+    fn entries(&mut self, cursor: Option<&str>, limit: usize) -> Result<Page, TargetError> {
+        let after = cursor;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = self
             .client
@@ -285,7 +274,11 @@ impl Target for Pgvector {
                 &[&after, &limit],
             )
             .map_err(|e| fail("list", &e))?;
-        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+        let entries: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+        // The cursor is the last id; a short page is the end.
+        let full = i64::try_from(entries.len()).ok() == Some(limit);
+        let next = entries.last().filter(|_| full).map(|e| e.0.clone());
+        Ok(Page { entries, next })
     }
 
     fn nearest(&mut self, vector: &[f32], k: usize) -> Result<Vec<Hit>, TargetError> {
