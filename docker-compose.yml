@@ -115,6 +115,18 @@ services:
       retries: 40
       start_period: 20s
 
+  # Redis with the search module (Redis Stack), for the vector writer (E29-13): a disposable test
+  # server on this machine only.
+  redis:
+    profiles: [it]
+    image: redis/redis-stack-server:7.4.0-v1
+    ports: ["56379:6379"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
   # PostgreSQL with TLS for E8-1. Run infra/tls/generate.sh first.
   postgres-tls:
     profiles: [it]
