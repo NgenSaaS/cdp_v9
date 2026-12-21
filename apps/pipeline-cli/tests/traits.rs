@@ -245,7 +245,7 @@ fn a_trait_is_worked_out_from_events_and_filters_like_any_attribute() {
     let (_, _, list) = admin("GET", "/v1/traits", None);
     assert_eq!(list["traits"].as_array().unwrap().len(), 4);
     let (_, _, other) = admin("GET", "/v1/traits?workspace=elsewhere", None);
-    assert!(other["traits"].as_array().unwrap().is_empty());
+    assert_eq!(other["traits"], json!([]));
     assert_eq!(admin("DELETE", "/v1/traits/x_biggest", None).0, 200);
     assert_eq!(admin("GET", "/v1/traits/x_biggest", None).0, 404);
     assert_eq!(value("p1", "x_biggest").as_f64(), Some(1000.0));
