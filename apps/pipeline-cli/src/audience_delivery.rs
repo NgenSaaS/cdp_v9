@@ -487,7 +487,50 @@ struct RestOutput {
     agent: ureq::Agent,
     url: String,
     headers: Vec<(String, String)>,
+    /// The shape of one change, when the destination sets one (E28-6).
+    item_template: Option<Value>,
+    /// The key the body is signed with, when the destination sets one.
+    signing_key: Option<String>,
     context: Context,
+}
+
+/// Puts the values in place of the `{{name}}` placeholders in the text values of a template.
+/// Only text values are touched, so the result keeps the template's shape whatever the values
+/// hold.
+fn fill_template(template: &Value, values: &[(&str, String)]) -> Value {
+    match template {
+        Value::String(text) => {
+            let mut out = text.clone();
+            for (name, value) in values {
+                for form in [format!("{{{{{name}}}}}"), format!("{{{{ {name} }}}}")] {
+                    out = out.replace(&form, value);
+                }
+            }
+            Value::String(out)
+        }
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|i| fill_template(i, values)).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), fill_template(v, values)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The signature of a body at a time: HMAC-SHA256 over `time.body`, in hex.
+fn sign_body(key: &str, time: i64, body: &str) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+    use std::fmt::Write;
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).expect("any key length");
+    mac.update(format!("{time}.{body}").as_bytes());
+    let mut hex = String::new();
+    for b in mac.finalize().into_bytes() {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
 }
 
 impl RestOutput {
@@ -513,6 +556,11 @@ impl RestOutput {
                 .build(),
             url,
             headers,
+            item_template: config
+                .get("item_template")
+                .filter(|t| t.is_object())
+                .cloned(),
+            signing_key: config["signing_secret"].as_str().map(str::to_owned),
             context,
         })
     }
@@ -520,12 +568,31 @@ impl RestOutput {
 
 impl Output for RestOutput {
     fn send(&mut self, batch: u32, changes: &[Change]) -> Result<u64, Diagnostic> {
+        let item = |c: &Change| match &self.item_template {
+            Some(t) => fill_template(
+                t,
+                &[
+                    ("id", c.id.clone()),
+                    ("change", word(c).to_owned()),
+                    ("audience", self.context.audience.clone()),
+                    (
+                        "sync_id",
+                        self.context
+                            .sync
+                            .map_or_else(String::new, |n| n.to_string()),
+                    ),
+                    ("delivery_id", self.context.delivery.to_string()),
+                    ("batch", batch.to_string()),
+                ],
+            ),
+            None => json!({"id": c.id, "change": word(c)}),
+        };
         let body = json!({
             "audience": self.context.audience,
             "sync_id": self.context.sync,
             "delivery_id": self.context.delivery,
             "batch": batch,
-            "changes": changes.iter().map(|c| json!({"id": c.id, "change": word(c)})).collect::<Vec<_>>(),
+            "changes": changes.iter().map(item).collect::<Vec<_>>(),
         })
         .to_string();
         let mut request = self
@@ -538,6 +605,13 @@ impl Output for RestOutput {
             );
         for (name, value) in &self.headers {
             request = request.set(name, value);
+        }
+        if let Some(key) = &self.signing_key {
+            let time = chrono::Utc::now().timestamp();
+            request = request.set("X-CDP-Timestamp", &time.to_string()).set(
+                "X-CDP-Signature",
+                &format!("sha256={}", sign_body(key, time, &body)),
+            );
         }
         request.send_string(&body).map_err(|e| match e {
             ureq::Error::Status(code, _) => failure(format!("the endpoint answered {code}")),

@@ -5498,6 +5498,7 @@ dependencies = [
  "executor-native",
  "executor-risingwave",
  "getrandom 0.3.4",
+ "hmac 0.13.0",
  "jsonschema",
  "jsonwebtoken",
  "kettle",

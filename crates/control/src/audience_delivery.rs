@@ -34,6 +34,56 @@ pub const PUSH_KINDS: [&str; 10] = [
 ];
 const MAX_PAGE: i64 = 5000;
 
+/// The names a REST item template may use between `{{` and `}}`.
+pub const TEMPLATE_NAMES: [&str; 6] = [
+    "id",
+    "change",
+    "audience",
+    "sync_id",
+    "delivery_id",
+    "batch",
+];
+
+/// Checks the template of one change (E28-6): JSON whose text values may hold `{{name}}`
+/// placeholders. Values are substituted as text inside the values, so the result is always valid
+/// JSON and a customer id can never alter the shape of the body.
+fn check_template(template: &Value) -> Result<(), Diagnostic> {
+    fn walk(v: &Value, depth: usize) -> Result<(), Diagnostic> {
+        if depth > 6 {
+            return Err(bad("destination.item_template: nested at most 6 deep"));
+        }
+        match v {
+            Value::String(text) => {
+                let mut rest = text.as_str();
+                while let Some(at) = rest.find("{{") {
+                    let after = &rest[at + 2..];
+                    let end = after
+                        .find("}}")
+                        .ok_or_else(|| bad("destination.item_template: an unclosed {{"))?;
+                    let name = after[..end].trim();
+                    if !TEMPLATE_NAMES.contains(&name) {
+                        return Err(bad(format!(
+                            "destination.item_template: {{{{{name}}}}} is not one of {}",
+                            TEMPLATE_NAMES.join(", ")
+                        )));
+                    }
+                    rest = &after[end + 2..];
+                }
+                Ok(())
+            }
+            Value::Array(items) => items.iter().try_for_each(|i| walk(i, depth + 1)),
+            Value::Object(map) => map.values().try_for_each(|i| walk(i, depth + 1)),
+            _ => Ok(()),
+        }
+    }
+    if !template.is_object() || template.to_string().len() > 4096 {
+        return Err(bad(
+            "destination.item_template: a JSON object of at most 4 KB",
+        ));
+    }
+    walk(template, 0)
+}
+
 fn valid_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
@@ -131,7 +181,15 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_attempts",
             "batch_size",
         ],
-        "rest" => &["kind", "url", "headers", "max_attempts", "batch_size"],
+        "rest" => &[
+            "kind",
+            "url",
+            "headers",
+            "item_template",
+            "signing_secret",
+            "max_attempts",
+            "batch_size",
+        ],
         _ => return Err(bad("destination: needs a kind")),
     };
     if let Some(key) = object.keys().find(|k| !allowed.contains(&k.as_str())) {
@@ -254,6 +312,14 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             }
         }
         _ => {
+            if let Some(secret) = object.get("signing_secret")
+                && !secret.as_str().is_some_and(|t| t.starts_with("secret://"))
+            {
+                return Err(bad("destination.signing_secret: a secret:// reference"));
+            }
+            if let Some(template) = object.get("item_template") {
+                check_template(template)?;
+            }
             if let Some(headers) = object.get("headers") {
                 let map = headers
                     .as_object()
