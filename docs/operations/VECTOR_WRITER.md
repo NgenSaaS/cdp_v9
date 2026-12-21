@@ -1,0 +1,43 @@
+# Vector writer (E29)
+
+A separate service, `vector-writer`, copies customer text from the platform into a vector database. It reaches the platform only through its HTTP API with a read token; the platform does not depend on it, and it has its own container image (`apps/vector-writer/Dockerfile`).
+
+What it does for each customer who has agreed to the purpose: reads the profile from the change feed (personal values already masked), runs it through your guardrails (allowlist, personal-data redaction, deny rules, size and language limits), turns the text into a vector with an embedding API, and writes it by customer id. A customer who withdraws consent, or whom a rule now blocks, has the vector removed. A customer who is erased or merged away leaves no event, so a sweep (hourly by default) removes any vector whose customer the platform no longer lists.
+
+```yaml
+platform:
+  url: https://cdp.example.com
+  token: secret://env/PLATFORM_TOKEN      # a token that may read
+  workspace: acme
+embedding:
+  provider: openai_compatible             # or cohere, or provided (vectors arrive with records; not for the feed)
+  url: https://api.openai.com/v1/embeddings
+  model: text-embedding-3-small
+  api_key: secret://env/OPENAI_API_KEY
+  dimensions: 1536
+guard:
+  text_fields: [bio, interests]           # only these make the text
+  metadata_fields: [city]                 # only these are stored beside the vector
+  deny_terms: [internal only]
+  pii: redact                             # redact | block | off
+budget:
+  daily_tokens: 5000000
+  daily_requests: 20000
+target:
+  kind: pgvector
+  url: secret://env/PGVECTOR_URL
+  table: customer_vectors
+sync:
+  purpose: personalisation
+  checkpoint: /var/lib/vector-writer/checkpoint.json   # keep on a volume
+```
+
+Check a file with `vector-writer check --config file.yaml`; run with `vector-writer run`. `/healthz`, `/readyz` and `/metrics` are served on `listen` (default 127.0.0.1:9120).
+
+Things to know:
+
+- Setting `guard.dry_run: true` reads, checks and counts but writes nothing and does not move the checkpoint.
+- Embedding usage is capped per UTC day and the provider is protected by a circuit breaker; token counts are estimates, so the caps are a safety net on cost, not an invoice.
+- Personal-data detection is pattern based (email, phone, card, SSN, IBAN, IPv4). It does not find names or free-form addresses, so choose `text_fields` with that in mind.
+- Erasure reaches the vectors at the next sweep, not at once. Lower `sync.sweep_interval_seconds` (minimum 60) if that matters.
+- Only profiles are copied today. Customer events and Kafka sources, and databases other than pgvector, are on the plan (E29-3, E29-9 to E29-15).
