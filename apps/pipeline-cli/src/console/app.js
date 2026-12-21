@@ -1608,8 +1608,30 @@ async function audienceView(name) {
   const kindSel = h('select', { 'aria-label': 'Destination kind', disabled: !engineer },
     ['pull', 'file', 'sftp', 'postgresql', 'mysql', 'sqlserver', 'snowflake', 'databricks', 'bigquery', 'kafka', 'rest'].map((k) => h('option', { value: k, selected: dest.kind === k }, k)));
   const rest = Object.assign({}, dest); delete rest.kind;
-  const destBox = h('textarea', { rows: 4, cols: 52, 'aria-label': 'Destination settings', disabled: !engineer,
-    placeholder: '{"url": "secret://env/HOOK_URL", "headers": {"Authorization": "secret://env/HOOK_TOKEN"}}' }, dest.kind === 'pull' ? '' : JSON.stringify(rest, null, 2));
+  // A starting point for each kind. Every address and credential is a secret:// reference; the
+  // optional settings (retry_base_seconds, retry_max_seconds, max_batches_per_minute,
+  // suppress_segments, frequency_cap, sync_after_segment) work on every kind.
+  const examples = {
+    file: { directory: 'exports/ads', format: 'ndjson' },
+    sftp: { url: 'secret://env/SFTP_URL', directory: 'incoming', format: 'csv', host_key: 'SHA256:...' },
+    postgresql: { url: 'secret://env/PG_URL', table: 'public.members', audience_column: 'audience' },
+    mysql: { url: 'secret://env/MYSQL_URL', table: 'crm.members', audience_column: 'audience' },
+    sqlserver: { url: 'secret://env/MSSQL_URL', table: 'dbo.members', audience_column: 'audience' },
+    snowflake: { url: 'secret://env/SNOWFLAKE_URL', token: 'secret://env/SNOWFLAKE_TOKEN', table: 'DB.PUBLIC.MEMBERS', warehouse: 'COMPUTE_WH' },
+    databricks: { url: 'secret://env/DATABRICKS_URL', token: 'secret://env/DATABRICKS_TOKEN', table: 'main.crm.members', warehouse_id: 'abc123' },
+    bigquery: { url: 'secret://env/BIGQUERY_URL', token: 'secret://env/BIGQUERY_TOKEN', table: 'my-project.crm.members', location: 'EU' },
+    kafka: { url: 'secret://env/KAFKA_URL', topic: 'audience-changes' },
+    rest: { url: 'secret://env/HOOK_URL', headers: { Authorization: 'secret://env/HOOK_TOKEN' }, signing_secret: 'secret://env/HOOK_SIGNING_KEY', item_template: { user: { external_id: '{{id}}' }, action: '{{change}}' } },
+  };
+  const exampleFor = (k) => examples[k] ? JSON.stringify(examples[k], null, 2) : '';
+  const destBox = h('textarea', { rows: 8, cols: 52, 'aria-label': 'Destination settings', disabled: !engineer,
+    placeholder: exampleFor(dest.kind) || '{"url": "secret://env/HOOK_URL"}' }, dest.kind === 'pull' ? '' : JSON.stringify(rest, null, 2));
+  kindSel.addEventListener('change', () => {
+    destBox.placeholder = exampleFor(kindSel.value) || '';
+  });
+  const fillExample = h('button', { class: 'btn', type: 'button', disabled: !engineer, onclick: () => {
+    destBox.value = exampleFor(kindSel.value);
+  } }, 'Fill in an example');
   const destination = () => Object.assign({ kind: kindSel.value }, kindSel.value === 'pull' || !destBox.value.trim() ? {} : JSON.parse(destBox.value));
   const act = async (label, fn) => {
     msg.textContent = '';
@@ -1644,7 +1666,7 @@ async function audienceView(name) {
   view.replaceChildren(h('h1', {}, name),
     h('p', { class: 'lead' }, aud ? 'Version ' + aud.version + ' · holds ' + n(aud.held) + ' · destination: ' + (aud.destination.kind === 'pull' ? 'read the changes through the API (pull)' : 'pushed to ' + aud.destination.kind) : 'New audience, not saved yet.'),
     !engineer ? h('p', { class: 'mute' }, 'Editing an audience needs the engineer role.') : null,
-    h('div', { class: 'pn' }, h('h3', {}, 'Definition'), h('div', { class: 'pb' }, h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Segment '), segSel, h('label', { class: 'mute' }, ' Purpose '), purpose), h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Destination '), kindSel, destBox), engineer ? h('div', { class: 'row' }, save) : null)),
+    h('div', { class: 'pn' }, h('h3', {}, 'Definition'), h('div', { class: 'pb' }, h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Segment '), segSel, h('label', { class: 'mute' }, ' Purpose '), purpose), h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Destination '), kindSel, destBox, engineer ? fillExample : null), engineer ? h('div', { class: 'row' }, save) : null)),
     aud ? h('div', { class: 'row' }, admin ? sync : h('span', { class: 'mute' }, 'Syncing needs the admin role.')) : null,
     msg,
     aud ? h('div', { class: 'pn' }, h('h3', {}, 'Sync history'), syncRows.length ? table(['Sync', 'Result', 'Started', 'Changes', 'No consent', 'Holds', 'Reason or reconciliation'], syncRows) : h('div', { class: 'empty' }, 'Never synced.')) : null,
@@ -1669,7 +1691,7 @@ async function deliveriesPanel(name, admin) {
     d.sync_id == null ? 'erasure' : '#' + d.sync_id,
     h('span', { class: 'badge ' + (d.status === 'delivered' ? 'succeeded' : d.status === 'failed' ? 'failed' : 'queued') }, d.status),
     n(d.attempts) + '/' + n(d.max_attempts),
-    d.status === 'delivered' ? '+' + n(d.adds_sent) + ' / −' + n(d.removes_sent) + (d.withheld_no_consent ? ' (' + n(d.withheld_no_consent) + ' withheld)' : '') : '',
+    d.status === 'delivered' ? '+' + n(d.adds_sent) + ' / −' + n(d.removes_sent) + (d.withheld_no_consent ? ' (' + n(d.withheld_no_consent) + ' withheld)' : '') + (d.evidence && d.evidence.withheld_by_destination_rules ? ' (' + n(d.evidence.withheld_by_destination_rules) + ' held by rules)' : '') : '',
     d.last_error || (d.evidence && d.evidence.target) || '',
     h('span', { class: 'row' }, d.sync_id == null ? null : show('Plan', base + '/syncs/' + d.sync_id + '/plan'), d.sync_id == null ? null : show('Lineage', base + '/syncs/' + d.sync_id + '/lineage'), d.sync_id == null ? null : show('Evidence', base + '/syncs/' + d.sync_id + '/delivery'), admin && d.sync_id != null && d.status !== 'delivered' && d.status !== 'sending' ? sendNow(d) : null),
   ] }));
