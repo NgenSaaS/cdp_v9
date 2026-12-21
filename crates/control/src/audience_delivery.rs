@@ -20,12 +20,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// The kinds of push destination.
-pub const PUSH_KINDS: [&str; 7] = [
+pub const PUSH_KINDS: [&str; 9] = [
     "file",
     "sftp",
     "postgresql",
     "mysql",
     "sqlserver",
+    "snowflake",
+    "databricks",
     "kafka",
     "rest",
 ];
@@ -93,6 +95,30 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_attempts",
             "batch_size",
         ],
+        "snowflake" => &[
+            "kind",
+            "url",
+            "token",
+            "table",
+            "id_column",
+            "audience_column",
+            "warehouse",
+            "role",
+            "token_type",
+            "max_attempts",
+            "batch_size",
+        ],
+        "databricks" => &[
+            "kind",
+            "url",
+            "token",
+            "table",
+            "id_column",
+            "audience_column",
+            "warehouse_id",
+            "max_attempts",
+            "batch_size",
+        ],
         "rest" => &["kind", "url", "headers", "max_attempts", "batch_size"],
         _ => return Err(bad("destination: needs a kind")),
     };
@@ -143,6 +169,37 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
                 if text(key).is_some_and(|c| !valid_identifier(c)) {
                     return Err(bad(format!("destination.{key}: a column name")));
                 }
+            }
+        }
+        "snowflake" | "databricks" => {
+            // A warehouse is reached over HTTPS with a token; both come from secrets.
+            if !object
+                .get("token")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.starts_with("secret://"))
+            {
+                return Err(bad("destination.token: a secret:// reference"));
+            }
+            let table = text("table").ok_or_else(|| bad("destination.table: required"))?;
+            let parts: Vec<&str> = table.split('.').collect();
+            if parts.len() != 3 || !parts.iter().all(|p| valid_identifier(p)) {
+                return Err(bad(
+                    "destination.table: database.schema.table (catalog.schema.table for Databricks)",
+                ));
+            }
+            for key in ["id_column", "audience_column", "warehouse", "role"] {
+                if text(key).is_some_and(|c| !valid_identifier(c)) {
+                    return Err(bad(format!("destination.{key}: a plain name")));
+                }
+            }
+            if kind == "databricks"
+                && text("warehouse_id").is_none_or(|w| {
+                    w.is_empty() || !w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return Err(bad(
+                    "destination.warehouse_id: required, letters, digits and '-'",
+                ));
             }
         }
         "kafka" => {
@@ -691,6 +748,26 @@ mod tests {
         assert!(!ok(
             json!({"kind": "postgresql", "url": "secret://env/P", "table": "x; drop table y"})
         ));
+        for kind in ["snowflake", "databricks"] {
+            let mut base = json!({"kind": kind, "url": "secret://env/U", "token": "secret://env/T",
+                "table": "db.schema.members", "audience_column": "audience"});
+            if kind == "databricks" {
+                base["warehouse_id"] = json!("abc-1");
+            }
+            assert!(ok(base.clone()), "{kind}");
+            let mut inline = base.clone();
+            inline["token"] = json!("dapi123456");
+            assert!(!ok(inline), "{kind}: a token must be a secret reference");
+            let mut two = base.clone();
+            two["table"] = json!("schema.members");
+            assert!(!ok(two), "{kind}: three names");
+        }
+        assert!(
+            !ok(
+                json!({"kind": "databricks", "url": "secret://env/U", "token": "secret://env/T", "table": "a.b.c"})
+            ),
+            "a Databricks destination needs its warehouse id"
+        );
         for kind in ["mysql", "sqlserver"] {
             assert!(ok(
                 json!({"kind": kind, "url": "secret://env/P", "table": "dbo.members", "audience_column": "audience"})
