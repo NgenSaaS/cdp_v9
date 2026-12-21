@@ -112,6 +112,8 @@ pub enum TargetConfig {
     Pgvector(crate::pgvector::PgvectorConfig),
     /// Qdrant over its REST API.
     Qdrant(crate::qdrant::QdrantConfig),
+    /// `Elasticsearch` or `OpenSearch` (`flavor`).
+    Elastic(crate::elastic::ElasticConfig),
 }
 
 impl TargetConfig {
@@ -123,6 +125,7 @@ impl TargetConfig {
         match self {
             Self::Pgvector(c) => c.check(),
             Self::Qdrant(c) => c.check(),
+            Self::Elastic(c) => c.check(),
         }
     }
 
@@ -137,6 +140,7 @@ impl TargetConfig {
                 secrets_dir,
             )?)),
             Self::Qdrant(c) => Ok(Box::new(crate::qdrant::Qdrant::connect(c, secrets_dir)?)),
+            Self::Elastic(c) => Ok(Box::new(crate::elastic::Elastic::connect(c, secrets_dir)?)),
         }
     }
 }
