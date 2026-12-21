@@ -852,3 +852,103 @@ fn a_destination_holds_back_suppressed_members_and_caps_how_often_one_is_added()
         .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn an_audience_set_to_follow_its_segment_is_synced_when_a_scheduled_evaluation_moves_it() {
+    let Some(url) = env("CDP_IT_PG_URL") else {
+        return;
+    };
+    let tag = std::process::id();
+    let schema = format!("cdp_it_follow_{tag}");
+    let mut c = Control::connect(&url, &schema).unwrap();
+    for id in ["p1", "p2"] {
+        put(&mut c, id);
+        c.set_consent("acme", id, "ads", "granted", "ana", None)
+            .unwrap();
+    }
+    c.put_segment(
+        "acme",
+        "pune",
+        "ana",
+        None,
+        &json!({"filter": {"field": "city", "op": "eq", "value": "Pune"}}),
+    )
+    .unwrap();
+    c.publish_segment("acme", "pune", "eve", None).unwrap();
+    c.evaluate_segment("acme", "pune").unwrap();
+    let hook_dest = |follow: bool| {
+        let mut d = json!({"kind": "rest", "url": "secret://file/ok-url"});
+        if follow {
+            d["sync_after_segment"] = json!(true);
+        }
+        d
+    };
+    assert!(
+        c.put_audience(
+            "acme",
+            "bad",
+            "ana",
+            None,
+            "pune",
+            "ads",
+            &json!({"kind": "pull", "sync_after_segment": "yes"})
+        )
+        .is_err(),
+        "true or false only"
+    );
+    c.put_audience(
+        "acme",
+        "follows",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &hook_dest(true),
+    )
+    .unwrap();
+    c.put_audience(
+        "acme",
+        "stays",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &hook_dest(false),
+    )
+    .unwrap();
+    c.put_refresh_schedule("acme", "segment", "pune", "*/10 * * * *", "UTC", true)
+        .unwrap();
+    let syncs =
+        |c: &mut Control, name: &str| c.audience_syncs("acme", name, 10).unwrap().unwrap().len();
+
+    // Nothing moved since the segment was last evaluated: the pass leaves the audiences alone.
+    let later = chrono::Utc::now() + chrono::Duration::days(1);
+    let runs = c.run_due_refreshes(later).unwrap();
+    assert!(
+        runs.iter()
+            .all(|r| r.kind == "segment" && r.error.is_none()),
+        "{runs:?}"
+    );
+    assert_eq!(syncs(&mut c, "follows"), 0);
+
+    // A new member arrives; the next scheduled evaluation moves the segment and starts the sync
+    // of the audience that follows it, and of no other.
+    put(&mut c, "p3");
+    c.set_consent("acme", "p3", "ads", "granted", "ana", None)
+        .unwrap();
+    let later = chrono::Utc::now() + chrono::Duration::days(2);
+    let runs = c.run_due_refreshes(later).unwrap();
+    assert!(
+        runs.iter()
+            .any(|r| r.kind == "audience" && r.name == "follows" && r.error.is_none()),
+        "{runs:?}"
+    );
+    assert!(!runs.iter().any(|r| r.name == "stays"), "{runs:?}");
+    assert_eq!(syncs(&mut c, "follows"), 1);
+    assert_eq!(syncs(&mut c, "stays"), 0);
+    drop(c);
+    raw(&url)
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}
