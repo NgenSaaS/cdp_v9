@@ -7737,6 +7737,77 @@
           }
         }
       }
+    },
+    "/v1/traits": {
+      "get": {
+        "summary": "The workspace's computed traits with their last compute",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/v1/traits/{name}": {
+      "get": {
+        "summary": "One trait",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such trait"
+          }
+        }
+      },
+      "put": {
+        "summary": "Create or change a trait: a value per profile worked out from its events (body: event_kind, aggregate, field, window_days, type, description). The value is stored as the custom attribute of the same name",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "422": {
+            "description": "Bad name, definition or changed type"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove the definition; the attribute and its values stay",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such trait"
+          }
+        }
+      }
+    },
+    "/v1/traits/{name}/preview": {
+      "post": {
+        "summary": "The values the trait would have for a few profiles, nothing stored",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such trait"
+          }
+        }
+      }
+    },
+    "/v1/traits/{name}/compute": {
+      "post": {
+        "summary": "Work the trait out for every profile now and store it",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "No such trait"
+          }
+        }
+      }
     }
   },
   "components": {
