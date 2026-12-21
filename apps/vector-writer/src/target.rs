@@ -171,7 +171,13 @@ impl TargetConfig {
                 secrets_dir,
             )?)),
             Self::Chroma(c) => Ok(Box::new(crate::chroma::Chroma::connect(c, secrets_dir)?)),
+            #[cfg(feature = "mongodb")]
             Self::Mongodb(c) => Ok(Box::new(crate::mongo::Mongo::connect(c, secrets_dir)?)),
+            #[cfg(not(feature = "mongodb"))]
+            Self::Mongodb(_) => Err(TargetError(
+                "mongodb: this build of vector-writer was made without MongoDB support (build with --features mongodb; the container image has it)"
+                    .to_owned(),
+            )),
         }
     }
 }

@@ -136,7 +136,7 @@ sync:
 - The platform's consent and erasure do not reach a topic. The pipeline that writes the topic applies them, and removal is by tombstone. The hourly erasure sweep does nothing for a topic.
 - If the topic's retention deleted messages before they were read, the run stops with a message that says so rather than skipping them silently. Delete the `offsets` entry in the checkpoint to accept the loss.
 
-MongoDB Atlas (the connection string holds the password, so it is a secret reference; the vector index is built in the background, so a search can trail a write by a few seconds; tested against Atlas Local, not yet the hosted service):
+MongoDB Atlas (the connection string holds the password, so it is a secret reference; the vector index is built in the background, so a search can trail a write by a few seconds; tested against Atlas Local, not yet the hosted service; the container image has MongoDB support, a build from source needs `--features mongodb`):
 
 ```yaml
 target:

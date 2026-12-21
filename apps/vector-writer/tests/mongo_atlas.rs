@@ -25,6 +25,17 @@ fn the_settings_are_checked_and_the_string_is_a_reference() {
     );
 }
 
+#[cfg(not(feature = "mongodb"))]
+#[test]
+fn a_build_without_the_driver_says_how_to_get_it() {
+    let cfg: TargetConfig =
+        serde_yaml_ng::from_str("kind: mongodb\nuri: secret://env/M\ndatabase: d\ncollection: c\n")
+            .unwrap();
+    let err = cfg.open(None).err().expect("refused").to_string();
+    assert!(err.contains("--features mongodb"), "{err}");
+}
+
+#[cfg(feature = "mongodb")]
 #[test]
 fn a_remote_server_without_tls_is_refused_and_the_string_is_not_echoed() {
     let dir = std::env::temp_dir().join(format!("vw-mg-tls-{}", std::process::id()));
@@ -47,7 +58,7 @@ fn a_remote_server_without_tls_is_refused_and_the_string_is_not_echoed() {
 }
 
 /// The shared writer checks against Atlas Local.
-#[cfg(feature = "it")]
+#[cfg(all(feature = "it", feature = "mongodb"))]
 #[test]
 fn mongodb_passes_the_writer_checks_against_atlas_local() {
     let uri = std::env::var("VW_IT_MONGODB_URI")
