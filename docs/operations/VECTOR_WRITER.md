@@ -40,7 +40,7 @@ Things to know:
 - Embedding usage is capped per UTC day and the provider is protected by a circuit breaker; token counts are estimates, so the caps are a safety net on cost, not an invoice.
 - Personal-data detection is pattern based (email, phone, card, SSN, IBAN, IPv4). It does not find names or free-form addresses, so choose `text_fields` with that in mind.
 - Erasure reaches the vectors at the next sweep, not at once. Lower `sync.sweep_interval_seconds` (minimum 60) if that matters.
-- Only profiles are copied today. Customer events and Kafka sources, and databases other than pgvector, Qdrant, Elasticsearch, OpenSearch, Weaviate and Milvus, are on the plan (E29-3, E29-13 to E29-15).
+- Only profiles are copied today. Customer events and Kafka sources, and databases other than pgvector, Qdrant, Elasticsearch, OpenSearch, Weaviate, Milvus and Redis, are on the plan (E29-3, E29-14, E29-15).
 
 Qdrant instead of pgvector:
 
@@ -84,4 +84,15 @@ target:
   url: https://in03-xxxx.api.gcp-us-west1.zillizcloud.com
   token: secret://env/MILVUS_TOKEN
   collection: customers
+```
+
+Redis with the search module (Redis Stack, Redis 8 or Redis Cloud):
+
+```yaml
+target:
+  kind: redis
+  host: my-db.redis.cloud.example.com
+  port: 6380
+  password: secret://env/REDIS_PASSWORD
+  index: customers
 ```

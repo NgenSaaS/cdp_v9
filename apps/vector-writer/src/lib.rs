@@ -12,6 +12,7 @@ pub mod guard;
 pub mod milvus;
 pub mod pgvector;
 pub mod qdrant;
+pub mod redis_vec;
 pub mod sync;
 pub mod target;
 pub mod weaviate;

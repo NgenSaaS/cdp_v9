@@ -118,6 +118,8 @@ pub enum TargetConfig {
     Weaviate(crate::weaviate::WeaviateConfig),
     /// Milvus (and Zilliz Cloud) over its REST API.
     Milvus(crate::milvus::MilvusConfig),
+    /// Redis vector search (Redis Stack, Redis 8, Redis Cloud).
+    Redis(crate::redis_vec::RedisConfig),
 }
 
 impl TargetConfig {
@@ -132,6 +134,7 @@ impl TargetConfig {
             Self::Elastic(c) => c.check(),
             Self::Weaviate(c) => c.check(),
             Self::Milvus(c) => c.check(),
+            Self::Redis(c) => c.check(),
         }
     }
 
@@ -152,6 +155,10 @@ impl TargetConfig {
                 secrets_dir,
             )?)),
             Self::Milvus(c) => Ok(Box::new(crate::milvus::Milvus::connect(c, secrets_dir)?)),
+            Self::Redis(c) => Ok(Box::new(crate::redis_vec::RedisVec::connect(
+                c,
+                secrets_dir,
+            )?)),
         }
     }
 }
