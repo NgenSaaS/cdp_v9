@@ -10,6 +10,7 @@ pub mod chroma;
 pub mod elastic;
 pub mod embed;
 pub mod guard;
+pub mod kafka;
 pub mod milvus;
 pub mod pgvector;
 pub mod qdrant;
@@ -456,7 +457,13 @@ fn build_syncer(config: &Config, token: &str) -> Result<sync::Syncer, sync::Sync
     let target = target
         .open(secrets.as_deref())
         .map_err(sync::SyncError::Target)?;
-    sync::Syncer::new(
+    let kafka = sync_cfg
+        .kafka
+        .clone()
+        .map(|k| kafka::KafkaSource::new(k, secrets.as_deref()))
+        .transpose()
+        .map_err(sync::SyncError::Platform)?;
+    let syncer = sync::Syncer::new(
         sync::Platform {
             url: config.platform.url.clone(),
             token: token.to_owned(),
@@ -469,7 +476,11 @@ fn build_syncer(config: &Config, token: &str) -> Result<sync::Syncer, sync::Sync
         target,
         fields,
         dims,
-    )
+    )?;
+    Ok(match kafka {
+        Some(k) => syncer.with_kafka(k),
+        None => syncer,
+    })
 }
 
 /// Runs the sync until told to stop. A database or provider that is down, a stopped budget or a
@@ -515,6 +526,7 @@ fn sync_thread(config: &Config, token: &str, status: &Status, stop: &AtomicBool)
                             upserted = st.upserted,
                             removed = st.removed,
                             blocked = st.blocked,
+                            malformed = st.malformed,
                             "synced"
                         );
                     }

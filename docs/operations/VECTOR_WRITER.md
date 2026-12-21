@@ -40,7 +40,7 @@ Things to know:
 - Embedding usage is capped per UTC day and the provider is protected by a circuit breaker; token counts are estimates, so the caps are a safety net on cost, not an invoice.
 - Personal-data detection is pattern based (email, phone, card, SSN, IBAN, IPv4). It does not find names or free-form addresses, so choose `text_fields` with that in mind.
 - Erasure reaches the vectors at the next sweep, not at once. Lower `sync.sweep_interval_seconds` (minimum 60) if that matters.
-- Only profiles are copied today. Customer events and Kafka sources, and databases other than pgvector, Qdrant, Elasticsearch, OpenSearch, Weaviate, Milvus, Redis and Chroma, are on the plan (E29-3, E29-15).
+- Only profiles are copied today. Customer events from the platform feed, and databases other than pgvector, Qdrant, Elasticsearch, OpenSearch, Weaviate, Milvus, Redis and Chroma, are on the plan (E29-3, E29-15).
 
 Qdrant instead of pgvector:
 
@@ -108,3 +108,30 @@ target:
   database: customers
   collection: customers
 ```
+
+## Reading a Kafka topic instead of the platform feed
+
+A pipeline's output topic can feed the same guardrails, embedding and write path. Name `kafka` in the `sync` section instead of `purpose` (a sync reads one or the other):
+
+```yaml
+sync:
+  checkpoint: /var/lib/vector-writer/checkpoint.json
+  page_size: 200
+  kafka:
+    brokers: [kafka-1.internal:9093, kafka-2.internal:9093]
+    topic: customers.out
+    start: earliest            # or latest, for messages written from now on
+    sasl:
+      mechanism: scram-sha-512
+      username: vector-writer
+      password: secret://env/KAFKA_PASSWORD
+    # tls: true is the default for brokers that are not on this machine; tls_ca_file names a private CA
+    # id_field: id            # used when the message has no key
+```
+
+- Each message is a JSON object: the customer's fields. The customer id is the message key, or the `id_field` of the value when the key is empty.
+- A message with no value (a tombstone) or `"deleted": true` removes that customer's vector.
+- A message that is not JSON or has no id is counted and skipped; its content is never logged.
+- The place to resume from is one offset per partition in the checkpoint file, saved after each batch is written. After a restart only new messages are read.
+- The platform's consent and erasure do not reach a topic. The pipeline that writes the topic applies them, and removal is by tombstone. The hourly erasure sweep does nothing for a topic.
+- If the topic's retention deleted messages before they were read, the run stops with a message that says so rather than skipping them silently. Delete the `offsets` entry in the checkpoint to accept the loss.
