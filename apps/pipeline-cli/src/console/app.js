@@ -1606,7 +1606,7 @@ async function audienceView(name) {
   // the others are sent by a delivery. Connection settings are secret:// references only.
   const dest = aud ? aud.destination : { kind: 'pull' };
   const kindSel = h('select', { 'aria-label': 'Destination kind', disabled: !engineer },
-    ['pull', 'file', 'sftp', 'postgresql', 'mysql', 'sqlserver', 'snowflake', 'databricks', 'kafka', 'rest'].map((k) => h('option', { value: k, selected: dest.kind === k }, k)));
+    ['pull', 'file', 'sftp', 'postgresql', 'mysql', 'sqlserver', 'snowflake', 'databricks', 'bigquery', 'kafka', 'rest'].map((k) => h('option', { value: k, selected: dest.kind === k }, k)));
   const rest = Object.assign({}, dest); delete rest.kind;
   const destBox = h('textarea', { rows: 4, cols: 52, 'aria-label': 'Destination settings', disabled: !engineer,
     placeholder: '{"url": "secret://env/HOOK_URL", "headers": {"Authorization": "secret://env/HOOK_TOKEN"}}' }, dest.kind === 'pull' ? '' : JSON.stringify(rest, null, 2));

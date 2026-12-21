@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// The kinds of push destination.
-pub const PUSH_KINDS: [&str; 9] = [
+pub const PUSH_KINDS: [&str; 10] = [
     "file",
     "sftp",
     "postgresql",
@@ -28,6 +28,7 @@ pub const PUSH_KINDS: [&str; 9] = [
     "sqlserver",
     "snowflake",
     "databricks",
+    "bigquery",
     "kafka",
     "rest",
 ];
@@ -119,6 +120,17 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_attempts",
             "batch_size",
         ],
+        "bigquery" => &[
+            "kind",
+            "url",
+            "token",
+            "table",
+            "id_column",
+            "audience_column",
+            "location",
+            "max_attempts",
+            "batch_size",
+        ],
         "rest" => &["kind", "url", "headers", "max_attempts", "batch_size"],
         _ => return Err(bad("destination: needs a kind")),
     };
@@ -200,6 +212,40 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
                 return Err(bad(
                     "destination.warehouse_id: required, letters, digits and '-'",
                 ));
+            }
+        }
+        "bigquery" => {
+            // Reached over HTTPS with an OAuth access token; the address and token are secrets.
+            if !object
+                .get("token")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.starts_with("secret://"))
+            {
+                return Err(bad("destination.token: a secret:// reference"));
+            }
+            let table = text("table").ok_or_else(|| bad("destination.table: required"))?;
+            let parts: Vec<&str> = table.split('.').collect();
+            let project_ok = |p: &str| {
+                !p.is_empty()
+                    && p.len() <= 30
+                    && p.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            };
+            if parts.len() != 3
+                || !project_ok(parts[0])
+                || !parts[1..].iter().all(|p| valid_identifier(p))
+            {
+                return Err(bad("destination.table: project.dataset.table"));
+            }
+            for key in ["id_column", "audience_column"] {
+                if text(key).is_some_and(|c| !valid_identifier(c)) {
+                    return Err(bad(format!("destination.{key}: a plain name")));
+                }
+            }
+            if text("location").is_some_and(|l| {
+                l.is_empty() || !l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }) {
+                return Err(bad("destination.location: letters, digits and '-'"));
             }
         }
         "kafka" => {
@@ -762,6 +808,15 @@ mod tests {
             two["table"] = json!("schema.members");
             assert!(!ok(two), "{kind}: three names");
         }
+        let bq = json!({"kind": "bigquery", "url": "secret://env/U", "token": "secret://env/T",
+            "table": "my-project.audiences.members", "audience_column": "audience", "location": "EU"});
+        assert!(ok(bq.clone()));
+        let mut bad_table = bq.clone();
+        bad_table["table"] = json!("my-project.audiences");
+        assert!(!ok(bad_table), "bigquery: three names");
+        let mut inline = bq.clone();
+        inline["token"] = json!("ya29.abc");
+        assert!(!ok(inline), "bigquery: token is a secret reference");
         assert!(
             !ok(
                 json!({"kind": "databricks", "url": "secret://env/U", "token": "secret://env/T", "table": "a.b.c"})
