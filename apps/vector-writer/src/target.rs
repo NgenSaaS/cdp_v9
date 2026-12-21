@@ -1,0 +1,105 @@
+//! What every vector database writer offers (E29-7), and how a target is chosen from the
+//! configuration. A writer holds one collection (a table, an index, a class) and is told nothing
+//! about the platform: points in, points out, nearest neighbours back.
+use crate::ConfigError;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+/// One vector with its identity and what is stored beside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Point {
+    /// The customer's id; writing the same id again replaces the point.
+    pub id: String,
+    pub vector: Vec<f32>,
+    pub metadata: Map<String, Value>,
+    /// SHA-256 of the text the vector was made from, kept so a restart knows what is current.
+    pub hash: String,
+}
+
+/// A nearest-neighbour answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub id: String,
+    /// Smaller is nearer, in the collection's distance measure.
+    pub distance: f64,
+}
+
+/// Why a write or read failed. The text never holds a password or a key.
+#[derive(Debug)]
+pub struct TargetError(pub String);
+
+impl std::fmt::Display for TargetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TargetError {}
+
+/// A vector database collection. Every call is safe to repeat.
+pub trait Target: Send {
+    /// A short name for logs, for example `pgvector`.
+    fn name(&self) -> &'static str;
+    /// Makes the collection if it is not there; refuses one built for other vector sizes.
+    ///
+    /// # Errors
+    /// When the database cannot be reached or the collection does not fit.
+    fn ensure(&mut self, dimensions: usize) -> Result<(), TargetError>;
+    /// Writes points, replacing any with the same id.
+    ///
+    /// # Errors
+    /// When the database refuses or cannot be reached.
+    fn upsert(&mut self, points: &[Point]) -> Result<(), TargetError>;
+    /// Removes points; ids that are not there are not an error.
+    ///
+    /// # Errors
+    /// When the database refuses or cannot be reached.
+    fn delete(&mut self, ids: &[String]) -> Result<(), TargetError>;
+    /// Lists `(id, hash)` in id order after `after`, at most `limit`.
+    ///
+    /// # Errors
+    /// When the database refuses or cannot be reached.
+    fn entries(
+        &mut self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>, TargetError>;
+    /// The `k` nearest points to `vector`.
+    ///
+    /// # Errors
+    /// When the database refuses or cannot be reached.
+    fn nearest(&mut self, vector: &[f32], k: usize) -> Result<Vec<Hit>, TargetError>;
+}
+
+/// Which database, and where.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
+pub enum TargetConfig {
+    /// `PostgreSQL` with the pgvector extension.
+    Pgvector(crate::pgvector::PgvectorConfig),
+}
+
+impl TargetConfig {
+    /// Checks the settings without reaching anything.
+    ///
+    /// # Errors
+    /// With the setting at fault.
+    pub fn check(&self) -> Result<(), ConfigError> {
+        match self {
+            Self::Pgvector(c) => c.check(),
+        }
+    }
+
+    /// Connects.
+    ///
+    /// # Errors
+    /// When a secret has no value or the database cannot be reached.
+    pub fn open(&self, secrets_dir: Option<&str>) -> Result<Box<dyn Target>, TargetError> {
+        match self {
+            Self::Pgvector(c) => Ok(Box::new(crate::pgvector::Pgvector::connect(
+                c,
+                secrets_dir,
+            )?)),
+        }
+    }
+}

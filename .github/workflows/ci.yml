@@ -97,6 +97,7 @@ jobs:
         run: |
           set -a; . infra/it.env; set +a
           CDP_IT_REQUIRE_ALL=1 cargo test -p pipeline-cli --features it --locked -- --test-threads=1
+          cargo test -p vector-writer --features it --locked -- --test-threads=1
         env:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
       - if: failure()

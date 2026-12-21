@@ -8,6 +8,9 @@
 pub mod budget;
 pub mod embed;
 pub mod guard;
+pub mod pgvector;
+pub mod sync;
+pub mod target;
 
 use axum::{Router, extract::State as AxState, http::StatusCode, routing::get};
 use serde::Deserialize;
@@ -48,6 +51,12 @@ pub struct Config {
     /// Caps on embedding spend and a circuit breaker (E29-6).
     #[serde(default)]
     pub budget: Option<budget::BudgetConfig>,
+    /// Which vector database to write to (E29-7, E29-8).
+    #[serde(default)]
+    pub target: Option<target::TargetConfig>,
+    /// What to copy from the platform's change feed.
+    #[serde(default)]
+    pub sync: Option<sync::SyncConfig>,
 }
 
 fn default_listen() -> String {
@@ -128,6 +137,17 @@ impl Config {
         }
         if let Some(b) = &config.budget {
             b.check()?;
+        }
+        if let Some(t) = &config.target {
+            t.check()?;
+        }
+        if let Some(y) = &config.sync {
+            y.check()?;
+            if config.target.is_none() || config.embedding.is_none() || config.guard.is_none() {
+                return Err(ConfigError(
+                    "sync: needs target, embedding and guard sections as well".to_owned(),
+                ));
+            }
         }
         Ok(config)
     }
