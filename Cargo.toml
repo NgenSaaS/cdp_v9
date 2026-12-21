@@ -18,6 +18,7 @@ members = [
   "crates/lakehouse",
   "crates/control-plane",
   "apps/pipeline-cli",
+  "apps/vector-writer",
 ]
 
 [workspace.package]
