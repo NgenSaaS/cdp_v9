@@ -258,6 +258,8 @@ STATUS = {
     "E17-2": ("done", "row-level security FORCEd on customer_profiles and data_sources; tested through a raw connection; holds only when the platform connects as an ordinary role, which Overview reports (isolation_enforced)"),
     "E17-3": ("done", "permission matrix: customer write and segment.publish need engineer, pii.reveal and export need admin, a write key (collector) holds none; tested for every role in auth.rs; roles reach the OIDC claim map as before, so no new claims. The two new permissions guard routes that do not exist yet (segments E25, exports E23-5), which must use them; export of unmasked data will also need pii.reveal"),
     "E17-4": ("done", "admin-only reveal with a reason of 8+ characters; denied attempts and reveals are audited; no value in the log"),
+    "E28-1": ("done", "A push audience can have a MySQL table as its destination ({kind: mysql, url: secret://..., table, id_column, audience_column}). Additions insert only rows that are absent and removals delete, in one transaction per batch, as prepared statements, so a repeat changes nothing; the plan, evidence and lineage read the same facts as the other kinds. Destination settings checked at save (table name, secret reference, unknown keys) with unit tests; delivery tested against MySQL in CI (adds, repeat, withdrawal as a removal, a quiet sync)."),
+    "E28-2": ("done", "Same for SQL Server ({kind: sqlserver}); values are written as Unicode literals with every quote doubled, because the connection used takes no parameters, and the table and column names are checked as plain identifiers at save and bracket-quoted; one transaction per batch. Delivery tested against SQL Server in CI."),
 }
 
 def totals():
