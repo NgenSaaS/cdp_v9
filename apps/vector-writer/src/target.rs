@@ -120,6 +120,8 @@ pub enum TargetConfig {
     Milvus(crate::milvus::MilvusConfig),
     /// Redis vector search (Redis Stack, Redis 8, Redis Cloud).
     Redis(crate::redis_vec::RedisConfig),
+    /// Chroma (1.0 and later) and Chroma Cloud, over REST.
+    Chroma(crate::chroma::ChromaConfig),
 }
 
 impl TargetConfig {
@@ -135,6 +137,7 @@ impl TargetConfig {
             Self::Weaviate(c) => c.check(),
             Self::Milvus(c) => c.check(),
             Self::Redis(c) => c.check(),
+            Self::Chroma(c) => c.check(),
         }
     }
 
@@ -159,6 +162,7 @@ impl TargetConfig {
                 c,
                 secrets_dir,
             )?)),
+            Self::Chroma(c) => Ok(Box::new(crate::chroma::Chroma::connect(c, secrets_dir)?)),
         }
     }
 }
