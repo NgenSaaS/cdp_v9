@@ -40,7 +40,7 @@ Things to know:
 - Embedding usage is capped per UTC day and the provider is protected by a circuit breaker; token counts are estimates, so the caps are a safety net on cost, not an invoice.
 - Personal-data detection is pattern based (email, phone, card, SSN, IBAN, IPv4). It does not find names or free-form addresses, so choose `text_fields` with that in mind.
 - Erasure reaches the vectors at the next sweep, not at once. Lower `sync.sweep_interval_seconds` (minimum 60) if that matters.
-- Only profiles are copied today. Customer events and Kafka sources, and databases other than pgvector, Qdrant, Elasticsearch and OpenSearch, are on the plan (E29-3, E29-10, E29-11, E29-13 to E29-15).
+- Only profiles are copied today. Customer events and Kafka sources, and databases other than pgvector, Qdrant, Elasticsearch, OpenSearch and Weaviate, are on the plan (E29-3, E29-11, E29-13 to E29-15).
 
 Qdrant instead of pgvector:
 
@@ -64,4 +64,14 @@ target:
   index: customers
   distance: cosine
   # tls_ca_file: /etc/ssl/private-ca.pem   # for a private CA
+```
+
+Weaviate (the class name starts with a capital letter; Weaviate cannot tell the size of an empty class, so a wrong size is refused only once the class holds an object):
+
+```yaml
+target:
+  kind: weaviate
+  url: https://my-cluster.weaviate.network
+  api_key: secret://env/WEAVIATE_API_KEY
+  class: Customers
 ```
