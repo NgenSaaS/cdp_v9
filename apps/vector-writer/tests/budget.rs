@@ -132,8 +132,31 @@ fn server(status: u16, body: &str) -> (String, Arc<Mutex<u32>>) {
     std::thread::spawn(move || {
         for s in listener.incoming() {
             let Ok(mut s) = s else { continue };
+            // Read the whole request before answering; closing with part of it unread resets the
+            // connection and the client sees a network error.
+            let mut data = Vec::new();
             let mut buf = [0u8; 8192];
-            let _ = s.read(&mut buf);
+            loop {
+                let n = s.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                data.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&data).into_owned();
+                if let Some(i) = text.find("\r\n\r\n") {
+                    let len = text[..i]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= i + 4 + len {
+                        break;
+                    }
+                }
+            }
             *h.lock().unwrap() += 1;
             let _ = write!(
                 s,
