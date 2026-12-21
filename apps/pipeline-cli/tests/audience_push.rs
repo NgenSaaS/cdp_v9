@@ -730,3 +730,125 @@ fn a_destination_sets_its_retry_wait_and_the_pace_of_its_batches() {
         .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story, top to bottom
+fn a_destination_holds_back_suppressed_members_and_caps_how_often_one_is_added() {
+    let Some(url) = env("CDP_IT_PG_URL") else {
+        return;
+    };
+    let tag = std::process::id();
+    let schema = format!("cdp_it_suppress_{tag}");
+    let mut c = Control::connect(&url, &schema).unwrap();
+    for (id, vip) in [("p1", "no"), ("p2", "yes"), ("p3", "no")] {
+        let map: Map<String, Value> = json!({"city": "Pune", "loyalty_tier": vip})
+            .as_object()
+            .unwrap()
+            .clone();
+        c.put_profile("acme", id, &map).unwrap();
+        c.set_consent("acme", id, "ads", "granted", "ana", None)
+            .unwrap();
+    }
+    for (name, field, value) in [("pune", "city", "Pune"), ("vip", "loyalty_tier", "yes")] {
+        c.put_segment(
+            "acme",
+            name,
+            "ana",
+            None,
+            &json!({"filter": {"field": field, "op": "eq", "value": value}}),
+        )
+        .unwrap();
+        c.publish_segment("acme", name, "eve", None).unwrap();
+        c.evaluate_segment("acme", name).unwrap();
+    }
+    let dir = std::env::temp_dir().join(format!("cdp-suppress-{tag}"));
+    let (hook_url, seen) = hook(0);
+    let secrets = secrets_in(&dir, &[("ok-url", &hook_url)]);
+    let dest = |extra: Value| {
+        let mut d = json!({"kind": "rest", "url": "secret://file/ok-url"});
+        for (k, v) in extra.as_object().unwrap() {
+            d[k] = v.clone();
+        }
+        d
+    };
+    for bad in [
+        dest(json!({"suppress_segments": "vip"})),
+        dest(json!({"suppress_segments": ["a", "b", "c", "d", "e", "f"]})),
+        dest(json!({"suppress_segments": ["Bad Name"]})),
+        dest(json!({"frequency_cap": {"max_adds": 0, "per_hours": 24}})),
+        dest(json!({"frequency_cap": {"max_adds": 1}})),
+    ] {
+        assert!(
+            c.put_audience("acme", "x", "ana", None, "pune", "ads", &bad)
+                .is_err(),
+            "{bad}"
+        );
+    }
+
+    // A member of the suppression segment is not sent, and the evidence says how many were held.
+    c.put_audience(
+        "acme",
+        "sup",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &dest(json!({"suppress_segments": ["vip"]})),
+    )
+    .unwrap();
+    let sync = n(&c.sync_audience("acme", "sup", "eve", None).unwrap(), "id");
+    let done = deliver_now(&mut c, "acme", "sup", sync, &secrets).unwrap();
+    assert_eq!(done["status"], "delivered", "{done}");
+    assert_eq!(n(&done, "adds_sent"), 2, "{done}");
+    assert_eq!(
+        done["evidence"]["withheld_by_destination_rules"], 1,
+        "{done}"
+    );
+    let mut ids: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|(_, _, b)| b["changes"].as_array().cloned().unwrap_or_default())
+        .map(|ch| ch["id"].as_str().unwrap().to_owned())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["p1", "p3"], "p2 is suppressed");
+
+    // A cap of one addition a day: a member sent once, taken out and put back, is not added again.
+    c.put_audience(
+        "acme",
+        "cap",
+        "ana",
+        None,
+        "pune",
+        "ads",
+        &dest(json!({"frequency_cap": {"max_adds": 1, "per_hours": 24}})),
+    )
+    .unwrap();
+    let first = n(&c.sync_audience("acme", "cap", "eve", None).unwrap(), "id");
+    let done = deliver_now(&mut c, "acme", "cap", first, &secrets).unwrap();
+    assert_eq!(n(&done, "adds_sent"), 3, "{done}");
+    c.set_consent("acme", "p1", "ads", "withdrawn", "ana", None)
+        .unwrap();
+    let out = n(&c.sync_audience("acme", "cap", "eve", None).unwrap(), "id");
+    let done = deliver_now(&mut c, "acme", "cap", out, &secrets).unwrap();
+    assert_eq!(
+        n(&done, "removes_sent"),
+        1,
+        "removals are never held: {done}"
+    );
+    c.set_consent("acme", "p1", "ads", "granted", "ana", None)
+        .unwrap();
+    let back = n(&c.sync_audience("acme", "cap", "eve", None).unwrap(), "id");
+    let done = deliver_now(&mut c, "acme", "cap", back, &secrets).unwrap();
+    assert_eq!(n(&done, "adds_sent"), 0, "{done}");
+    assert_eq!(
+        done["evidence"]["withheld_by_destination_rules"], 1,
+        "{done}"
+    );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+    raw(&url)
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}

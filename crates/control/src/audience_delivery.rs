@@ -123,6 +123,8 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "retry_base_seconds",
             "retry_max_seconds",
             "max_batches_per_minute",
+            "suppress_segments",
+            "frequency_cap",
             "batch_size",
         ],
         "sftp" => &[
@@ -135,6 +137,8 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "retry_base_seconds",
             "retry_max_seconds",
             "max_batches_per_minute",
+            "suppress_segments",
+            "frequency_cap",
             "batch_size",
         ],
         "postgresql" | "mysql" | "sqlserver" => &[
@@ -147,6 +151,8 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "retry_base_seconds",
             "retry_max_seconds",
             "max_batches_per_minute",
+            "suppress_segments",
+            "frequency_cap",
             "batch_size",
         ],
         "kafka" => &[
@@ -162,6 +168,8 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "retry_base_seconds",
             "retry_max_seconds",
             "max_batches_per_minute",
+            "suppress_segments",
+            "frequency_cap",
             "batch_size",
         ],
         "snowflake" => &[
@@ -178,6 +186,8 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "retry_base_seconds",
             "retry_max_seconds",
             "max_batches_per_minute",
+            "suppress_segments",
+            "frequency_cap",
             "batch_size",
         ],
         "databricks" => &[
@@ -192,6 +202,8 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "retry_base_seconds",
             "retry_max_seconds",
             "max_batches_per_minute",
+            "suppress_segments",
+            "frequency_cap",
             "batch_size",
         ],
         "bigquery" => &[
@@ -206,6 +218,8 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "retry_base_seconds",
             "retry_max_seconds",
             "max_batches_per_minute",
+            "suppress_segments",
+            "frequency_cap",
             "batch_size",
         ],
         "rest" => &[
@@ -218,6 +232,8 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "retry_base_seconds",
             "retry_max_seconds",
             "max_batches_per_minute",
+            "suppress_segments",
+            "frequency_cap",
             "batch_size",
         ],
         _ => return Err(bad("destination: needs a kind")),
@@ -386,6 +402,39 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             return Err(bad(format!("destination.{key}: {low} to {high}")));
         }
     }
+    if let Some(list) = object.get("suppress_segments") {
+        let ok = list.as_array().is_some_and(|a| {
+            a.len() <= 5
+                && a.iter().all(|n| {
+                    n.as_str().is_some_and(|n| {
+                        !n.is_empty()
+                            && n.len() <= 63
+                            && n.bytes().all(|b| {
+                                b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || b == b'-'
+                                    || b == b'_'
+                            })
+                    })
+                })
+        });
+        if !ok {
+            return Err(bad("destination.suppress_segments: up to 5 segment names"));
+        }
+    }
+    if let Some(cap) = object.get("frequency_cap") {
+        let get = |k: &str| cap.get(k).and_then(Value::as_i64);
+        let ok = cap
+            .as_object()
+            .is_some_and(|m| m.keys().all(|k| k == "max_adds" || k == "per_hours"))
+            && get("max_adds").is_some_and(|n| (1..=1000).contains(&n))
+            && get("per_hours").is_some_and(|n| (1..=8760).contains(&n));
+        if !ok {
+            return Err(bad(
+                "destination.frequency_cap: {max_adds: 1 to 1000, per_hours: 1 to 8760}",
+            ));
+        }
+    }
     let base = object
         .get("retry_base_seconds")
         .and_then(Value::as_i64)
@@ -444,6 +493,8 @@ pub struct Page {
     pub changes: Vec<Change>,
     /// Changes in this page that are not sent any more.
     pub withheld: u64,
+    /// Additions held back by the destination's suppression or frequency rules (E28-8).
+    pub suppressed: u64,
     /// Where the next page starts, when there is one.
     pub next: Option<String>,
 }
@@ -454,6 +505,7 @@ pub struct Sent {
     pub adds: u64,
     pub removes: u64,
     pub withheld: u64,
+    pub suppressed: u64,
     pub batches: u32,
     pub bytes: u64,
     /// SHA-256 over `add\t<id>` / `remove\t<id>` lines in the order sent, so the destination's
@@ -661,11 +713,28 @@ impl Control {
         let limit = limit.clamp(1, MAX_PAGE);
         let after = after.unwrap_or("");
         let db = |e: postgres::Error| db_error("read delivery", &e);
+        let suppress: Vec<String> = delivery.destination["suppress_segments"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|n| n.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cap_adds = delivery.destination["frequency_cap"]["max_adds"]
+            .as_i64()
+            .unwrap_or(0);
+        let cap_hours = i32::try_from(
+            delivery.destination["frequency_cap"]["per_hours"]
+                .as_i64()
+                .unwrap_or(1),
+        )
+        .unwrap_or(1);
         let rows = if delivery.reason == "erasure" {
             self.client
                 .query(
                     &format!(
-                        "SELECT profile_id, false, true FROM {s}.audience_removals
+                        "SELECT profile_id, false, true, true FROM {s}.audience_removals
                          WHERE delivery_id = $1 AND profile_id > $2 ORDER BY profile_id LIMIT $3"
                     ),
                     &[&delivery.id, &after, &(limit + 1)],
@@ -684,7 +753,19 @@ impl Control {
                                                         AND k.purpose = $4 AND k.status = 'granted')
                                      ELSE NOT EXISTS (SELECT 1 FROM {s}.audience_members a
                                                       WHERE a.workspace = c.workspace AND a.audience = c.audience AND a.profile_id = c.profile_id)
-                                END
+                                END,
+                                -- the destination's own rules, which hold back additions only
+                                (c.change <> 'add' OR (
+                                  NOT EXISTS (SELECT 1 FROM {s}.segment_members m
+                                              WHERE m.workspace = c.workspace AND m.profile_id = c.profile_id
+                                                AND m.segment = ANY($6))
+                                  AND ($7::bigint = 0 OR (
+                                      SELECT count(*) FROM {s}.audience_changes c2
+                                      JOIN {s}.audience_deliveries d ON d.sync_id = c2.sync_id AND d.workspace = c2.workspace
+                                      WHERE c2.workspace = c.workspace AND c2.audience = c.audience
+                                        AND c2.profile_id = c.profile_id AND c2.change = 'add'
+                                        AND c2.sync_id <> c.sync_id AND d.status = 'delivered'
+                                        AND d.delivered_at > now() - make_interval(hours => $8::int)) < $7)))
                          FROM {s}.audience_changes c
                          WHERE c.sync_id = $1 AND c.workspace = $5 AND c.profile_id > $2
                          ORDER BY c.profile_id LIMIT $3"
@@ -695,6 +776,9 @@ impl Control {
                         &(limit + 1),
                         &delivery.purpose,
                         &delivery.workspace,
+                        &suppress,
+                        &cap_adds,
+                        &cap_hours,
                     ],
                 )
                 .map_err(db)?
@@ -706,10 +790,12 @@ impl Control {
             if more {
                 page.next = Some(id.clone());
             }
-            if r.get::<_, bool>(2) {
-                page.changes.push(Change { id, add: r.get(1) });
-            } else {
+            if !r.get::<_, bool>(2) {
                 page.withheld += 1;
+            } else if !r.get::<_, bool>(3) {
+                page.suppressed += 1;
+            } else {
+                page.changes.push(Change { id, add: r.get(1) });
             }
         }
         if !more {
@@ -730,6 +816,7 @@ impl Control {
             "target": sent.target,
             "sent": { "add": sent.adds, "remove": sent.removes },
             "withheld_changed_since_sync": sent.withheld,
+            "withheld_by_destination_rules": sent.suppressed,
             "batches": sent.batches,
             "bytes": sent.bytes,
             "checksum_sha256": sent.checksum,

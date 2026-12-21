@@ -758,6 +758,7 @@ fn send_all(
     loop {
         let page = control.delivery_page(delivery, after.as_deref(), size)?;
         sent.withheld += page.withheld;
+        sent.suppressed += page.suppressed;
         if !page.changes.is_empty() {
             if output.is_none() {
                 output = Some(open(delivery, secrets)?);
