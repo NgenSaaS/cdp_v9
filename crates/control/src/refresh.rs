@@ -181,8 +181,19 @@ impl Control {
             .map_err(db)?;
         let mut runs = Vec::new();
         for (workspace, kind, name, fire) in claimed? {
+            let mut triggered: Vec<String> = Vec::new();
             let outcome = match kind.as_str() {
-                "segment" => self.evaluate_segment(&workspace, &name).map(|_| ()),
+                "segment" => self.evaluate_segment(&workspace, &name).map(|result| {
+                    // A segment whose membership moved starts the audiences set to follow it.
+                    let moved = ["entered", "exited"]
+                        .iter()
+                        .any(|k| result[*k].as_i64().unwrap_or(0) > 0);
+                    if moved {
+                        triggered = self
+                            .audiences_following(&workspace, &name)
+                            .unwrap_or_default();
+                    }
+                }),
                 "trait" => self.compute_trait(&workspace, &name).map(|_| ()),
                 _ => self
                     .sync_audience(
@@ -208,6 +219,20 @@ impl Control {
                     ],
                 )
                 .map_err(db)?;
+            for audience in triggered {
+                let outcome = self.sync_audience(
+                    &workspace,
+                    &audience,
+                    "scheduler",
+                    Some(&format!("trigger-{name}-{}", fire.timestamp())),
+                );
+                runs.push(RefreshRun {
+                    workspace: workspace.clone(),
+                    kind: "audience".to_owned(),
+                    name: audience,
+                    error: outcome.err().map(|e| e.message),
+                });
+            }
             runs.push(RefreshRun {
                 workspace,
                 kind,
@@ -216,6 +241,28 @@ impl Control {
             });
         }
         Ok(runs)
+    }
+
+    /// The audiences of a segment that are set to be synced after the segment changes (E28-9).
+    fn audiences_following(
+        &mut self,
+        workspace: &str,
+        segment: &str,
+    ) -> Result<Vec<String>, Diagnostic> {
+        let s = self.s().to_owned();
+        self.scope(workspace)?;
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT name FROM {s}.audiences
+                     WHERE workspace = $1 AND segment = $2 AND destination @> '{{\"sync_after_segment\": true}}'
+                     ORDER BY name"
+                ),
+                &[&workspace, &segment],
+            )
+            .map_err(|e| db_error("find following audiences", &e))?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
     /// Takes the due schedules and moves each one's next fire time past `now`.

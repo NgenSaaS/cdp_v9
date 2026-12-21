@@ -125,6 +125,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_batches_per_minute",
             "suppress_segments",
             "frequency_cap",
+            "sync_after_segment",
             "batch_size",
         ],
         "sftp" => &[
@@ -139,6 +140,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_batches_per_minute",
             "suppress_segments",
             "frequency_cap",
+            "sync_after_segment",
             "batch_size",
         ],
         "postgresql" | "mysql" | "sqlserver" => &[
@@ -153,6 +155,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_batches_per_minute",
             "suppress_segments",
             "frequency_cap",
+            "sync_after_segment",
             "batch_size",
         ],
         "kafka" => &[
@@ -170,6 +173,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_batches_per_minute",
             "suppress_segments",
             "frequency_cap",
+            "sync_after_segment",
             "batch_size",
         ],
         "snowflake" => &[
@@ -188,6 +192,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_batches_per_minute",
             "suppress_segments",
             "frequency_cap",
+            "sync_after_segment",
             "batch_size",
         ],
         "databricks" => &[
@@ -204,6 +209,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_batches_per_minute",
             "suppress_segments",
             "frequency_cap",
+            "sync_after_segment",
             "batch_size",
         ],
         "bigquery" => &[
@@ -220,6 +226,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_batches_per_minute",
             "suppress_segments",
             "frequency_cap",
+            "sync_after_segment",
             "batch_size",
         ],
         "rest" => &[
@@ -234,6 +241,7 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
             "max_batches_per_minute",
             "suppress_segments",
             "frequency_cap",
+            "sync_after_segment",
             "batch_size",
         ],
         _ => return Err(bad("destination: needs a kind")),
@@ -401,6 +409,12 @@ pub fn clean_push_destination(destination: &Value) -> Result<Value, Diagnostic> 
         {
             return Err(bad(format!("destination.{key}: {low} to {high}")));
         }
+    }
+    if object
+        .get("sync_after_segment")
+        .is_some_and(|v| !v.is_boolean())
+    {
+        return Err(bad("destination.sync_after_segment: true or false"));
     }
     if let Some(list) = object.get("suppress_segments") {
         let ok = list.as_array().is_some_and(|a| {
