@@ -159,7 +159,7 @@ def main():
                                ("sources", "Data Sources"), ("ingestion", "Data Ingestion"),
                                ("quality", "Data Quality"), ("identity", "Identity Resolution"),
                                ("model", "Data Model"), ("exports", "Exports"),
-                               ("erasures", "Erasures"), ("requests", "Requests"), ("privacy", "Privacy"), ("pipelines", "Pipelines"),
+                               ("erasures", "Erasures"), ("requests", "Requests"), ("contracts", "Data Contracts"), ("privacy", "Privacy"), ("pipelines", "Pipelines"),
                                ("datasets", "Datasets"), ("runs", "Runs"), ("traits", "Traits"),
                                ("vector", "Vector Sync")]:
             open_page(route, "#view h1, #view .error")
@@ -453,6 +453,30 @@ def main():
         page.click("#retention button:has-text('Count what would go')")
         page.locator("#retention-out").get_by_text("Would remove").wait_for(timeout=15000)
         check(True, "privacy: retention policy saved and a count-only run reported")
+
+        # Data contracts (E31-4): plan an event, switch to enforce and see a bad event refused; set a volume floor.
+        open_page("contracts", "#tracking-plan")
+        page.fill("#tracking-plan input[aria-label='Event type']", "order_done")
+        page.fill("#tracking-plan input[aria-label='Required fields']", "total")
+        page.click("#tracking-plan button:has-text('Plan this event')")
+        page.locator("#tracking-plan td", has_text="order_done").first.wait_for(timeout=15000)
+        page.select_option("select[aria-label='Tracking plan mode']", "enforce")
+        page.wait_for_timeout(800)
+        bad = urllib.request.Request(BASE + f"/v1/events?workspace={WS}", method="POST",
+                                     data=json.dumps({"events": [{"profile_id": "smoke1", "type": "order_done", "source": "shop", "properties": {}}]}).encode())
+        try:
+            urllib.request.urlopen(bad)
+            refused = False
+        except urllib.error.HTTPError:
+            refused = True
+        check(refused, "contracts: enforce refuses an event with a required field missing")
+        open_page("contracts", "#tracking-plan")
+        page.locator("#tracking-plan td", has_text="missing:total").first.wait_for(timeout=15000)
+        check("prv-a" not in view.inner_text(), "contracts: the refusal is counted by event and field name, no customer id shown")
+        page.select_option("select[aria-label='Tracking plan mode']", "off")
+        page.wait_for_timeout(800)
+        page.locator("#volume-floors").wait_for(timeout=15000)
+        check(True, "contracts: volume floors listed")
 
         # Data Quality: the profile panel names the attributes.
         open_page("quality", "h3:text-is('What the attributes hold')")
