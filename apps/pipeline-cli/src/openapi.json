@@ -6250,6 +6250,74 @@
         }
       }
     },
+    "/v1/audiences/{name}/syncs/{id}/members": {
+      "get": {
+        "operationId": "audienceSyncMembers",
+        "summary": "What became of each member change of a sync: sent, changed since the sync, suppressed by a segment, or held by the frequency cap",
+        "tags": [
+          "audiences"
+        ],
+        "description": "Requires the viewer role. Ids and reasons only. The destination's rules are checked as they stand now.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such audience or sync."
+          },
+          "422": {
+            "description": "Bad input."
+          }
+        }
+      }
+    },
     "/v1/audiences/{name}/syncs/{id}/ack": {
       "post": {
         "operationId": "ackAudienceSync",
