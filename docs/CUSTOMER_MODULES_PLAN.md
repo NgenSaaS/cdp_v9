@@ -9,7 +9,7 @@ Ten modules in two groups, shown in the console navigation:
 - **Workspace:** Overview, Customer 360, Customer Explorer, Segments, Audiences.
 - **Data management:** Data Sources, Data Ingestion, Data Mapping, Identity Resolution, Data Quality.
 
-The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **17 epics (E16–E32), 139 stories, 895 points**, in 5 releases after GA.
+The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **18 epics (E16–E33), 142 stories, 921 points**, in 5 releases after GA.
 
 **This conflicts with two scope cuts in the GA plan (section 3 there) and needs a founders' decision:**
 
@@ -131,9 +131,9 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M2 | Ingest, map, resolve, check | S20–S24 | 13 Sep – 19 Nov 2027 | 164 / 175 (94%) | A client source flows through mapping and deterministic identity resolution into the profile store, with quality scores |
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
-| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 293 / 330 (89%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
+| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 319 / 330 (97%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 800 of 895 points (123 stories done, 11 partly, 3 testing pending). Total 895 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 808 of 921 points (124 stories done, 11 partly, 3 testing pending). Total 921 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -156,6 +156,7 @@ Done: 800 of 895 points (123 stories done, 11 partly, 3 testing pending). Total 
 | E30 | Consent and privacy workflow | Requests from the people the data is about, handled with approval, a deadline and evidence; retention that is a policy with a report; consent by purpose and channel. | 43 | M5 |
 | E31 | Data contracts and observability | Checks on what arrives, alerts that reach people outside the console, and a plan for what events should look like. | 24 | M5 |
 | E32 | Developer platform | Configuration as code and client libraries, so the platform fits into a team's own review and release process. | 31 | M5 |
+| E33 | Identity graph, second generation | Groups above the person and links between devices, shown where people already look. | 26 | M5 |
 
 ## 10. Backlog by epic
 
@@ -418,6 +419,16 @@ Configuration as code and client libraries, so the platform fits into a team's o
 | E32-4 | JavaScript client for the ingestion API (no dependencies) | 5 | M5 | Same behaviour as the Python client, tested with node against a local server | done: clients/javascript: the same behaviour for Node 18 and later, no dependencies. node:test against a local fake server runs in CI; also run by hand against a loopback platform (duplicates stored once). Not published to npm; not run against a deployed platform with a real write key. |
 | E32-5 | Java client for the ingestion API (JDK only) | 5 | M5 | Compiles on the JDK and sends a batch | done: clients/java: the same behaviour on JDK 17 and later with a small JSON writer, no dependencies. A self-checking test class against the JDK's own HTTP server runs in CI; also run by hand against a loopback platform. Not published to Maven Central (no pom yet); not run against a deployed platform with a real write key. |
 | E32-6 | API compatibility promise: a recorded list of v1 routes that a build must not remove | 3 | M5 | Removing a route fails the build | done: docs/reference/api-v1-routes.txt records every v1 route (method and path); apps/pipeline-cli/tests/api_compat.rs fails the build when a recorded route is removed or renamed, and when a route exists that is not recorded, so each addition is a visible line. docs/reference/API_COMPATIBILITY.md states the promise. It checks the route table only, not request and response shapes. |
+
+### E33 — Identity graph, second generation
+
+Groups above the person and links between devices, shown where people already look.
+
+| ID | Story | Pts | Release | Acceptance | Status |
+|---|---|---|---|---|---|
+| E33-1 | Accounts and households: a workspace names the open attribute that groups people; groups, members and a person's groups are read from the profiles | 8 | M5 | A personal attribute is refused as a key; moving company moves group at once | done: Per workspace, PUT /v1/groups/{kind} (account or household) names the open attribute that groups people; GET /v1/groups, /v1/groups/{kind}/keys, /v1/groups/{kind}/members and /v1/customers/{id}/groups read groups, members (profile ids only) and a person's groups straight from the profiles, so nothing is copied. Personal and unknown attributes are refused as keys. Migration 66. Tested against PostgreSQL. Not timed at scale; the console comes with E33-2. |
+| E33-2 | Console: groups page and a person's groups in Customer 360 | 5 | M5 | Each can be used without the API |  |
+| E33-3 | Cross-device linking from the signals already seen, shown in Customer 360 | 13 | M5 | Linked devices are listed with the signal that linked them |  |
 
 ## 11. Order of work inside each release
 

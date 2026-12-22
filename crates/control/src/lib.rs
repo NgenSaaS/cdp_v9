@@ -45,6 +45,7 @@ pub mod erasure_requests;
 pub mod events;
 pub mod exports;
 pub mod feed;
+pub mod groups;
 pub mod identity;
 pub mod ingest;
 pub mod ingestlog;
@@ -1543,6 +1544,22 @@ CREATE TABLE {s}.schema_changes (
     dismissed_at timestamptz
 );
 CREATE INDEX schema_changes_open ON {s}.schema_changes (seen_at DESC) WHERE dismissed_at IS NULL;
+",
+    // Groups above the person (E33-1): which attribute puts people into an account or household.
+    "
+CREATE TABLE {s}.group_kinds (
+    workspace text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('account', 'household')),
+    attribute text NOT NULL,
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, kind)
+);
+ALTER TABLE {s}.group_kinds ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.group_kinds FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.group_kinds
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 

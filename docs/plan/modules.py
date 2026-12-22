@@ -190,6 +190,11 @@ EPICS = [
   ("E32-5", "Java client for the ingestion API (JDK only)", 5, "M5", "Compiles on the JDK and sends a batch"),
   ("E32-6", "API compatibility promise: a recorded list of v1 routes that a build must not remove", 3, "M5", "Removing a route fails the build"),
  ]),
+ ("E33", "Identity graph, second generation", "Groups above the person and links between devices, shown where people already look.", [
+  ("E33-1", "Accounts and households: a workspace names the open attribute that groups people; groups, members and a person's groups are read from the profiles", 8, "M5", "A personal attribute is refused as a key; moving company moves group at once"),
+  ("E33-2", "Console: groups page and a person's groups in Customer 360", 5, "M5", "Each can be used without the API"),
+  ("E33-3", "Cross-device linking from the signals already seen, shown in Customer 360", 13, "M5", "Linked devices are listed with the signal that linked them"),
+ ]),
 ]
 
 # Progress: story id -> (state, note). Only what is merged and tested is "done".
@@ -331,6 +336,7 @@ STATUS = {
     "E32-5": ("done", "clients/java: the same behaviour on JDK 17 and later with a small JSON writer, no dependencies. A self-checking test class against the JDK's own HTTP server runs in CI; also run by hand against a loopback platform. Not published to Maven Central (no pom yet); not run against a deployed platform with a real write key."),
     "E32-6": ("done", "docs/reference/api-v1-routes.txt records every v1 route (method and path); apps/pipeline-cli/tests/api_compat.rs fails the build when a recorded route is removed or renamed, and when a route exists that is not recorded, so each addition is a visible line. docs/reference/API_COMPATIBILITY.md states the promise. It checks the route table only, not request and response shapes."),
     "E32-2": ("done", "The configuration document now also carries mappings (the latest version per source) and audiences (segment, purpose, destination, which holds secret references only). Checked up front with the mapping and destination rules of the API, an audience must name a segment in the document or in the workspace, and a mapping a source in the document or the workspace. A mapping or audience that is the same creates no new version. Tested against PostgreSQL."),
+    "E33-1": ("done", "Per workspace, PUT /v1/groups/{kind} (account or household) names the open attribute that groups people; GET /v1/groups, /v1/groups/{kind}/keys, /v1/groups/{kind}/members and /v1/customers/{id}/groups read groups, members (profile ids only) and a person's groups straight from the profiles, so nothing is copied. Personal and unknown attributes are refused as keys. Migration 66. Tested against PostgreSQL. Not timed at scale; the console comes with E33-2."),
 }
 
 def totals():

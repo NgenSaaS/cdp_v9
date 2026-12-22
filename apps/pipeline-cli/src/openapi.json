@@ -7713,6 +7713,84 @@
         }
       }
     },
+    "/v1/groups": {
+      "get": {
+        "summary": "The kinds of group that are set (account, household), with the attribute that defines each and how many groups and people",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/groups/{kind}": {
+      "put": {
+        "summary": "Set the open attribute that puts people into this kind of group; personal attributes are refused",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/groups/{kind}/remove": {
+      "post": {
+        "summary": "Stop grouping by this kind",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/groups/{kind}/keys": {
+      "get": {
+        "summary": "The largest groups of a kind: key and size",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/groups/{kind}/members": {
+      "get": {
+        "summary": "Profile ids in the group named by the key query parameter",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/customers/{id}/groups": {
+      "get": {
+        "summary": "The groups a person belongs to, with sizes",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
     "/v1/config/export": {
       "get": {
         "summary": "The workspace's sources, segments and tracking plan as one document (configuration as code)",
