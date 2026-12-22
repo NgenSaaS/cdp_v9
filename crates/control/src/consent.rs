@@ -6,6 +6,9 @@
 //! who made it and why. No row means the customer was never asked, which is
 //! not consent: a filter asking for `granted` matches only an explicit grant,
 //! so a withdrawal (or silence) keeps a customer out of segments built on it.
+//!
+//! A purpose can name a channel after a colon (`marketing:email`, E30-6). Each is a purpose of its
+//! own, and withdrawing the general one (`marketing`) withdraws every channel under it.
 
 use crate::customers::valid_workspace;
 use crate::{Control, db_error};
@@ -20,14 +23,22 @@ fn bad(message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("consent", message).with_code("PLAT-CUST-001")
 }
 
-/// Whether `purpose` is usable: lower-case letters, digits and `_`, up to 40.
+/// Whether `purpose` is usable: lower-case letters, digits and `_`, up to 40, and optionally one
+/// channel after a colon (`marketing:email`, E30-6). A channel purpose is its own purpose: a
+/// grant for `marketing` does not stand in for `marketing:email`, so a person who agreed to
+/// marketing in general is not contacted on a channel until they say so for that channel.
 #[must_use]
 pub fn valid_purpose(purpose: &str) -> bool {
-    !purpose.is_empty()
-        && purpose.len() <= 40
-        && purpose
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    purpose.len() <= 40
+        && match purpose.split_once(':') {
+            None => word(purpose),
+            Some((base, channel)) => word(base) && word(channel),
+        }
 }
 
 /// What an import did: rows changed, rows already so, and each refused row with its number.
@@ -96,6 +107,32 @@ impl Control {
             &[&workspace, &profile.id, &purpose, &status, &actor, &reason],
         )
         .map_err(|e| db_error("consent", &e))?;
+        // Withdrawing a purpose withdraws its channels too: nobody who said "no marketing" is
+        // contacted by email because an earlier channel grant is still on file.
+        if status == "withdrawn" && !purpose.contains(':') {
+            let prefix = format!("{purpose}:");
+            let channels: Vec<String> = tx
+                .query(
+                    &format!("SELECT purpose FROM {s}.consent_records WHERE workspace = $1 AND profile_id = $2 AND status = 'granted' AND left(purpose, $3) = $4 FOR UPDATE"),
+                    &[&workspace, &profile.id, &i32::try_from(prefix.len()).unwrap_or(i32::MAX), &prefix],
+                )
+                .map_err(|e| db_error("consent", &e))?
+                .iter()
+                .map(|r| r.get(0))
+                .collect();
+            for channel in channels {
+                tx.execute(
+                    &format!("UPDATE {s}.consent_records SET status = 'withdrawn', changed_at = now() WHERE workspace = $1 AND profile_id = $2 AND purpose = $3"),
+                    &[&workspace, &profile.id, &channel],
+                )
+                .map_err(|e| db_error("consent", &e))?;
+                tx.execute(
+                    &format!("INSERT INTO {s}.consent_history (workspace, profile_id, purpose, status, actor, reason) VALUES ($1, $2, $3, 'withdrawn', $4, $5)"),
+                    &[&workspace, &profile.id, &channel, &actor, &format!("withdrawn with {purpose}")],
+                )
+                .map_err(|e| db_error("consent", &e))?;
+            }
+        }
         tx.commit().map_err(|e| db_error("consent", &e))?;
         Ok(true)
     }
@@ -194,6 +231,11 @@ mod tests {
         assert!(!valid_purpose(""));
         assert!(!valid_purpose("Marketing"));
         assert!(!valid_purpose("a b"));
+        assert!(valid_purpose("marketing:email"));
+        assert!(!valid_purpose("marketing:"));
+        assert!(!valid_purpose(":email"));
+        assert!(!valid_purpose("a:b:c"));
+        assert!(!valid_purpose("Marketing:email"));
         assert!(!valid_purpose(&"a".repeat(41)));
     }
 }
