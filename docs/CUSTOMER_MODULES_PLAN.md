@@ -133,7 +133,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 | M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 319 / 330 (97%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 808 of 921 points (124 stories done, 11 partly, 3 testing pending). Total 921 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 813 of 921 points (125 stories done, 11 partly, 3 testing pending). Total 921 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -427,7 +427,7 @@ Groups above the person and links between devices, shown where people already lo
 | ID | Story | Pts | Release | Acceptance | Status |
 |---|---|---|---|---|---|
 | E33-1 | Accounts and households: a workspace names the open attribute that groups people; groups, members and a person's groups are read from the profiles | 8 | M5 | A personal attribute is refused as a key; moving company moves group at once | done: Per workspace, PUT /v1/groups/{kind} (account or household) names the open attribute that groups people; GET /v1/groups, /v1/groups/{kind}/keys, /v1/groups/{kind}/members and /v1/customers/{id}/groups read groups, members (profile ids only) and a person's groups straight from the profiles, so nothing is copied. Personal and unknown attributes are refused as keys. Migration 66. Tested against PostgreSQL. Not timed at scale; the console comes with E33-2. |
-| E33-2 | Console: groups page and a person's groups in Customer 360 | 5 | M5 | Each can be used without the API |  |
+| E33-2 | Console: groups page and a person's groups in Customer 360 | 5 | M5 | Each can be used without the API | done: Console: a Groups page (#/groups) where an engineer sets the attribute for account and household, lists the largest groups and opens one to see its members (profile ids only), and a Groups tab in Customer 360 showing a person's groups. Checked in the CI headless-browser smoke test; not run locally. |
 | E33-3 | Cross-device linking from the signals already seen, shown in Customer 360 | 13 | M5 | Linked devices are listed with the signal that linked them |  |
 
 ## 11. Order of work inside each release
