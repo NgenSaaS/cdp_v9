@@ -75,6 +75,7 @@ pub mod streams;
 pub mod subject_requests;
 pub mod suggest;
 pub mod suggestlog;
+pub mod tracking;
 pub mod traits;
 pub mod transforms;
 pub mod writekeys;
@@ -1484,6 +1485,48 @@ CREATE POLICY workspace_isolation ON {s}.retention_runs
     r"
 ALTER TABLE {s}.data_sources ADD COLUMN volume_min_percent integer
     CHECK (volume_min_percent IS NULL OR volume_min_percent BETWEEN 0 AND 100);
+",
+    // The tracking plan: expected events and fields, a mode per workspace, and counts of what broke it (E31-3).
+    r"
+CREATE TABLE {s}.tracking_settings (
+    workspace text PRIMARY KEY,
+    mode text NOT NULL CHECK (mode IN ('off', 'warn', 'enforce')),
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE {s}.tracking_plan (
+    workspace text NOT NULL,
+    kind text NOT NULL,
+    required text[] NOT NULL DEFAULT '{}',
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, kind)
+);
+CREATE TABLE {s}.tracking_violations (
+    workspace text NOT NULL,
+    kind text NOT NULL,
+    problem text NOT NULL,
+    seen bigint NOT NULL DEFAULT 0,
+    refused bigint NOT NULL DEFAULT 0,
+    first_at timestamptz NOT NULL DEFAULT now(),
+    last_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, kind, problem)
+);
+ALTER TABLE {s}.tracking_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.tracking_settings FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.tracking_settings
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.tracking_plan ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.tracking_plan FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.tracking_plan
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.tracking_violations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.tracking_violations FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.tracking_violations
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 

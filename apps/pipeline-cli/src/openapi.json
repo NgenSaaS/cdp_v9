@@ -7713,6 +7713,58 @@
         }
       }
     },
+    "/v1/tracking-plan": {
+      "get": {
+        "summary": "The tracking plan: mode, planned events with their required fields, and counts of what broke it (event and field names only)",
+        "responses": {
+          "200": {
+            "description": "The plan"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/tracking-plan/mode": {
+      "put": {
+        "summary": "Set the plan's mode: off, warn (count) or enforce (refuse a batch that breaks it)",
+        "responses": {
+          "200": {
+            "description": "Set"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/tracking-plan/events/{event}": {
+      "put": {
+        "summary": "Plan an event type with the fields it must carry (required: [names])",
+        "responses": {
+          "200": {
+            "description": "Set"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/tracking-plan/events/{event}/remove": {
+      "post": {
+        "summary": "Remove an event type from the plan",
+        "responses": {
+          "200": {
+            "description": "Removed"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
     "/v1/retention": {
       "get": {
         "summary": "Data classes with their retention policy and last run, and the newest runs",
