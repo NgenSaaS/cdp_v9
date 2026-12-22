@@ -330,6 +330,7 @@ STATUS = {
     "E32-4": ("done", "clients/javascript: the same behaviour for Node 18 and later, no dependencies. node:test against a local fake server runs in CI; also run by hand against a loopback platform (duplicates stored once). Not published to npm; not run against a deployed platform with a real write key."),
     "E32-5": ("done", "clients/java: the same behaviour on JDK 17 and later with a small JSON writer, no dependencies. A self-checking test class against the JDK's own HTTP server runs in CI; also run by hand against a loopback platform. Not published to Maven Central (no pom yet); not run against a deployed platform with a real write key."),
     "E32-6": ("done", "docs/reference/api-v1-routes.txt records every v1 route (method and path); apps/pipeline-cli/tests/api_compat.rs fails the build when a recorded route is removed or renamed, and when a route exists that is not recorded, so each addition is a visible line. docs/reference/API_COMPATIBILITY.md states the promise. It checks the route table only, not request and response shapes."),
+    "E32-2": ("done", "The configuration document now also carries mappings (the latest version per source) and audiences (segment, purpose, destination, which holds secret references only). Checked up front with the mapping and destination rules of the API, an audience must name a segment in the document or in the workspace, and a mapping a source in the document or the workspace. A mapping or audience that is the same creates no new version. Tested against PostgreSQL."),
 }
 
 def totals():

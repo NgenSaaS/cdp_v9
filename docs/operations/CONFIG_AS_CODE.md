@@ -1,6 +1,6 @@
 # Configuration as code
 
-A workspace's sources, segments and tracking plan can be written out as one JSON document,
+A workspace's sources, mappings, segments, audiences and tracking plan can be written out as one JSON document,
 kept in version control, reviewed like code, and applied by a pipeline.
 
 ```
@@ -14,6 +14,8 @@ Both need the engineer role. Apply is audited as `config.apply`.
 {
   "version": 1,
   "sources":  [{ "name": "crm", "connector": "csv", "config": { "path": "crm.csv" }, "description": "CRM" }],
+  "mappings": [{ "source": "crm", "id_column": "id", "mapping": { "email": "email_addr" } }],
+  "audiences": [{ "name": "oslo-mail", "segment": "locals", "purpose": "marketing", "destination": { "kind": "pull" } }],
   "segments": [{ "name": "locals", "definition": { "filter": { "field": "city", "op": "eq", "value": "Oslo" } } }],
   "tracking_plan": { "mode": "warn", "events": [{ "event": "order", "required": ["total"] }] }
 }
@@ -38,4 +40,4 @@ Both need the engineer role. Apply is audited as `config.apply`.
 - Secrets are not part of the document. Connection settings that need a credential carry a
   `secret://` reference, as everywhere else in the platform.
 
-Not yet covered: mappings and audiences (E32-2), pruning, and a Terraform provider.
+A mapping gets a new version only when it differs; an audience that is the same gets none. An audience must name a segment in the document or already in the workspace. Not yet covered: pruning, and a Terraform provider.
