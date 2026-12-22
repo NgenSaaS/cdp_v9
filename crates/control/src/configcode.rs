@@ -1,16 +1,20 @@
 //! Configuration as code (E32-1): a workspace's sources, segments and tracking plan as one
 //! document, so a change can go through review and a pipeline.
 //!
+//! The document holds sources, mappings, segments, audiences and the tracking plan.
 //! `export_config` writes the document. `apply_config` reads one: it checks the whole document
 //! first and changes nothing if any part is invalid, then creates what is new, updates what
 //! differs and leaves what is the same (a segment gets a new version only when its definition
 //! changed). It never deletes, and it never publishes a segment: going live stays a separate,
 //! reviewed step. With `dry_run` it reports what it would do and changes nothing.
 
+use crate::audiences::clean_destination;
+use crate::consent::valid_purpose;
+use crate::ingest::check_mapping;
 use crate::sources::{SourceInput, valid_name, validate};
 use crate::{Control, segments};
 use platform_core::Diagnostic;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 /// The document version this build reads and writes.
@@ -50,12 +54,32 @@ impl Control {
                 })
             })
             .collect();
+        let mut mappings = Vec::new();
+        for src in self.sources(workspace)? {
+            if let Some(m) = self.mapping(workspace, &src.name, None)? {
+                mappings.push(json!({
+                    "source": m.source, "id_column": m.id_column, "mapping": m.mapping,
+                }));
+            }
+        }
+        let audiences: Vec<Value> = self
+            .audiences(workspace)?
+            .into_iter()
+            .map(|a| {
+                json!({
+                    "name": a["name"], "description": a["description"], "segment": a["segment"],
+                    "purpose": a["purpose"], "destination": a["destination"],
+                })
+            })
+            .collect();
         let plan = self.tracking_plan(workspace)?;
         Ok(json!({
             "version": CONFIG_VERSION,
             "workspace": workspace,
             "sources": sources,
+            "mappings": mappings,
             "segments": segments,
+            "audiences": audiences,
             "tracking_plan": { "mode": plan["mode"], "events": plan["events"] },
         }))
     }
@@ -120,6 +144,63 @@ impl Control {
                     &format!("segments[{i}]"),
                     format!("{name}: {}", d.message),
                 )),
+            }
+        }
+
+        let custom = self.custom_kinds(workspace).map_err(|d| vec![d])?;
+        let mut maps: Vec<(String, String, Map<String, Value>)> = Vec::new();
+        for (i, m) in list("mappings").unwrap_or_default().iter().enumerate() {
+            let source = text(m, "source").unwrap_or_default();
+            let id_column = text(m, "id_column").unwrap_or_default();
+            let mapping = m
+                .get("mapping")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let known = sources.iter().any(|(n, _)| *n == source)
+                || self
+                    .source(workspace, &source)
+                    .map_err(|d| vec![d])?
+                    .is_some();
+            if !known {
+                problems.push(bad(
+                    &format!("mappings[{i}].source"),
+                    format!("no source '{source}'"),
+                ));
+            }
+            for d in check_mapping(&id_column, &mapping, &custom) {
+                problems.push(bad(
+                    &format!("mappings[{i}]"),
+                    format!("{source}: {}", d.message),
+                ));
+            }
+            maps.push((source, id_column, mapping));
+        }
+
+        let mut auds = Vec::new();
+        for (i, a) in list("audiences").unwrap_or_default().iter().enumerate() {
+            let name = text(a, "name").unwrap_or_default();
+            let segment = text(a, "segment").unwrap_or_default();
+            let purpose = text(a, "purpose").unwrap_or_default();
+            let path = format!("audiences[{i}]");
+            if !valid_name(&name) {
+                problems.push(bad(&path, "not a valid audience name"));
+            }
+            if !valid_purpose(&purpose) {
+                problems.push(bad(&path, format!("{name}: not a valid consent purpose")));
+            }
+            let in_doc = segs.iter().any(|(n, _, _)| *n == segment);
+            if !in_doc
+                && self
+                    .segment(workspace, &segment)
+                    .map_err(|d| vec![d])?
+                    .is_none()
+            {
+                problems.push(bad(&path, format!("{name}: no segment '{segment}'")));
+            }
+            match clean_destination(a.get("destination").unwrap_or(&Value::Null)) {
+                Ok(dest) => auds.push((name, text(a, "description"), segment, purpose, dest)),
+                Err(d) => problems.push(bad(&path, format!("{name}: {}", d.message))),
             }
         }
 
@@ -193,6 +274,23 @@ impl Control {
             }
             note("sources", name, what);
         }
+        for (source, id_column, mapping) in &maps {
+            let current = self.mapping(workspace, source, None).map_err(one)?;
+            let same = current
+                .as_ref()
+                .is_some_and(|c| &c.id_column == id_column && &c.mapping == mapping);
+            if !same && !dry_run {
+                self.put_mapping(workspace, source, id_column, mapping)?;
+            }
+            let what = if current.is_none() {
+                "create"
+            } else if same {
+                "unchanged"
+            } else {
+                "update"
+            };
+            note("mappings", source, what);
+        }
         for (name, description, definition) in &segs {
             let current = self.segment(workspace, name).map_err(one)?;
             let what = match &current {
@@ -205,6 +303,35 @@ impl Control {
                     .map_err(one)?;
             }
             note("segments", name, what);
+        }
+        for (name, description, segment, purpose, destination) in &auds {
+            let current = self.audience(workspace, name).map_err(one)?;
+            let same = current.as_ref().is_some_and(|c| {
+                c["segment"] == *segment
+                    && c["purpose"] == *purpose
+                    && c["destination"] == *destination
+                    && (description.is_none() || c["description"] == json!(description))
+            });
+            if !same && !dry_run {
+                self.put_audience(
+                    workspace,
+                    name,
+                    actor,
+                    description.as_deref(),
+                    segment,
+                    purpose,
+                    destination,
+                )
+                .map_err(one)?;
+            }
+            let what = if current.is_none() {
+                "create"
+            } else if same {
+                "unchanged"
+            } else {
+                "update"
+            };
+            note("audiences", name, what);
         }
         if !plan_events.is_empty() || mode.is_some() {
             let current = self.tracking_plan(workspace).map_err(one)?;
