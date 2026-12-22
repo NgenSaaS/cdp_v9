@@ -947,6 +947,24 @@ fn an_audience_set_to_follow_its_segment_is_synced_when_a_scheduled_evaluation_m
     assert!(!runs.iter().any(|r| r.name == "stays"), "{runs:?}");
     assert_eq!(syncs(&mut c, "follows"), 1);
     assert_eq!(syncs(&mut c, "stays"), 0);
+
+    // A segment evaluated by hand starts the same sync, once for the same key (E28-9).
+    put(&mut c, "p4");
+    c.set_consent("acme", "p4", "ads", "granted", "ana", None)
+        .unwrap();
+    let evaluated = c.evaluate_segment("acme", "pune").unwrap();
+    let ran = c.sync_following("acme", "pune", &evaluated, "ana", "manual-pune-1");
+    assert!(
+        ran.len() == 1 && ran[0].name == "follows" && ran[0].error.is_none(),
+        "{ran:?}"
+    );
+    assert_eq!(syncs(&mut c, "follows"), 2);
+    c.sync_following("acme", "pune", &evaluated, "ana", "manual-pune-1");
+    assert_eq!(syncs(&mut c, "follows"), 2, "the same key syncs once");
+    let quiet = c.evaluate_segment("acme", "pune").unwrap();
+    let none = c.sync_following("acme", "pune", &quiet, "ana", "manual-pune-2");
+    assert_eq!(none, vec![], "nothing moved, nothing synced");
+    assert_eq!(syncs(&mut c, "stays"), 0);
     drop(c);
     raw(&url)
         .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
