@@ -276,6 +276,22 @@ impl Control {
                 }),
             ));
         }
+        // A column added, dropped or retyped on a catalogued dataset, until someone reviews it (E31-2).
+        for c in self.schema_changes(false)?.into_iter().take(20) {
+            let at = c["seen_at"]
+                .as_str()
+                .and_then(|t| t.parse::<DateTime<Utc>>().ok())
+                .unwrap_or_else(Utc::now);
+            let (kind, column, dataset) = (&c["kind"], &c["column"], &c["dataset"]);
+            items.push((
+                at,
+                json!({
+                    "kind": "schema_change", "level": "warning", "at": at.to_rfc3339(),
+                    "text": format!("{dataset}: column {column} {kind}"),
+                    "dataset": dataset, "change": kind, "column": column, "id": c["id"],
+                }),
+            ));
+        }
         Ok(items)
     }
 }

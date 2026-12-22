@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 201] = [
+pub const ROUTES: [Route; 203] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -657,6 +657,13 @@ pub const ROUTES: [Route; 201] = [
         Permission::SourceManage,
         Some("tracking.remove"),
     ),
+    route("get", "/v1/schema-changes", Permission::Read, None),
+    route(
+        "post",
+        "/v1/schema-changes/{id}/dismiss",
+        Permission::SourceManage,
+        Some("schema.dismiss"),
+    ),
     route("get", "/v1/retention", Permission::Audit, None),
     route("get", "/v1/privacy-report", Permission::Audit, None),
     route(
@@ -1226,6 +1233,11 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route(
             "/v1/tracking-plan/events/{event}/remove",
             post(remove_tracked_event),
+        )
+        .route("/v1/schema-changes", get(list_schema_changes))
+        .route(
+            "/v1/schema-changes/{id}/dismiss",
+            post(dismiss_schema_change),
         )
         .route("/v1/retention", get(get_retention))
         .route("/v1/privacy-report", get(privacy_report))
@@ -6171,6 +6183,28 @@ async fn privacy_report(
     })
     .await?;
     Ok(ok(out))
+}
+
+async fn list_schema_changes(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let all = params.days == Some(0);
+    let changes = with_control(&state, move |c| c.schema_changes(all)).await?;
+    Ok(ok(Value::Array(changes)))
+}
+
+async fn dismiss_schema_change(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let me = principal.subject;
+    with_control(&state, move |c| c.dismiss_schema_change(id, &me)).await?;
+    Ok(with_detail(
+        ok(json!({ "dismissed": id })),
+        format!("schema change {id}"),
+    ))
 }
 
 async fn get_tracking_plan(
