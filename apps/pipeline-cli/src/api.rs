@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 205] = [
+pub const ROUTES: [Route; 211] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -657,6 +657,22 @@ pub const ROUTES: [Route; 205] = [
         Permission::SourceManage,
         Some("tracking.remove"),
     ),
+    route("get", "/v1/groups", Permission::Read, None),
+    route(
+        "put",
+        "/v1/groups/{kind}",
+        Permission::SourceManage,
+        Some("group.set"),
+    ),
+    route(
+        "post",
+        "/v1/groups/{kind}/remove",
+        Permission::SourceManage,
+        Some("group.remove"),
+    ),
+    route("get", "/v1/groups/{kind}/keys", Permission::Read, None),
+    route("get", "/v1/groups/{kind}/members", Permission::Read, None),
+    route("get", "/v1/customers/{id}/groups", Permission::Read, None),
     route("get", "/v1/config/export", Permission::SourceManage, None),
     route(
         "post",
@@ -1241,6 +1257,12 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
             "/v1/tracking-plan/events/{event}/remove",
             post(remove_tracked_event),
         )
+        .route("/v1/groups", get(list_group_kinds))
+        .route("/v1/groups/{kind}", put(put_group_kind))
+        .route("/v1/groups/{kind}/remove", post(remove_group_kind))
+        .route("/v1/groups/{kind}/keys", get(list_groups))
+        .route("/v1/groups/{kind}/members", get(group_members))
+        .route("/v1/customers/{id}/groups", get(customer_groups))
         .route("/v1/config/export", get(export_config))
         .route("/v1/config/apply", post(apply_config))
         .route("/v1/schema-changes", get(list_schema_changes))
@@ -1879,6 +1901,8 @@ struct CustomerParams {
     purpose: Option<String>,
     /// The attributes a change feed keeps, comma separated.
     fields: Option<String>,
+    /// The group key whose members are listed (E33-1).
+    key: Option<String>,
 }
 
 fn workspace(param: Option<String>) -> String {
@@ -6192,6 +6216,90 @@ async fn privacy_report(
     })
     .await?;
     Ok(ok(out))
+}
+
+async fn list_group_kinds(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let kinds = with_control(&state, move |c| c.group_kinds(&workspace)).await?;
+    Ok(ok(Value::Array(kinds)))
+}
+
+async fn put_group_kind(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(kind): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-GRP-001")?;
+    let attribute = document
+        .get("attribute")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let detail = format!("{workspace}: {kind} grouped by {attribute}");
+    let out = json!({ "kind": kind, "attribute": attribute });
+    with_control(&state, move |c| {
+        c.put_group_kind(&workspace, &kind, &attribute, &me)
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn remove_group_kind(
+    State(state): State<Shared>,
+    Path(kind): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: {kind} grouping removed");
+    let k = kind.clone();
+    let removed = with_control(&state, move |c| c.remove_group_kind(&workspace, &k)).await?;
+    Ok(with_detail(
+        ok(json!({ "kind": kind, "removed": removed })),
+        detail,
+    ))
+}
+
+async fn list_groups(
+    State(state): State<Shared>,
+    Path(kind): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(100);
+    let groups = with_control(&state, move |c| c.groups(&workspace, &kind, limit)).await?;
+    Ok(ok(Value::Array(groups)))
+}
+
+async fn group_members(
+    State(state): State<Shared>,
+    Path(kind): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(100);
+    let key = params.key.unwrap_or_default();
+    let ids = with_control(&state, move |c| {
+        c.group_members(&workspace, &kind, &key, limit)
+    })
+    .await?;
+    Ok(ok(json!({ "members": ids })))
+}
+
+async fn customer_groups(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let groups = with_control(&state, move |c| c.groups_of(&workspace, &id)).await?;
+    Ok(ok(Value::Array(groups)))
 }
 
 async fn export_config(
