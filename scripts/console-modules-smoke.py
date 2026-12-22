@@ -159,7 +159,7 @@ def main():
                                ("sources", "Data Sources"), ("ingestion", "Data Ingestion"),
                                ("quality", "Data Quality"), ("identity", "Identity Resolution"),
                                ("model", "Data Model"), ("exports", "Exports"),
-                               ("erasures", "Erasures"), ("requests", "Requests"), ("contracts", "Data Contracts"), ("privacy", "Privacy"), ("pipelines", "Pipelines"),
+                               ("erasures", "Erasures"), ("requests", "Requests"), ("contracts", "Data Contracts"), ("groups", "Groups"), ("privacy", "Privacy"), ("pipelines", "Pipelines"),
                                ("datasets", "Datasets"), ("runs", "Runs"), ("traits", "Traits"),
                                ("vector", "Vector Sync")]:
             open_page(route, "#view h1, #view .error")
@@ -477,6 +477,23 @@ def main():
         page.wait_for_timeout(800)
         page.locator("#volume-floors").wait_for(timeout=15000)
         check(True, "contracts: volume floors listed")
+
+        # Groups (E33-2): set the grouping attribute, see the group and its members, and a person's group.
+        open_page("groups", "#group-kinds")
+        page.fill("#group-kinds input[aria-label='Attribute for household']", "city")
+        page.locator("#group-kinds tr", has_text="household").locator("button:has-text('Save')").click()
+        page.locator("#group-kinds tr", has_text="household").get_by_text("groups,").wait_for(timeout=15000)
+        open_page("groups/household", "#group-list")
+        page.locator("#group-list td", has_text="Pune").first.wait_for(timeout=15000)
+        page.locator("#group-list a", has_text="Pune").first.click()
+        page.locator("#group-members a", has_text="smoke1").first.wait_for(timeout=15000)
+        check("findme@smoke.test" not in view.inner_text(), "groups: members listed by id only")
+        open_page("customer/smoke1", "#view h1, #view .error")
+        page.get_by_role("tab", name="Groups").click()
+        page.locator("#view td", has_text="Pune").first.wait_for(timeout=15000)
+        check(True, "groups: a person's group is shown in Customer 360")
+        page.click("#view a:has-text('Pune')")
+        page.locator("#group-members").wait_for(timeout=15000)
 
         # Data Quality: the profile panel names the attributes.
         open_page("quality", "h3:text-is('What the attributes hold')")

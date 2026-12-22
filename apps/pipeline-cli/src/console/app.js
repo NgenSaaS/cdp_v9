@@ -617,7 +617,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 const REVEAL_SECONDS = 60;
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Data Contracts', '#/contracts', 'quality', 'viewer'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Data Contracts', '#/contracts', 'quality', 'viewer'], ['Groups', '#/groups', 'data', 'viewer'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -1308,7 +1308,12 @@ async function customer360(id) {
       engineer ? h('div', { class: 'row' }, name, h('button', { onclick: () => set(name.value.trim(), 'granted') }, 'Record a grant'), msg) : null,
       h('div', { class: 'pn' }, h('h3', {}, 'History'), table(['When', 'Purpose', 'Status', 'By', 'Why'], c.history.map((x) => ({ cells: [when(x.at), x.purpose, x.status, x.actor, x.reason || ''] })))));
   };
-  const TABS = { Profile: profileTab, Timeline: timelineTab, Identity: identityTab, Consent: consentTab };
+  const groupsTab = async () => {
+    const gs = await get(ws(base + '/groups'));
+    return gs.length ? table(['Kind', 'Grouped by', 'Group', 'People in it'], gs.map((g) => ({ cells: [g.kind, g.attribute, h('a', { href: '#/groups/' + g.kind + '?key=' + encodeURIComponent(g.key) }, g.key), n(g.size)] })))
+      : h('div', { class: 'empty' }, 'Not in any account or household. Set one up under Groups, or this person has no value for it.');
+  };
+  const TABS = { Profile: profileTab, Timeline: timelineTab, Identity: identityTab, Consent: consentTab, Groups: groupsTab };
   for (const name of Object.keys(TABS)) {
     const b = h('button', { role: 'tab', 'aria-selected': 'false', onclick: () => show(name) }, name);
     tabs[name] = b; bar.append(b);
@@ -2804,6 +2809,42 @@ async function privacyView() {
       r.retention.runs.length ? table(['When', 'Class', 'Cutoff', 'Removed', 'By'], r.retention.runs.slice(0, 10).map((x) => ({ cells: [when(x.at), x.class + (x.dry_run ? ' (count only)' : ''), when(x.cutoff), n(x.removed), x.actor] }))) : '')));
 }
 
+// Accounts and households (E33-2): which attribute groups people, the groups, and who is in one.
+async function groupsView(kind) {
+  const eng = can('engineer');
+  const msg = h('div', { id: 'groups-msg' });
+  const fail = (e) => msg.replaceChildren(h('div', { class: 'error' }, e.message));
+  const kinds = await get(ws('/v1/groups'));
+  const query = new URLSearchParams((location.hash.split('?')[1] || ''));
+  const key = query.get('key');
+  const setup = ['account', 'household'].map((k) => {
+    const cur = kinds.find((x) => x.kind === k);
+    const input = h('input', { type: 'text', 'aria-label': 'Attribute for ' + k, value: cur ? cur.attribute : '', placeholder: 'x_company', style: 'width:12em' });
+    const save = h('button', { type: 'button', onclick: async () => {
+      try { await call('PUT', ws('/v1/groups/' + k), JSON.stringify({ attribute: input.value.trim() })); route(); } catch (e) { fail(e); }
+    } }, 'Save');
+    const off = h('button', { type: 'button', onclick: async () => { try { await post(ws('/v1/groups/' + k + '/remove'), ''); route(); } catch (e) { fail(e); } } }, 'Stop grouping');
+    return { cells: [h('a', { href: '#/groups/' + k }, k), cur ? n(cur.groups) + ' groups, ' + n(cur.people) + ' people' : 'not set',
+      eng ? h('span', { class: 'row' }, input, save, cur ? off : '') : (cur ? cur.attribute : '')] };
+  });
+  const parts = [h('h1', {}, 'Groups'),
+    h('p', { class: 'lead' }, 'People grouped above the person: an account (the contacts of one company) or a household. A group is read from an open attribute of the profiles, so a person who changes company moves group at once. Personal attributes cannot be used.'),
+    msg,
+    h('div', { class: 'pn', id: 'group-kinds' }, h('h3', {}, 'Kinds'), h('div', { class: 'pb' }, table(['Kind', 'Now', 'Grouped by'], setup)))];
+  if (kind && kinds.some((x) => x.kind === kind)) {
+    if (key) {
+      const m = await get(ws('/v1/groups/' + kind + '/members?key=' + encodeURIComponent(key) + '&limit=200'));
+      parts.push(h('div', { class: 'pn', id: 'group-members' }, h('h3', {}, kind + ': ' + key), h('div', { class: 'pb' },
+        m.members.length ? table(['Customer'], m.members.map((id) => ({ cells: [h('a', { href: '#/customer/' + encodeURIComponent(id) }, id)] }))) : h('div', { class: 'empty' }, 'Nobody.'))));
+    } else {
+      const g = await get(ws('/v1/groups/' + kind + '/keys?limit=100'));
+      parts.push(h('div', { class: 'pn', id: 'group-list' }, h('h3', {}, 'Largest ' + kind + ' groups'), h('div', { class: 'pb' },
+        g.length ? table(['Group', 'People'], g.map((x) => ({ cells: [h('a', { href: '#/groups/' + kind + '?key=' + encodeURIComponent(x.key) }, x.key), n(x.size)] }))) : h('div', { class: 'empty' }, 'No group has a member yet.'))));
+    }
+  }
+  view.replaceChildren(...parts);
+}
+
 // Data contracts (E31-4): the tracking plan, schema changes on datasets, and the volume floor of each source.
 async function contractsView() {
   const [plan, changes, health] = await Promise.all([get(ws('/v1/tracking-plan')), get('/v1/schema-changes'), get(ws('/v1/sources/health'))]);
@@ -2961,7 +3002,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('?')[0].split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'contracts' ? '#/contracts' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'contracts' ? '#/contracts' : parts[0] === 'groups' ? '#/groups' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   approvalsBadge();
   loading();
@@ -2987,6 +3028,7 @@ async function route() {
     else if (parts[0] === 'identity') { crumbs(['Data management', '#/sources'], ['Identity Resolution']); await identityView(); }
     else if (parts[0] === 'approvals') { crumbs(['Workspace', '#/'], ['Approvals']); await approvalsView(); }
     else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
+    else if (parts[0] === 'groups') { crumbs(['Data management', '#/sources'], ['Groups']); await groupsView(parts[1] || null); }
     else if (parts[0] === 'contracts') { crumbs(['Data management', '#/sources'], ['Data Contracts']); await contractsView(); }
     else if (parts[0] === 'privacy') { crumbs(['Data management', '#/sources'], ['Privacy']); await privacyView(); }
     else if (parts[0] === 'requests') { crumbs(['Data management', '#/sources'], ['Requests']); await requestsView(); }
