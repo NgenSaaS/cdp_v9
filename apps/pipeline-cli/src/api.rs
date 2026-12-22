@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 196] = [
+pub const ROUTES: [Route; 197] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -253,6 +253,12 @@ pub const ROUTES: [Route; 196] = [
         "/v1/sources/{name}/freshness",
         Permission::SourceManage,
         Some("source.freshness"),
+    ),
+    route(
+        "put",
+        "/v1/sources/{name}/volume",
+        Permission::SourceManage,
+        Some("source.volume"),
     ),
     route(
         "post",
@@ -1077,6 +1083,7 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route("/v1/sources/health", get(sources_health))
         .route("/v1/sources/{name}/impact", get(source_impact))
         .route("/v1/sources/{name}/freshness", put(set_freshness))
+        .route("/v1/sources/{name}/volume", put(set_volume))
         .route("/v1/sources/{name}/pause", post(pause_source))
         .route("/v1/sources/{name}/resume", post(resume_source))
         .route("/v1/sources/{name}/test", post(test_source))
@@ -2669,6 +2676,39 @@ async fn set_freshness(
     let detail = format!("{workspace}/{name}: {hours:?}");
     let done = with_control(&state, move |c| {
         c.set_freshness_sla(&workspace, &name, hours)
+    })
+    .await?;
+    Ok(with_detail(ok(done), detail))
+}
+
+/// Sets or clears the volume floor of a source (E31-1).
+async fn set_volume(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-DSRC-001")?;
+    let percent = match document.get("min_percent") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .and_then(|p| i32::try_from(p).ok())
+                .ok_or_else(|| {
+                    ApiError::from(
+                        Diagnostic::invalid(
+                            "volume",
+                            "min_percent: a whole number 0-100, or null for the default",
+                        )
+                        .with_code("PLAT-DSRC-001"),
+                    )
+                })?,
+        ),
+    };
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}/{name}: {percent:?}");
+    let done = with_control(&state, move |c| {
+        c.set_volume_floor(&workspace, &name, percent)
     })
     .await?;
     Ok(with_detail(ok(done), detail))

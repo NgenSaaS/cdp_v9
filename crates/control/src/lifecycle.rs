@@ -59,6 +59,9 @@ pub fn state(
     }
 }
 
+/// A run below this percent of the recent average is flagged, unless the source sets its own.
+pub const DEFAULT_VOLUME_FLOOR: i32 = 50;
+
 impl Control {
     /// Sets how many hours a source may go without data before it counts as
     /// late, or clears it (the default is 24).
@@ -95,6 +98,87 @@ impl Control {
         Ok(
             json!({ "source": name, "freshness_sla_hours": hours.map_or(STALE_AFTER_HOURS, i64::from), "custom": hours.is_some() }),
         )
+    }
+
+    /// Sets the volume floor of a source: the percent of its recent average a run must land to
+    /// count as normal (default 50), 0 to turn the check off, or null for the default.
+    ///
+    /// # Errors
+    /// `PLAT-DSRC-001` for a bad name or a value outside 0 to 100; `PLAT-CTL-003` for no such source.
+    pub fn set_volume_floor(
+        &mut self,
+        workspace: &str,
+        name: &str,
+        percent: Option<i32>,
+    ) -> Result<Value, Diagnostic> {
+        if !valid_workspace(workspace) || !valid_name(name) {
+            return Err(bad(
+                "workspace and source: lower-case letters, digits, '-' or '_'",
+            ));
+        }
+        if percent.is_some_and(|p| !(0..=100).contains(&p)) {
+            return Err(bad(
+                "min_percent: 0 to 100 (0 turns the check off), or null for the default of 50",
+            ));
+        }
+        self.scope(workspace)?;
+        let s = self.s().to_owned();
+        let changed = self
+            .client
+            .execute(
+                &format!("UPDATE {s}.data_sources SET volume_min_percent = $3, updated_at = now() WHERE workspace = $1 AND name = $2"),
+                &[&workspace, &name, &percent],
+            )
+            .map_err(|e| db_error("set volume floor", &e))?;
+        if changed == 0 {
+            return Err(missing(name));
+        }
+        Ok(
+            json!({ "source": name, "volume_min_percent": percent.unwrap_or(DEFAULT_VOLUME_FLOOR), "custom": percent.is_some() }),
+        )
+    }
+
+    /// The volume check of one source: the latest successful run against the average of the runs
+    /// before it (up to seven, at least three).
+    fn volume_of(&mut self, workspace: &str, name: &str) -> Result<Value, Diagnostic> {
+        let s = self.s().to_owned();
+        let db = |e: postgres::Error| db_error("check volume", &e);
+        let floor: Option<i32> = self
+            .client
+            .query_opt(
+                &format!("SELECT volume_min_percent FROM {s}.data_sources WHERE workspace = $1 AND name = $2"),
+                &[&workspace, &name],
+            )
+            .map_err(db)?
+            .and_then(|r| r.get(0));
+        let floor = floor.unwrap_or(DEFAULT_VOLUME_FLOOR);
+        let rows: Vec<i64> = self
+            .client
+            .query(
+                &format!("SELECT rows_written FROM {s}.jobs WHERE pipeline = $1 AND state = 'succeeded' AND rows_written IS NOT NULL ORDER BY finished_at DESC NULLS LAST LIMIT 8"),
+                &[&format!("ingest-{workspace}-{name}")],
+            )
+            .map_err(db)?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let (Some(latest), prior) = (rows.first().copied(), rows.get(1..).unwrap_or(&[])) else {
+            return Ok(json!({"checked": false, "floor_percent": floor}));
+        };
+        if prior.len() < 3 || floor == 0 {
+            return Ok(json!({"checked": false, "floor_percent": floor, "latest": latest}));
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let average = prior.iter().sum::<i64>() as f64 / prior.len() as f64;
+        if average <= 0.0 {
+            return Ok(json!({"checked": false, "floor_percent": floor, "latest": latest}));
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let percent = latest as f64 * 100.0 / average;
+        Ok(json!({
+            "checked": true, "latest": latest, "average": average.round(), "percent": percent.round(),
+            "floor_percent": floor, "breached": percent < f64::from(floor),
+        }))
     }
 
     /// Refuses work on a paused source.
@@ -332,6 +416,7 @@ impl Control {
                 "open_failed_records": open_rejects,
                 "last_test": src.last_test.as_ref().map(|t| json!({"at": t["at"], "ok": t["ok"]})),
                 "stale_after_hours": sla_hours,
+                "volume": self.volume_of(workspace, &src.name)?,
             }));
         }
         Ok(out)

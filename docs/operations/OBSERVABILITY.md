@@ -64,3 +64,13 @@ export OTEL_EXPORTER_OTLP_HEADERS=x-api-key=…                 # if the collect
 
 - `deploy/monitoring/alerts.yaml`: Prometheus rules. Each alert's `runbook_url` opens its section of the [runbooks](../runbooks/ON_CALL.md). A test checks that every alert and dashboard query uses only metrics the platform exports, and that every runbook link resolves.
 - `deploy/monitoring/grafana/cdp-pipelines.json`: the *CDP pipelines* dashboard. Import it and choose the Prometheus data source. It shows the control plane, runs by outcome, rows and bytes per second, p95 duration, freshness, checkpoint age and schedules, filterable by pipeline.
+
+## Volume checks (E31-1)
+
+Each source with a pipeline compares its latest successful run's row count with the average of the
+runs before it (up to seven, at least three). A run below the source's floor, 50 percent by default, shows
+as `volume.breached` in `GET /v1/sources/health` and as a `volume_drop` line in the activity feed. The
+feed is what the activity webhook and email digests send, so the alert reaches people outside the
+console. Set the floor with `PUT /v1/sources/{name}/volume` `{"min_percent": 30}`; `0` turns the check
+off and `null` restores the default. The line holds counts only. A source fed only through the events
+API has no pipeline runs, so it has no volume check.

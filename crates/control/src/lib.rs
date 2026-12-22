@@ -1480,6 +1480,11 @@ CREATE POLICY workspace_isolation ON {s}.retention_runs
     USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // A per-source volume floor: a run that lands less than this percent of the recent average is flagged (E31-1).
+    r"
+ALTER TABLE {s}.data_sources ADD COLUMN volume_min_percent integer
+    CHECK (volume_min_percent IS NULL OR volume_min_percent BETWEEN 0 AND 100);
+",
 ];
 
 impl Control {
