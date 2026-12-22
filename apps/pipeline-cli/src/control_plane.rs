@@ -434,6 +434,38 @@ fn run_due_erasures(control: &mut control::Control) {
     }
 }
 
+/// Retention policies (E30-5): each workspace's policies run about once a day, with the counts
+/// recorded and the run audited.
+fn run_retention_policies(control: &mut control::Control) {
+    let runs = match control.run_scheduled_retention(Utc::now()) {
+        Ok(runs) => runs,
+        Err(error) => {
+            eprintln!("warning: could not run retention policies: {error}");
+            return;
+        }
+    };
+    for (workspace, result) in runs {
+        let resource = format!("{workspace}/retention");
+        let (outcome, detail) = match result {
+            Ok(n) => (AuditOutcome::Succeeded, format!("removed {n}")),
+            Err(reason) => (AuditOutcome::Failed, reason),
+        };
+        eprintln!("retention {resource}: {detail}");
+        let entry = AuditEntry {
+            actor: "scheduler".to_owned(),
+            role: None,
+            action: "retention.run_scheduled".to_owned(),
+            resource: resource.clone(),
+            outcome,
+            detail: Some(detail),
+            source: "scheduler".to_owned(),
+        };
+        if let Err(error) = control.audit(&entry) {
+            eprintln!("warning: {resource} was not audited: {error}");
+        }
+    }
+}
+
 /// Archive policy (E16-4): with `CDP_ARCHIVE_DIR` and `CDP_ARCHIVE_AFTER_DAYS` set, whole days
 /// older than that move to Parquet files, for every workspace.
 fn archive_by_policy(control: &mut control::Control) {
@@ -565,6 +597,7 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             eprintln!("warning: could not prune rate buckets: {error}");
         }
         run_due_erasures(&mut control);
+        run_retention_policies(&mut control);
         deliver_activity(&mut control);
         match control.recover_exports() {
             Ok(again) => {

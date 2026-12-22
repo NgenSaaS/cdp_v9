@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 191] = [
+pub const ROUTES: [Route; 195] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -632,6 +632,25 @@ pub const ROUTES: [Route; 191] = [
         Permission::Erase,
         Some("customer.erase_schedule"),
     ),
+    route("get", "/v1/retention", Permission::Audit, None),
+    route(
+        "put",
+        "/v1/retention/{class}",
+        Permission::Erase,
+        Some("retention.set"),
+    ),
+    route(
+        "post",
+        "/v1/retention/{class}/clear",
+        Permission::Erase,
+        Some("retention.clear"),
+    ),
+    route(
+        "post",
+        "/v1/retention/run",
+        Permission::Erase,
+        Some("retention.run"),
+    ),
     route("get", "/v1/erasure-requests", Permission::Audit, None),
     route(
         "post",
@@ -1174,6 +1193,10 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route("/v1/customers/erase-bulk", post(erase_customers))
         .route("/v1/erasures", get(list_erasures))
         .route("/v1/customers/{id}/erase/schedule", post(schedule_erasure))
+        .route("/v1/retention", get(get_retention))
+        .route("/v1/retention/run", post(run_retention))
+        .route("/v1/retention/{class}", put(set_retention))
+        .route("/v1/retention/{class}/clear", post(clear_retention))
         .route("/v1/erasure-requests", get(list_erasure_requests))
         .route(
             "/v1/subject-requests",
@@ -6065,6 +6088,83 @@ async fn subject_access_file(
     .await?;
     let detail = format!("{workspace}: request {id} checksum {}", out["checksum"]);
     Ok(with_detail(ok(out), detail))
+}
+
+async fn get_retention(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(50);
+    let out = with_control(&state, move |c| c.retention(&workspace, limit)).await?;
+    Ok(ok(out))
+}
+
+async fn set_retention(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(class): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-RET-001")?;
+    let days = d.get("days").and_then(Value::as_i64).unwrap_or(0);
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let (ws, cl) = (workspace.clone(), class.clone());
+    with_control(&state, move |c| {
+        c.set_retention(&ws, &cl, days, &me, chrono::Utc::now())
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({ "class": class, "days": days })),
+        format!("{workspace}: {class} kept {days} days"),
+    ))
+}
+
+async fn clear_retention(
+    State(state): State<Shared>,
+    Path(class): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let (ws, cl) = (workspace.clone(), class.clone());
+    with_control(&state, move |c| c.clear_retention(&ws, &cl)).await?;
+    Ok(with_detail(
+        ok(json!({ "cleared": class })),
+        format!("{workspace}: {class} kept without limit"),
+    ))
+}
+
+async fn run_retention(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let dry_run = if body.trim().is_empty() {
+        true
+    } else {
+        body_json(&body, "PLAT-RET-001")?
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    };
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    let out = with_control(&state, move |c| {
+        c.run_retention(&ws, dry_run, "manual", &me, chrono::Utc::now())
+    })
+    .await?;
+    let total: i64 = out.iter().filter_map(|x| x["removed"].as_i64()).sum();
+    Ok(with_detail(
+        ok(json!({ "dry_run": dry_run, "classes": out, "removed": total })),
+        format!(
+            "{workspace}: {} {total}",
+            if dry_run { "would remove" } else { "removed" }
+        ),
+    ))
 }
 
 async fn list_erasures(

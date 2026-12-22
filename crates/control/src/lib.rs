@@ -61,6 +61,7 @@ pub mod query;
 pub mod queue;
 pub mod refresh;
 pub mod registry;
+pub mod retention;
 pub mod rule_expr;
 pub mod rules;
 pub mod runs;
@@ -1443,6 +1444,39 @@ ALTER TABLE {s}.subject_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE {s}.subject_requests FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.subject_requests
     USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Retention policies per data class and a record of what each run removed (E30-5).
+    r"
+CREATE TABLE {s}.retention_policies (
+    workspace text NOT NULL,
+    class text NOT NULL,
+    days integer NOT NULL CHECK (days BETWEEN 1 AND 3650),
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, class)
+);
+CREATE TABLE {s}.retention_runs (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    class text NOT NULL,
+    at timestamptz NOT NULL,
+    cutoff timestamptz NOT NULL,
+    removed bigint NOT NULL,
+    dry_run boolean NOT NULL,
+    trigger text NOT NULL CHECK (trigger IN ('manual', 'schedule')),
+    actor text NOT NULL
+);
+CREATE INDEX retention_runs_workspace ON {s}.retention_runs (workspace, id DESC);
+ALTER TABLE {s}.retention_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.retention_policies FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.retention_policies
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
+ALTER TABLE {s}.retention_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.retention_runs FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.retention_runs
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];

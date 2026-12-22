@@ -304,6 +304,7 @@ STATUS = {
     "E30-2": ("done", "Access file of an approved access request: profile, consent and history, identity, source records, segments, audiences and the newest 1000 events, returned once; only its SHA-256 is kept and the request closes as done. Customer id cleared on the request."),
     "E30-3": ("partial", "Days left and overdue per request, and open and overdue totals, in GET /v1/subject-requests. Not yet on the Overview page or in metrics."),
     "E30-4": ("done", "Requests page (#/requests, admin) under Data Management: open and overdue counts, a form to take in an access or erasure request, a list with state, days left or overdue, hash of the customer (never the id), approve, reject, cancel, build the access file (shown once with its checksum and a download link). Checked in headless Chrome in CI: take in, approve, build, erasure queued and cancelled, customer id never shown."),
+    "E30-5": ("done", "Retention policies per data class (events, failed rows and rejected stream messages, ingestion warnings, profile and quality snapshots): PUT /v1/retention/{class} (1-3650 days, admin), POST /v1/retention/run (dry run by default), scheduler runs each workspace about daily and audits it; every run records one line per class with the cutoff and rows removed, never values. Migration 62. Append-only records (audit, consent history, identity decisions, versions) are not offered. Limits: archived Parquet files are not touched; one delete statement per table; no console page yet."),
 }
 
 def totals():
