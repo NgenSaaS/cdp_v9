@@ -303,6 +303,7 @@ STATUS = {
     "E30-1": ("done", "Requests for access or erasure (POST /v1/subject-requests): reason required, due in 30 days by default (1-90), one open request per person and kind, approve or reject by admin, a second person where CDP_REQUIRE_SECOND_APPROVER is on, cancel; an approved erasure queues the scheduled erasure with a one-day wait and cancelling the request cancels it. Migration 61, table subject_requests."),
     "E30-2": ("done", "Access file of an approved access request: profile, consent and history, identity, source records, segments, audiences and the newest 1000 events, returned once; only its SHA-256 is kept and the request closes as done. Customer id cleared on the request."),
     "E30-3": ("partial", "Days left and overdue per request, and open and overdue totals, in GET /v1/subject-requests. Not yet on the Overview page or in metrics."),
+    "E30-4": ("done", "Requests page (#/requests, admin) under Data Management: open and overdue counts, a form to take in an access or erasure request, a list with state, days left or overdue, hash of the customer (never the id), approve, reject, cancel, build the access file (shown once with its checksum and a download link). Checked in headless Chrome in CI: take in, approve, build, erasure queued and cancelled, customer id never shown."),
 }
 
 def totals():

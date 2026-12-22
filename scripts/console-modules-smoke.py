@@ -159,7 +159,7 @@ def main():
                                ("sources", "Data Sources"), ("ingestion", "Data Ingestion"),
                                ("quality", "Data Quality"), ("identity", "Identity Resolution"),
                                ("model", "Data Model"), ("exports", "Exports"),
-                               ("erasures", "Erasures"), ("pipelines", "Pipelines"),
+                               ("erasures", "Erasures"), ("requests", "Requests"), ("pipelines", "Pipelines"),
                                ("datasets", "Datasets"), ("runs", "Runs"), ("traits", "Traits"),
                                ("vector", "Vector Sync")]:
             open_page(route, "#view h1, #view .error")
@@ -411,6 +411,34 @@ def main():
         page.click("#erasure-requests button:has-text('Cancel')")
         page.locator("#erasure-requests td", has_text="cancelled").first.wait_for(timeout=15000)
         check(api("GET", f"/v1/customers/sched-a?workspace={WS}") is not None, "scheduled erasure: cancelled, the customer is still there")
+
+        # Requests (E30-4): take in an access request, approve it, build the file; an erasure request is
+        # queued on approval; the list never shows the customer id.
+        api("POST", f"/v1/customers/batch?workspace={WS}", {"profiles": [{"id": "dsr-a", "attributes": {"city": "Bergen"}}, {"id": "dsr-b", "attributes": {"city": "Tromso"}}]})
+        open_page("requests", "#new-request")
+        page.select_option("#new-request select", "access")
+        page.fill("#new-request input[aria-label='Customer id']", "dsr-a")
+        page.fill("#new-request input[aria-label='Reason']", "console smoke access request")
+        page.click("#new-request button:has-text('Take in request')")
+        page.locator("#view tbody tr", has_text="access").first.wait_for(timeout=15000)
+        check("dsr-a" not in view.inner_text() and " d left" in view.inner_text(), "requests: listed with days left, customer id not shown")
+        page.click("#view tbody tr:has-text('access') button:has-text('Approve')")
+        page.locator("#view tbody tr", has_text="approved").first.wait_for(timeout=15000)
+        page.click("button:has-text('Build access file')")
+        page.locator("#access-file-out").wait_for(timeout=15000)
+        check("Checksum (SHA-256)" in page.locator("#access-file-out").inner_text(), "requests: access file built, checksum shown")
+        open_page("requests", "#new-request")
+        page.locator("#view tbody tr", has_text="done").first.wait_for(timeout=15000)
+        page.select_option("#new-request select", "erasure")
+        page.fill("#new-request input[aria-label='Customer id']", "dsr-b")
+        page.fill("#new-request input[aria-label='Reason']", "console smoke erasure request")
+        page.click("#new-request button:has-text('Take in request')")
+        page.locator("#view tbody tr", has_text="erasure").first.wait_for(timeout=15000)
+        page.click("#view tbody tr:has-text('erasure') button:has-text('Approve')")
+        page.locator("#view tbody tr", has_text="erasure pending").first.wait_for(timeout=15000)
+        check(api("GET", f"/v1/customers/dsr-b?workspace={WS}") is not None, "requests: an approved erasure waits, the customer is still there")
+        page.click("#view tbody tr:has-text('erasure') button:has-text('Cancel')")
+        page.locator("#view tbody tr", has_text="cancelled").first.wait_for(timeout=15000)
 
         # Data Quality: the profile panel names the attributes.
         open_page("quality", "h3:text-is('What the attributes hold')")

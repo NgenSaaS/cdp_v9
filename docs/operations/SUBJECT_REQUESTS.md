@@ -32,3 +32,11 @@ a hash.
 
 What this does not do yet: it does not check the identity of the person asking (a reviewer does,
 and says so in the note), and it does not find a person across workspaces.
+
+## Console
+
+The Requests page (Data Management, admin) shows the open and overdue counts, a form to take in a
+request, and the list with each request's state, days left (or days overdue), the customer's hash
+and, once finished, the first characters of the evidence checksum. Approve, reject and cancel are
+buttons on the row. "Build access file" shows the file's checksum and a download link once; leave
+the page and the file is gone, so download it first.
