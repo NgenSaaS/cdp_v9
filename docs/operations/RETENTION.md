@@ -31,3 +31,12 @@ They are append-only records and the platform does not delete them.
   intend to keep in files too.
 - **Large deletes.** A run deletes in one statement per table. For a very large backlog, set the
   policy long first and shorten it in steps.
+
+## The Privacy page
+
+The Privacy page (Data Management, admin) shows the privacy report and the retention policies:
+consent by purpose and channel, withdrawals over 7, 30, 90 or 365 days, requests by state with the
+overdue count, erasures in the period, and each retention class with its policy and last run. An
+admin can set or clear a policy, count what a run would remove, and run now. `GET
+/v1/privacy-report?days=30` gives the same report; it holds counts only. The Overview page shows
+how many requests are open and how many are overdue.

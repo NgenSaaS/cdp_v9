@@ -48,6 +48,8 @@ impl Control {
             runs.get(4),
             runs.get(5),
         );
+        let (requests_open, requests_overdue) =
+            self.open_requests(workspace, chrono::Utc::now())?;
         let step = |id: &str, title: &str, done: bool, href: &str| json!({ "id": id, "title": title, "done": done, "href": href });
         Ok(json!({
             "workspace": workspace,
@@ -58,6 +60,7 @@ impl Control {
             "sources": {
                 "total": sources.len(), "healthy": healthy, "failing": failing, "untested": untested,
             },
+            "privacy": { "requests_open": requests_open, "requests_overdue": requests_overdue },
             "platform": {
                 "pipelines": pipelines,
                 "runs_24h": { "succeeded": ok24, "failed": failed24, "rows_written": rows24 },

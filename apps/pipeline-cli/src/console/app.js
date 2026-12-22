@@ -617,7 +617,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 const REVEAL_SECONDS = 60;
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -1847,7 +1847,8 @@ async function overviewView() {
       kpi('Customer profiles', n(o.customers.profiles), o.customers.profiles ? 'In this workspace' : 'None loaded yet'),
       kpi('Data sources', n(s.total), s.total ? s.healthy + ' healthy · ' + s.failing + ' failing · ' + s.untested + ' untested' : 'None connected', '#/sources'),
       kpi('Runs, last 24 h', n(p.runs_24h.succeeded + p.runs_24h.failed), p.runs_24h.succeeded + ' succeeded · ' + p.runs_24h.failed + ' failed', '#/runs'),
-      kpi('Rows written, last 24 h', n(p.runs_24h.rows_written), p.runs_active + ' run' + (p.runs_active === 1 ? '' : 's') + ' active')),
+      kpi('Rows written, last 24 h', n(p.runs_24h.rows_written), p.runs_active + ' run' + (p.runs_active === 1 ? '' : 's') + ' active'),
+      can('admin') ? kpi('Privacy requests', n(o.privacy.requests_open), o.privacy.requests_overdue ? o.privacy.requests_overdue + ' overdue' : 'None overdue', '#/requests') : null),
     h('div', { class: 'pn', style: 'margin-top:12px' },
       h('h3', {}, 'Set up this workspace (' + done + ' of ' + o.checklist.length + ')'),
       h('div', { class: 'pb' }, o.checklist.map((c) => h('div', { class: 'row' },
@@ -2754,6 +2755,55 @@ async function exportsView() {
   ] }))) : h('div', { class: 'empty' }, 'No exports yet.'));
 }
 
+// Privacy: consent by purpose and channel, withdrawals, requests and retention (E30-5, E30-7).
+async function privacyView() {
+  const days = Number(new URLSearchParams((location.hash.split('?')[1] || '')).get('days')) || 30;
+  const r = await get(ws('/v1/privacy-report?days=' + days));
+  const msg = h('div', { id: 'privacy-msg' });
+  const fail = (e) => msg.replaceChildren(h('div', { class: 'error' }, e.message));
+  const admin = can('admin');
+  const period = h('select', { 'aria-label': 'Period' }, [7, 30, 90, 365].map((d) => h('option', { value: String(d), selected: d === days ? '' : null }, 'Last ' + d + ' days')));
+  period.addEventListener('change', () => { location.hash = '#/privacy?days=' + period.value; });
+  const classRows = r.retention.classes.map((c) => {
+    const input = h('input', { type: 'number', min: '1', max: '3650', 'aria-label': 'Days to keep ' + c.class, value: c.days == null ? '' : String(c.days), placeholder: 'forever', style: 'width:7em' });
+    const save = h('button', { type: 'button', onclick: async () => {
+      try { await call('PUT', ws('/v1/retention/' + c.class), JSON.stringify({ days: Number(input.value) })); route(); } catch (e) { fail(e); }
+    } }, 'Save');
+    const clear = h('button', { type: 'button', onclick: async () => {
+      try { await post(ws('/v1/retention/' + c.class + '/clear'), ''); route(); } catch (e) { fail(e); }
+    } }, 'Keep forever');
+    return { cells: [h('b', {}, c.class), c.label, admin ? h('span', { class: 'row' }, input, save, c.days != null ? clear : '') : (c.days == null ? 'forever' : c.days + ' days'),
+      c.last_run ? when(c.last_run.at) + ' · removed ' + c.last_run.removed : 'never run'] };
+  });
+  const runOut = h('div', { id: 'retention-out' });
+  const run = (dry) => async (e) => {
+    e.target.disabled = true;
+    try {
+      const o = await post(ws('/v1/retention/run'), JSON.stringify({ dry_run: dry }));
+      runOut.replaceChildren(h('div', { class: 'note' }, (dry ? 'Would remove ' : 'Removed ') + o.removed + ' rows' + (o.classes.length ? ': ' + o.classes.map((c) => c.class + ' ' + c.removed).join(', ') : ' (no policy set).')));
+      if (!dry) route();
+    } catch (err) { fail(err); }
+    e.target.disabled = false;
+  };
+  view.replaceChildren(h('h1', {}, 'Privacy'),
+    h('p', { class: 'lead' }, 'Consent by purpose and channel, withdrawals, requests from customers, and how long each kind of data is kept. Counts only: no customer id, value or reason appears here.'),
+    h('div', { class: 'row' }, period, h('a', { href: '#/requests' }, 'Requests (' + r.requests.overdue + ' overdue)')),
+    msg,
+    h('div', { class: 'pn', id: 'consent-report' }, h('h3', {}, 'Consent'), h('div', { class: 'pb' },
+      r.consent.length ? table(['Purpose', 'Channel', 'Granted', 'Withdrawn'], r.consent.map((c) => ({ cells: [c.base, c.channel || 'any', n(c.granted), n(c.withdrawn)] }))) : h('div', { class: 'empty' }, 'No consent recorded yet.'))),
+    h('div', { class: 'pn' }, h('h3', {}, 'Withdrawals, last ' + r.days + ' days'), h('div', { class: 'pb' },
+      r.withdrawals.length ? table(['Purpose', 'Withdrawals'], r.withdrawals.map((w) => ({ cells: [w.purpose, n(w.withdrawals)] }))) : h('div', { class: 'empty' }, 'None.'))),
+    h('div', { class: 'pn' }, h('h3', {}, 'Requests and erasures'), h('div', { class: 'pb' },
+      r.requests.by_state.length ? table(['Kind', 'State', 'Count'], r.requests.by_state.map((x) => ({ cells: [x.kind, x.state, n(x.count)] }))) : h('div', { class: 'empty' }, 'No requests.'),
+      h('p', { class: 'mute' }, n(r.erasures) + ' customer' + (r.erasures === 1 ? '' : 's') + ' erased in this period.'))),
+    h('div', { class: 'pn', id: 'retention' }, h('h3', {}, 'Retention'), h('div', { class: 'pb' },
+      h('p', { class: 'mute' }, 'How long each kind of data is kept. The scheduler removes older rows about once a day; the audit log, consent history and identity decisions are never removed.'),
+      table(['Class', 'Covers', 'Keep for', 'Last run'], classRows),
+      admin ? h('div', { class: 'row' }, h('button', { type: 'button', onclick: run(true) }, 'Count what would go'), h('button', { class: 'primary', type: 'button', onclick: run(false) }, 'Run now')) : '',
+      runOut,
+      r.retention.runs.length ? table(['When', 'Class', 'Cutoff', 'Removed', 'By'], r.retention.runs.slice(0, 10).map((x) => ({ cells: [when(x.at), x.class + (x.dry_run ? ' (count only)' : ''), when(x.cutoff), n(x.removed), x.actor] }))) : '')));
+}
+
 // Requests from the people the data is about: access and erasure, with approval, deadlines and evidence (E30-4).
 async function requestsView() {
   const out = await get(ws('/v1/subject-requests?limit=100'));
@@ -2862,8 +2912,8 @@ async function route() {
   clearTimeout(timer);
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
-  const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const parts = hash.slice(2).split('?')[0].split('/').map(decodeURIComponent);
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   approvalsBadge();
   loading();
@@ -2889,6 +2939,7 @@ async function route() {
     else if (parts[0] === 'identity') { crumbs(['Data management', '#/sources'], ['Identity Resolution']); await identityView(); }
     else if (parts[0] === 'approvals') { crumbs(['Workspace', '#/'], ['Approvals']); await approvalsView(); }
     else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
+    else if (parts[0] === 'privacy') { crumbs(['Data management', '#/sources'], ['Privacy']); await privacyView(); }
     else if (parts[0] === 'requests') { crumbs(['Data management', '#/sources'], ['Requests']); await requestsView(); }
     else if (parts[0] === 'erasures') { crumbs(['Data management', '#/sources'], ['Erasures']); await erasuresView(); }
     else if (parts[0] === 'quality') { crumbs(['Data management', '#/sources'], ['Data Quality']); await qualityView(parts[1]); }

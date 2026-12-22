@@ -159,7 +159,7 @@ def main():
                                ("sources", "Data Sources"), ("ingestion", "Data Ingestion"),
                                ("quality", "Data Quality"), ("identity", "Identity Resolution"),
                                ("model", "Data Model"), ("exports", "Exports"),
-                               ("erasures", "Erasures"), ("requests", "Requests"), ("pipelines", "Pipelines"),
+                               ("erasures", "Erasures"), ("requests", "Requests"), ("privacy", "Privacy"), ("pipelines", "Pipelines"),
                                ("datasets", "Datasets"), ("runs", "Runs"), ("traits", "Traits"),
                                ("vector", "Vector Sync")]:
             open_page(route, "#view h1, #view .error")
@@ -439,6 +439,20 @@ def main():
         check(api("GET", f"/v1/customers/dsr-b?workspace={WS}") is not None, "requests: an approved erasure waits, the customer is still there")
         page.click("#view tbody tr:has-text('erasure') button:has-text('Cancel')")
         page.locator("#view tbody tr", has_text="cancelled").first.wait_for(timeout=15000)
+
+        # Privacy (E30-5, E30-7): the report lists consent by channel, a retention policy is saved and a
+        # count-only run reports without removing anything; no customer id appears.
+        api("POST", f"/v1/customers/batch?workspace={WS}", {"profiles": [{"id": "prv-a", "attributes": {"city": "Oslo"}}]})
+        api("PUT", f"/v1/customers/prv-a/consent/marketing:email?workspace={WS}", {"status": "granted"})
+        open_page("privacy", "#retention")
+        page.locator("#consent-report td", has_text="email").first.wait_for(timeout=15000)
+        check("prv-a" not in view.inner_text(), "privacy: consent listed by channel, no customer id")
+        page.fill("#retention input[aria-label='Days to keep failed_rows']", "30")
+        page.locator("#retention tr", has_text="failed_rows").locator("button:has-text('Save')").click()
+        page.locator("#retention tr", has_text="failed_rows").locator("button:has-text('Keep forever')").wait_for(timeout=15000)
+        page.click("#retention button:has-text('Count what would go')")
+        page.locator("#retention-out").get_by_text("Would remove").wait_for(timeout=15000)
+        check(True, "privacy: retention policy saved and a count-only run reported")
 
         # Data Quality: the profile panel names the attributes.
         open_page("quality", "h3:text-is('What the attributes hold')")

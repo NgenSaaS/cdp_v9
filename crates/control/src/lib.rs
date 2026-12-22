@@ -54,6 +54,7 @@ pub mod matchqueue;
 pub mod metrics;
 pub mod normalise;
 pub mod overview;
+pub mod privacy;
 pub mod profile;
 pub mod quality;
 pub mod quarantine;
