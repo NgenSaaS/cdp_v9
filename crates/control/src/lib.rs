@@ -43,6 +43,7 @@ pub mod customfields;
 pub mod devices;
 pub mod erasure;
 pub mod erasure_requests;
+pub mod event_refresh;
 pub mod events;
 pub mod exports;
 pub mod feed;
@@ -1561,6 +1562,25 @@ ALTER TABLE {s}.group_kinds FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.group_kinds
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
+",
+    // Segments that follow events (E34-1): marked dirty when events arrive, evaluated by the scheduler.
+    "
+CREATE TABLE {s}.event_refresh (
+    workspace text NOT NULL,
+    segment text NOT NULL,
+    min_interval_seconds integer NOT NULL CHECK (min_interval_seconds BETWEEN 60 AND 86400),
+    dirty_since timestamptz,
+    last_run_at timestamptz,
+    last_status text,
+    last_error text,
+    updated_by text NOT NULL,
+    PRIMARY KEY (workspace, segment)
+);
+ALTER TABLE {s}.event_refresh ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.event_refresh FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.event_refresh
+    USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
+    WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
 ",
 ];
 

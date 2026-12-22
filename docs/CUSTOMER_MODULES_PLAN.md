@@ -9,7 +9,7 @@ Ten modules in two groups, shown in the console navigation:
 - **Workspace:** Overview, Customer 360, Customer Explorer, Segments, Audiences.
 - **Data management:** Data Sources, Data Ingestion, Data Mapping, Identity Resolution, Data Quality.
 
-The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **18 epics (E16–E33), 142 stories, 921 points**, in 5 releases after GA.
+The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **19 epics (E16–E34), 143 stories, 929 points**, in 5 releases after GA.
 
 **This conflicts with two scope cuts in the GA plan (section 3 there) and needs a founders' decision:**
 
@@ -131,9 +131,9 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M2 | Ingest, map, resolve, check | S20–S24 | 13 Sep – 19 Nov 2027 | 164 / 175 (94%) | A client source flows through mapping and deterministic identity resolution into the profile store, with quality scores |
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
-| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 319 / 330 (97%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
+| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 327 / 330 (99%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 826 of 921 points (126 stories done, 11 partly, 3 testing pending). Total 921 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 834 of 929 points (127 stories done, 11 partly, 3 testing pending). Total 929 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -157,6 +157,7 @@ Done: 826 of 921 points (126 stories done, 11 partly, 3 testing pending). Total 
 | E31 | Data contracts and observability | Checks on what arrives, alerts that reach people outside the console, and a plan for what events should look like. | 24 | M5 |
 | E32 | Developer platform | Configuration as code and client libraries, so the platform fits into a team's own review and release process. | 31 | M5 |
 | E33 | Identity graph, second generation | Groups above the person and links between devices, shown where people already look. | 26 | M5 |
+| E34 | Event-driven evaluation | A change in what people do reaches the destinations soon after it happens, without waiting for a schedule. | 8 | M5 |
 
 ## 10. Backlog by epic
 
@@ -429,6 +430,14 @@ Groups above the person and links between devices, shown where people already lo
 | E33-1 | Accounts and households: a workspace names the open attribute that groups people; groups, members and a person's groups are read from the profiles | 8 | M5 | A personal attribute is refused as a key; moving company moves group at once | done: Per workspace, PUT /v1/groups/{kind} (account or household) names the open attribute that groups people; GET /v1/groups, /v1/groups/{kind}/keys, /v1/groups/{kind}/members and /v1/customers/{id}/groups read groups, members (profile ids only) and a person's groups straight from the profiles, so nothing is copied. Personal and unknown attributes are refused as keys. Migration 66. Tested against PostgreSQL. Not timed at scale; the console comes with E33-2. |
 | E33-2 | Console: groups page and a person's groups in Customer 360 | 5 | M5 | Each can be used without the API | done: Console: a Groups page (#/groups) where an engineer sets the attribute for account and household, lists the largest groups and opens one to see its members (profile ids only), and a Groups tab in Customer 360 showing a person's groups. Checked in the CI headless-browser smoke test; not run locally. |
 | E33-3 | Cross-device linking from the signals already seen, shown in Customer 360 | 13 | M5 | Linked devices are listed with the signal that linked them | done: GET /v1/customers/{id}/devices reads, from the device_id property of stored events in the last days (default 90, at most 365), the devices a person was seen on (shown as a short fingerprint, never the id) and the other people seen on the same devices. A device on more than five people is shared and links nobody. Read only: nothing is merged or stored. A Devices tab in Customer 360. Tested against PostgreSQL; the console check runs in CI only. Limits: the property name is fixed (device_id), it reads events live without an index on the property, and it has not been timed at scale. |
+
+### E34 — Event-driven evaluation
+
+A change in what people do reaches the destinations soon after it happens, without waiting for a schedule.
+
+| ID | Story | Pts | Release | Acceptance | Status |
+|---|---|---|---|---|---|
+| E34-1 | Segments that follow events: new events mark the segment, the scheduler re-evaluates it no more often than its interval, and audiences set to follow it are synced | 8 | M5 | An event changes membership within the interval without a schedule | done: PUT /v1/event-refresh/{segment} (min_interval_seconds 60 to 86400, default 300), GET to list, DELETE to stop. Appending events marks the workspace's following segments with one cheap statement; the scheduler pass evaluates a marked segment once its interval has passed since its last run, so a burst of events costs one evaluation, and then syncs the audiences set to follow it. Tested against PostgreSQL: marking, the interval, workspace isolation, turning off. Limits: it is a debounce, not a per-event evaluation, so a change waits up to the interval plus the scheduler tick; events mark every following segment in the workspace, not only those that read that event type; profile attribute writes do not mark (use a refresh schedule); the evaluation itself is the existing one and has not been timed at scale. |
 
 ## 11. Order of work inside each release
 

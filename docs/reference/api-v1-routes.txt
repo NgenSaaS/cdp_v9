@@ -1,5 +1,6 @@
 # Every v1 route. A line is never removed or renamed (docs/reference/API_COMPATIBILITY.md).
 DELETE /v1/customers/model/attributes/{name}
+DELETE /v1/event-refresh/{segment}
 DELETE /v1/event-streams/{name}
 DELETE /v1/quality/custom-rules/{name}
 DELETE /v1/refresh-schedules/{kind}/{name}
@@ -44,6 +45,7 @@ GET /v1/datasets/{id}
 GET /v1/datasets/{id}/lineage
 GET /v1/erasure-requests
 GET /v1/erasures
+GET /v1/event-refresh
 GET /v1/event-streams
 GET /v1/event-streams/{name}
 GET /v1/event-streams/{name}/rejects
@@ -192,6 +194,7 @@ PUT /v1/audiences/{name}
 PUT /v1/customers/model/attributes/{name}
 PUT /v1/customers/{id}
 PUT /v1/customers/{id}/consent/{purpose}
+PUT /v1/event-refresh/{segment}
 PUT /v1/event-streams/{name}
 PUT /v1/groups/{kind}
 PUT /v1/identity/match-config

@@ -7713,6 +7713,37 @@
         }
       }
     },
+    "/v1/event-refresh": {
+      "get": {
+        "summary": "The segments that are re-evaluated soon after new events, with their minimum interval and last run",
+        "responses": {
+          "200": {
+            "description": "The segments"
+          }
+        }
+      }
+    },
+    "/v1/event-refresh/{segment}": {
+      "put": {
+        "summary": "Re-evaluate this segment soon after new events, at most once every min_interval_seconds (60 to 86400, default 300)",
+        "responses": {
+          "200": {
+            "description": "Set"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Stop re-evaluating this segment on events",
+        "responses": {
+          "200": {
+            "description": "Removed"
+          }
+        }
+      }
+    },
     "/v1/groups": {
       "get": {
         "summary": "The kinds of group that are set (account, household), with the attribute that defines each and how many groups and people",

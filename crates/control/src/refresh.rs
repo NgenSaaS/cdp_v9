@@ -228,6 +228,8 @@ impl Control {
                 error,
             });
         }
+        // Segments that follow events (E34-1) run in the same pass.
+        runs.extend(self.run_event_refreshes(now)?);
         Ok(runs)
     }
 

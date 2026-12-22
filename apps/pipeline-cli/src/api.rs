@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 212] = [
+pub const ROUTES: [Route; 215] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -229,6 +229,20 @@ pub const ROUTES: [Route; 212] = [
         "/v1/refresh-schedules/{kind}/{name}",
         Permission::Export,
         Some("refresh.unschedule"),
+    ),
+    // A segment that follows events can start audience syncs, so like scheduling it is admin-only.
+    route("get", "/v1/event-refresh", Permission::Read, None),
+    route(
+        "put",
+        "/v1/event-refresh/{segment}",
+        Permission::Export,
+        Some("refresh.on_events"),
+    ),
+    route(
+        "delete",
+        "/v1/event-refresh/{segment}",
+        Permission::Export,
+        Some("refresh.off_events"),
     ),
     route("get", "/v1/searches", Permission::Read, None),
     route("get", "/v1/searches/{name}", Permission::Read, None),
@@ -1123,6 +1137,11 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route(
             "/v1/refresh-schedules/{kind}/{name}",
             put(put_refresh_schedule).delete(delete_refresh_schedule),
+        )
+        .route("/v1/event-refresh", get(list_event_refresh))
+        .route(
+            "/v1/event-refresh/{segment}",
+            put(put_event_refresh).delete(delete_event_refresh),
         )
         .route("/v1/searches", get(list_searches))
         .route(
@@ -6218,6 +6237,53 @@ async fn privacy_report(
     })
     .await?;
     Ok(ok(out))
+}
+
+async fn list_event_refresh(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let rows = with_control(&state, move |c| c.event_refreshes(&workspace)).await?;
+    Ok(ok(Value::Array(rows)))
+}
+
+async fn put_event_refresh(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(segment): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-EVR-001")?;
+    let seconds = document
+        .get("min_interval_seconds")
+        .and_then(Value::as_i64)
+        .unwrap_or(300);
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let detail = format!("{workspace}: {segment} follows events, at most every {seconds} s");
+    let out = json!({ "segment": segment, "min_interval_seconds": seconds });
+    with_control(&state, move |c| {
+        c.put_event_refresh(&workspace, &segment, seconds, &me)
+    })
+    .await?;
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn delete_event_refresh(
+    State(state): State<Shared>,
+    Path(segment): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let detail = format!("{workspace}: {segment} no longer follows events");
+    let name = segment.clone();
+    let removed = with_control(&state, move |c| c.remove_event_refresh(&workspace, &name)).await?;
+    Ok(with_detail(
+        ok(json!({ "segment": segment, "removed": removed })),
+        detail,
+    ))
 }
 
 async fn list_group_kinds(
