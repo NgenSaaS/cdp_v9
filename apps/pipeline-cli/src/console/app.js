@@ -617,7 +617,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 const REVEAL_SECONDS = 60;
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -1593,6 +1593,74 @@ async function audiencesView() {
       : h('div', { class: 'empty' }, 'No audiences yet.'));
 }
 
+// --- computed traits (E27-6) -------------------------------------------------
+// A trait is a value on each profile worked out from its events. Saving defines the attribute,
+// so a search, a segment or an audience can use it by name once it has been computed.
+
+const AGGREGATES = [['count', 'Count of events'], ['sum', 'Sum of a number'], ['min', 'Smallest'], ['max', 'Largest'], ['distinct_count', 'Distinct values'], ['first', 'First value'], ['last', 'Latest value']];
+
+async function traitsView() {
+  const found = (await get(ws('/v1/traits'))).traits;
+  const writer = can('engineer');
+  const editor = h('div', {});
+  const result = h('div', {});
+  const word = (t) => (AGGREGATES.find((a) => a[0] === t) || [t, t])[1];
+  const show = (m, bad) => result.replaceChildren(h('div', { class: bad ? 'error' : 'mute', role: 'status' }, m));
+  const sampleTable = (out) => (out.sample.length
+    ? table(['Profile', 'Value'], out.sample.map((r) => ({ cells: [r.profile_id, String(r.value)] })))
+    : h('div', { class: 'empty' }, 'No profile has a value for this definition.'));
+
+  function form(t) {
+    const d = t ? t.definition : {};
+    const name = h('input', { type: 'text', maxlength: '64', placeholder: 'x_spend_30d', value: t ? t.name : '', disabled: !!t, 'aria-label': 'Trait name' });
+    const kind = h('input', { type: 'text', maxlength: '64', placeholder: 'purchase', value: d.event_kind || '', 'aria-label': 'Event kind' });
+    const agg = h('select', { 'aria-label': 'Aggregate' }, AGGREGATES.map(([v, l]) => h('option', { value: v, selected: v === (d.aggregate || 'count') }, l)));
+    const field = h('input', { type: 'text', maxlength: '64', placeholder: 'amount', value: d.field || '', 'aria-label': 'Event field' });
+    const win = h('input', { type: 'number', min: '1', max: '3650', placeholder: 'all time', value: d.window_days || '', 'aria-label': 'Window in days' });
+    const typ = h('select', { 'aria-label': 'Value type' }, [['text', 'Text'], ['number', 'Number']].map(([v, l]) => h('option', { value: v, selected: v === (d.type || 'text') }, l)));
+    const desc = h('input', { type: 'text', maxlength: '200', placeholder: 'What it means', value: d.description || '', 'aria-label': 'Description' });
+    const definition = () => {
+      const o = { event_kind: kind.value.trim(), aggregate: agg.value };
+      if (agg.value !== 'count') o.field = field.value.trim();
+      if (win.value) o.window_days = Number(win.value);
+      if (agg.value === 'first' || agg.value === 'last') o.type = typ.value;
+      if (desc.value.trim()) o.description = desc.value.trim();
+      return o;
+    };
+    const guard = async (f) => { try { await f(); } catch (e) { show(e.message, true); } };
+    const save = async () => {
+      const n = (t ? t.name : name.value.trim());
+      await call('PUT', ws('/v1/traits/' + encodeURIComponent(n)), JSON.stringify(definition()));
+      return n;
+    };
+    const buttons = writer ? h('div', { class: 'row' },
+      h('button', { class: 'primary', onclick: () => guard(async () => { const n = await save(); show('Saved ' + n + '. Values are stored when it is computed.'); await traitsView(); }) }, 'Save'),
+      h('button', { onclick: () => guard(async () => { const n = await save(); const out = await post(ws('/v1/traits/' + encodeURIComponent(n) + '/preview?limit=10')); result.replaceChildren(h('p', { class: 'mute' }, 'A sample for ' + n + '. Nothing is stored.'), sampleTable(out)); }) }, 'Save and preview'),
+      t ? h('button', { onclick: () => guard(async () => { const out = await post(ws('/v1/traits/' + encodeURIComponent(t.name) + '/compute')); show('Computed ' + t.name + '.'); await traitsView(); return out; }) }, 'Compute now') : null,
+      t ? h('button', { onclick: () => guard(async () => { if (!confirm('Delete the definition of ' + t.name + '? Stored values stay on the profiles.')) return; await call('DELETE', ws('/v1/traits/' + encodeURIComponent(t.name))); await traitsView(); }) }, 'Delete') : null)
+      : h('p', { class: 'mute' }, 'Changing a trait needs the engineer role.');
+    editor.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, t ? 'Trait ' + t.name : 'New trait'), h('div', { class: 'pb' },
+      h('div', { class: 'row' }, name, kind, agg, field, win, typ), h('div', { class: 'row' }, desc), buttons)));
+    result.replaceChildren();
+  }
+
+  view.replaceChildren(
+    h('h1', {}, 'Traits'),
+    h('p', { class: 'lead' }, 'A trait is a value worked out for each customer from their events, such as spend in the last 30 days. Once computed it can be used in the Explorer, segments and audiences by its name.'),
+    found.length
+      ? table(['Trait', 'Works out', 'Window', 'Last computed', 'Profiles', 'Status'], found.map((t) => ({ name: t.name, cells: [
+        t.name,
+        word(t.definition.aggregate) + (t.definition.field ? ' of ' + t.definition.field : '') + ' for ' + t.definition.event_kind,
+        t.definition.window_days ? t.definition.window_days + ' days' : 'all time',
+        t.last_computed_at ? when(t.last_computed_at) : 'never',
+        n(t.last_profiles),
+        t.last_error ? h('span', {}, badge('failed'), ' ' + t.last_error) : (t.last_computed_at ? badge('succeeded') : 'not computed yet'),
+      ] })), (r) => form(found.find((x) => x.name === r.name)))
+      : h('div', { class: 'empty' }, 'No traits yet.'),
+    writer ? h('div', { class: 'row' }, h('button', { onclick: () => form(null) }, 'New trait')) : null,
+    editor, result);
+}
+
 // --- vector sync (E29-17) ---------------------------------------------------
 // The vector writer's own view, relayed by the platform. A blocked record is shown by its id and
 // the reason it was blocked, never its content.
@@ -1602,17 +1670,17 @@ const epoch = (t) => (t ? when(new Date(t * 1000).toISOString()) : 'never');
 async function vectorView() {
   const v = await get('/v1/vector-writer');
   if (!v.configured) {
-    view.replaceChildren(h('h2', {}, 'Vector sync'),
+    view.replaceChildren(h('h1', {}, 'Vector sync'),
       h('div', { class: 'empty' }, 'No vector writer is connected. Set CDP_VECTOR_WRITER_URL and CDP_VECTOR_WRITER_TOKEN_FILE on the platform, and status_token in the writer\'s configuration.'));
     return;
   }
   if (!v.reachable) {
-    view.replaceChildren(h('h2', {}, 'Vector sync'), h('div', { class: 'error' }, 'The vector writer cannot be read: ' + v.reason + '.'),
+    view.replaceChildren(h('h1', {}, 'Vector sync'), h('div', { class: 'error' }, 'The vector writer cannot be read: ' + v.reason + '.'),
       h('div', { class: 'row' }, h('button', { onclick: route }, 'Retry')));
     return;
   }
   if (v.starting) {
-    view.replaceChildren(h('h2', {}, 'Vector sync'), h('div', { class: 'empty' }, 'The writer has started and has not finished a first run yet.'),
+    view.replaceChildren(h('h1', {}, 'Vector sync'), h('div', { class: 'empty' }, 'The writer has started and has not finished a first run yet.'),
       h('div', { class: 'row' }, h('button', { onclick: route }, 'Refresh')));
     return;
   }
@@ -1638,7 +1706,7 @@ async function vectorView() {
   ];
   const kv = (rows) => table(['Setting', 'Value'], rows.map((r) => ({ cells: r })));
   view.replaceChildren(
-    h('h2', {}, 'Vector sync'),
+    h('h1', {}, 'Vector sync'),
     h('p', { class: 'lead' }, 'The vector writer copies customer profiles into a vector database. Blocked records are listed by id and reason only; their content is never shown here.'),
     h('div', { class: 'grid g4' }, kp.map(([l, val, d]) => h('div', { class: 'kpi' }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, val), h('div', { class: 'd' }, d)))),
     h('h3', {}, 'Guardrails'), kv(guardRows),
@@ -2739,7 +2807,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   approvalsBadge();
   loading();
@@ -2752,6 +2820,7 @@ async function route() {
     else if (parts[0] === 'customer' && parts[1]) { crumbs(['Workspace', '#/'], ['Customer Explorer', '#/customers'], [parts[1]]); await customer360(parts[1]); }
     else if (parts[0] === 'segment' && parts[1]) { crumbs(['Workspace', '#/'], ['Segments', '#/segments'], [parts[1]]); await segmentView(parts[1]); }
     else if (parts[0] === 'audience' && parts[1]) { crumbs(['Workspace', '#/'], ['Audiences', '#/audiences'], [parts[1]]); await audienceView(parts[1]); }
+    else if (parts[0] === 'traits') { crumbs(['Data Management', '#/'], ['Traits']); await traitsView(); }
     else if (parts[0] === 'vector') { crumbs(['Data Management', '#/'], ['Vector Sync']); await vectorView(); }
     else if (parts[0] === 'audiences') { crumbs(['Workspace', '#/'], ['Audiences']); await audiencesView(); }
     else if (parts[0] === 'segments') { crumbs(['Workspace', '#/'], ['Segments']); await segmentsView(); }
