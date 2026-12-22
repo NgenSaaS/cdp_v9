@@ -24,6 +24,7 @@ GET /v1/audiences/{name}/syncs/{id}/members
 GET /v1/audiences/{name}/syncs/{id}/plan
 GET /v1/audit
 GET /v1/backfills
+GET /v1/config/export
 GET /v1/customer-model
 GET /v1/customers
 GET /v1/customers/indexes
@@ -117,6 +118,7 @@ POST /v1/audiences/{name}/syncs/{id}/ack
 POST /v1/audiences/{name}/syncs/{id}/delivery/run
 POST /v1/backfills
 POST /v1/backfills/{id}/decision
+POST /v1/config/apply
 POST /v1/consent/import
 POST /v1/customers/batch
 POST /v1/customers/bulk
