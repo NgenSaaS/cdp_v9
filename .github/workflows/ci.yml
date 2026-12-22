@@ -42,6 +42,11 @@ jobs:
       - run: cargo test --workspace --locked
       - name: Orchestrator integrations (Airflow, Dagster) against the built CLI
         run: cd integrations/python && python3 -m unittest discover -s tests -t . -v
+      - name: Client libraries (Python, JavaScript, Java) against local fake servers
+        run: |
+          (cd clients/python && python3 -m unittest discover -s tests -t . -v)
+          (cd clients/javascript && node --test test/*.test.js)
+          (cd clients/java && mkdir -p out && javac -d out src/main/java/io/cdp/*.java src/test/java/io/cdp/ClientTest.java && java -cp out io.cdp.ClientTest)
       - name: Validate example pipelines
         run: |
           for f in configs/*.yaml; do
