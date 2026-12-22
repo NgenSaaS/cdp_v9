@@ -160,7 +160,8 @@ def main():
                                ("quality", "Data Quality"), ("identity", "Identity Resolution"),
                                ("model", "Data Model"), ("exports", "Exports"),
                                ("erasures", "Erasures"), ("pipelines", "Pipelines"),
-                               ("datasets", "Datasets"), ("runs", "Runs")]:
+                               ("datasets", "Datasets"), ("runs", "Runs"), ("traits", "Traits"),
+                               ("vector", "Vector Sync")]:
             open_page(route, "#view h1, #view .error")
             page.wait_for_timeout(600)
             shown = view.locator(".error")
@@ -707,6 +708,30 @@ def main():
         page.wait_for_function("() => /Proposal from \\d+ decisions|need at least/i.test(document.querySelector('#view').innerText)", timeout=15000)
         check(True, "identity: fitting weights answers with a proposal or says why not")
 
+
+        # Traits: the list shows when a trait was computed; the builder previews without storing;
+        # a failure reason that was stored is shown on the list.
+        api("PUT", f"/v1/traits/x_visits?workspace={WS}", {"event_kind": "visit", "aggregate": "count"})
+        api("POST", f"/v1/traits/x_visits/compute?workspace={WS}")
+        open_page("traits", "#view table")
+        page.wait_for_function("() => /x_visits/.test(document.querySelector('#view').innerText)", timeout=15000)
+        check("never" not in view.locator("tbody tr", has_text="x_visits").first.inner_text(),
+              "traits: a computed trait shows when it was computed")
+        page.click("button:has-text('New trait')")
+        page.fill("input[aria-label='Trait name']", "x_shop_visits")
+        page.fill("input[aria-label='Event kind']", "visit")
+        page.click("button:has-text('Save and preview')")
+        page.wait_for_function("() => /Nothing is stored/.test(document.querySelector('#view').innerText)", timeout=15000)
+        check("smoke1" in view.inner_text(), "traits: preview shows sample values and stores nothing")
+        check(api("GET", f"/v1/customers/smoke1?workspace={WS}")["attributes"].get("x_shop_visits") is None,
+              "traits: previewing did not store the value")
+        psql(f"SELECT set_config('cdp.workspace', 'default', false); "
+             f"UPDATE {os.environ.get('SMOKE_SCHEMA', 'console_smoke')}.customer_traits "
+             f"SET last_error = 'compute trait: smoke reason' WHERE workspace = 'default' AND name = 'x_visits';")
+        open_page("traits", "#view table")
+        page.wait_for_function("() => /smoke reason/.test(document.querySelector('#view').innerText)", timeout=15000)
+        check("failed" in view.locator("tbody tr", has_text="x_visits").first.inner_text().lower(),
+              "traits: a stored failure reason is shown on the list")
 
         # Audiences: a sync refused because its segment is still a draft shows as a failed run with its reason.
         api("PUT", f"/v1/segments/draft-seg?workspace={WS}",
