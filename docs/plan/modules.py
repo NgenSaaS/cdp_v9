@@ -167,6 +167,15 @@ EPICS = [
   ("E29-17", "Console page: pipelines, guardrail settings, blocked counts, spend", 5, "M5", "A blocked record's reason is visible without its content"),
   ("E29-18", "Throughput and recall test on a large server", 3, "M5", "Numbers published with the hardware named"),
  ]),
+ ("E30", "Consent and privacy workflow", "Requests from the people the data is about, handled with approval, a deadline and evidence; retention that is a policy with a report; consent by purpose and channel.", [
+  ("E30-1", "Data subject requests (access and erasure): intake, approval by a second person, rejection, cancellation, due date", 8, "M5", "A request cannot skip approval; the requester cannot approve it where a second approver is required"),
+  ("E30-2", "Access evidence file: everything held about the person (profile, source records, consent history, identity, segments, audiences, events) with a checksum", 8, "M5", "The file lists every place the erasure primitive would clear; the checksum in the request matches the file handed over; no personal data stays in the request"),
+  ("E30-3", "Deadline tracking: days left, overdue requests, count on Overview and in metrics", 3, "M5", "An overdue request is flagged without opening it"),
+  ("E30-4", "Console: Requests page with approve, reject, evidence download and deadlines", 5, "M5", "A reviewer can finish a request without the API"),
+  ("E30-5", "Retention policies per data class (events, failed rows, exports, activity log) with a report of what each run removed", 8, "M5", "Each run reports counts per class and removes nothing outside its policy"),
+  ("E30-6", "Consent by purpose and channel (email, sms, push) enforced when audiences are built", 8, "M5", "A member without consent for the purpose on that channel is excluded and counted"),
+  ("E30-7", "Privacy report: consent by purpose and channel, withdrawals in a period, requests by state", 3, "M5", "Numbers match the underlying tables"),
+ ]),
 ]
 
 # Progress: story id -> (state, note). Only what is merged and tested is "done".
@@ -291,6 +300,9 @@ STATUS = {
     "E29-16": ("done", "Run evidence (counts, checksum, source range, target) and a bounded dead-letter log by id and reason, never content; backfill command; tested against a real pgvector."),
     "E29-17": ("done", "Console page Vector Sync: source and target, guardrail settings, blocked counts by reason, recent blocked records by id and reason only, spend against limits, recent runs; platform relay GET /v1/vector-writer; writer GET /v1/status behind its own token."),
     "E27-6": ("done", "Console page Traits (Data Management): the list shows what each trait works out, its window, when it was last computed, how many profiles hold a value and, in place of a status, the reason when the last compute failed; the builder saves a definition, previews a sample without storing anything, computes now and deletes (engineer role to change; viewers read). Checked in a real browser in CI: list, computed time, preview stores nothing, a stored failure reason is shown. The failure display is checked with a reason written to the table, not with a real compute failure, which is hard to provoke."),
+    "E30-1": ("done", "Requests for access or erasure (POST /v1/subject-requests): reason required, due in 30 days by default (1-90), one open request per person and kind, approve or reject by admin, a second person where CDP_REQUIRE_SECOND_APPROVER is on, cancel; an approved erasure queues the scheduled erasure with a one-day wait and cancelling the request cancels it. A new table, subject_requests."),
+    "E30-2": ("done", "Access file of an approved access request: profile, consent and history, identity, source records, segments, audiences and the newest 1000 events, returned once; only its SHA-256 is kept and the request closes as done. Customer id cleared on the request."),
+    "E30-3": ("partial", "Days left and overdue per request, and open and overdue totals, in GET /v1/subject-requests. Not yet on the Overview page or in metrics."),
 }
 
 def totals():

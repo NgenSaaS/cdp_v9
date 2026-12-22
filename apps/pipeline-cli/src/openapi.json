@@ -7596,6 +7596,66 @@
         }
       }
     },
+    "/v1/subject-requests": {
+      "get": {
+        "summary": "Access and erasure requests with days left and overdue count (never the customer id)",
+        "responses": {
+          "200": {
+            "description": "Requests, newest first"
+          }
+        }
+      },
+      "post": {
+        "summary": "Take in an access or erasure request for one customer",
+        "responses": {
+          "200": {
+            "description": "Request created with its due date"
+          },
+          "422": {
+            "description": "Bad kind or reason, or an open request exists"
+          }
+        }
+      }
+    },
+    "/v1/subject-requests/{id}/decide": {
+      "post": {
+        "summary": "Approve or reject a pending request; an approved erasure is queued with a one-day wait",
+        "responses": {
+          "200": {
+            "description": "Decided"
+          },
+          "422": {
+            "description": "Not pending, or the requester may not approve it"
+          }
+        }
+      }
+    },
+    "/v1/subject-requests/{id}/cancel": {
+      "post": {
+        "summary": "Cancel an open request (and its queued erasure)",
+        "responses": {
+          "200": {
+            "description": "Cancelled"
+          },
+          "422": {
+            "description": "Not open"
+          }
+        }
+      }
+    },
+    "/v1/subject-requests/{id}/access-file": {
+      "post": {
+        "summary": "Build the access file of an approved access request; returned once, only its checksum is kept",
+        "responses": {
+          "200": {
+            "description": "The file and its SHA-256"
+          },
+          "422": {
+            "description": "Not an approved access request"
+          }
+        }
+      }
+    },
     "/v1/erasure-requests": {
       "get": {
         "summary": "Queued, finished and cancelled erasure requests (never the customer id)",

@@ -9,7 +9,7 @@ Ten modules in two groups, shown in the console navigation:
 - **Workspace:** Overview, Customer 360, Customer Explorer, Segments, Audiences.
 - **Data management:** Data Sources, Data Ingestion, Data Mapping, Identity Resolution, Data Quality.
 
-The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **14 epics (E16–E29), 122 stories, 797 points**, in 5 releases after GA.
+The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **15 epics (E16–E30), 129 stories, 840 points**, in 5 releases after GA.
 
 **This conflicts with two scope cuts in the GA plan (section 3 there) and needs a founders' decision:**
 
@@ -131,9 +131,9 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M2 | Ingest, map, resolve, check | S20–S24 | 13 Sep – 19 Nov 2027 | 164 / 175 (94%) | A client source flows through mapping and deterministic identity resolution into the profile store, with quality scores |
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
-| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 195 / 330 (59%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
+| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 238 / 330 (72%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 702 of 797 points (106 stories done, 11 partly, 3 testing pending). Total 797 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 718 of 840 points (108 stories done, 12 partly, 3 testing pending). Total 840 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -153,6 +153,7 @@ Done: 702 of 797 points (106 stories done, 11 partly, 3 testing pending). Total 
 | E27 | Computed traits | Traits computed from events (total spend, last purchase, orders in 30 days) that behave like any attribute. | 39 | M5 |
 | E28 | Activation depth | More destinations, per-member sync status and rules so the wrong people are not contacted. | 53 | M5 |
 | E29 | Vector writer service | A separate service that streams platform data, with guardrails, into vector databases. It depends on the platform only through its API and feeds; the platform does not depend on it. | 103 | M5 |
+| E30 | Consent and privacy workflow | Requests from the people the data is about, handled with approval, a deadline and evidence; retention that is a policy with a report; consent by purpose and channel. | 43 | M5 |
 
 ## 10. Backlog by epic
 
@@ -377,6 +378,20 @@ A separate service that streams platform data, with guardrails, into vector data
 | E29-16 | Dead-letter store, backfill, evidence and lineage per run | 5 | M5 | Each run has counts and a checksum, no customer values | done: Run evidence (counts, checksum, source range, target) and a bounded dead-letter log by id and reason, never content; backfill command; tested against a real pgvector. |
 | E29-17 | Console page: pipelines, guardrail settings, blocked counts, spend | 5 | M5 | A blocked record's reason is visible without its content | done: Console page Vector Sync: source and target, guardrail settings, blocked counts by reason, recent blocked records by id and reason only, spend against limits, recent runs; platform relay GET /v1/vector-writer; writer GET /v1/status behind its own token. |
 | E29-18 | Throughput and recall test on a large server | 3 | M5 | Numbers published with the hardware named |  |
+
+### E30 — Consent and privacy workflow
+
+Requests from the people the data is about, handled with approval, a deadline and evidence; retention that is a policy with a report; consent by purpose and channel.
+
+| ID | Story | Pts | Release | Acceptance | Status |
+|---|---|---|---|---|---|
+| E30-1 | Data subject requests (access and erasure): intake, approval by a second person, rejection, cancellation, due date | 8 | M5 | A request cannot skip approval; the requester cannot approve it where a second approver is required | done: Requests for access or erasure (POST /v1/subject-requests): reason required, due in 30 days by default (1-90), one open request per person and kind, approve or reject by admin, a second person where CDP_REQUIRE_SECOND_APPROVER is on, cancel; an approved erasure queues the scheduled erasure with a one-day wait and cancelling the request cancels it. A new table, subject_requests. |
+| E30-2 | Access evidence file: everything held about the person (profile, source records, consent history, identity, segments, audiences, events) with a checksum | 8 | M5 | The file lists every place the erasure primitive would clear; the checksum in the request matches the file handed over; no personal data stays in the request | done: Access file of an approved access request: profile, consent and history, identity, source records, segments, audiences and the newest 1000 events, returned once; only its SHA-256 is kept and the request closes as done. Customer id cleared on the request. |
+| E30-3 | Deadline tracking: days left, overdue requests, count on Overview and in metrics | 3 | M5 | An overdue request is flagged without opening it | partial: Days left and overdue per request, and open and overdue totals, in GET /v1/subject-requests. Not yet on the Overview page or in metrics. |
+| E30-4 | Console: Requests page with approve, reject, evidence download and deadlines | 5 | M5 | A reviewer can finish a request without the API |  |
+| E30-5 | Retention policies per data class (events, failed rows, exports, activity log) with a report of what each run removed | 8 | M5 | Each run reports counts per class and removes nothing outside its policy |  |
+| E30-6 | Consent by purpose and channel (email, sms, push) enforced when audiences are built | 8 | M5 | A member without consent for the purpose on that channel is excluded and counted |  |
+| E30-7 | Privacy report: consent by purpose and channel, withdrawals in a period, requests by state | 3 | M5 | Numbers match the underlying tables |  |
 
 ## 11. Order of work inside each release
 
