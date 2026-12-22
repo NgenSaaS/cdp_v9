@@ -617,7 +617,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 const REVEAL_SECONDS = 60;
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -2754,6 +2754,60 @@ async function exportsView() {
   ] }))) : h('div', { class: 'empty' }, 'No exports yet.'));
 }
 
+// Requests from the people the data is about: access and erasure, with approval, deadlines and evidence (E30-4).
+async function requestsView() {
+  const out = await get(ws('/v1/subject-requests?limit=100'));
+  const msg = h('div', { id: 'request-msg' });
+  const fail = (e) => msg.replaceChildren(h('div', { class: 'error' }, e.message));
+  const act = (path, body) => async (e) => {
+    e.target.disabled = true;
+    try { await post(ws(path), body === undefined ? '' : JSON.stringify(body)); route(); } catch (err) { e.target.disabled = false; fail(err); }
+  };
+  const getFile = (x) => async (e) => {
+    e.target.disabled = true;
+    try {
+      const done = await post(ws('/v1/subject-requests/' + x.id + '/access-file'), '');
+      const text = JSON.stringify(done.file, null, 2);
+      const link = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/json' })), download: 'access-request-' + x.id + '.json' }, 'Download access-request-' + x.id + '.json');
+      msg.replaceChildren(h('div', { class: 'note', id: 'access-file-out' }, 'The file is shown once. Checksum (SHA-256): ' + done.checksum + ' ', link));
+    } catch (err) { e.target.disabled = false; fail(err); }
+  };
+  const due = (x) => x.days_left == null ? '' : x.overdue
+    ? h('span', { class: 'badge failed' }, 'overdue by ' + (-x.days_left) + ' d')
+    : h('span', { class: 'badge ' + (x.days_left <= 5 ? 'queued' : 'succeeded') }, x.days_left + ' d left');
+  const state = (x) => h('span', { class: 'badge ' + (x.state === 'rejected' || x.state === 'failed' ? 'failed' : x.state === 'pending' || x.state === 'approved' ? 'queued' : 'succeeded') },
+    x.state + (x.erasure_state ? ' · erasure ' + x.erasure_state : ''));
+  const buttons = (x) => {
+    if (!can('admin')) return '';
+    const b = [];
+    if (x.state === 'pending') b.push(h('button', { class: 'primary', type: 'button', onclick: act('/v1/subject-requests/' + x.id + '/decide', { approve: true }) }, 'Approve'),
+      h('button', { type: 'button', onclick: act('/v1/subject-requests/' + x.id + '/decide', { approve: false }) }, 'Reject'));
+    if (x.state === 'approved' && x.kind === 'access') b.push(h('button', { class: 'primary', type: 'button', onclick: getFile(x) }, 'Build access file'));
+    if (x.state === 'pending' || x.state === 'approved') b.push(h('button', { type: 'button', onclick: act('/v1/subject-requests/' + x.id + '/cancel') }, 'Cancel'));
+    return h('span', { class: 'row' }, ...b);
+  };
+  const kind = h('select', { 'aria-label': 'Kind' }, h('option', { value: 'access' }, 'Access (show what is held)'), h('option', { value: 'erasure' }, 'Erasure'));
+  const customer = h('input', { type: 'text', 'aria-label': 'Customer id', placeholder: 'Customer id', size: 24 });
+  const reason = h('input', { type: 'text', 'aria-label': 'Reason', placeholder: 'How the request arrived, at least 8 characters', size: 40 });
+  const days = h('input', { type: 'number', 'aria-label': 'Days allowed', value: '30', min: '1', max: '90', style: 'width:5em' });
+  const add = h('button', { class: 'primary', type: 'button' }, 'Take in request');
+  add.addEventListener('click', async () => {
+    try {
+      await post(ws('/v1/subject-requests'), JSON.stringify({ kind: kind.value, customer: customer.value.trim(), reason: reason.value.trim(), due_days: Number(days.value) }));
+      route();
+    } catch (e) { fail(e); }
+  });
+  view.replaceChildren(h('h1', {}, 'Requests'),
+    h('p', { class: 'lead' }, 'Access and erasure requests from the people the data is about. Each has a due date and is decided by an administrator (someone other than the requester where a second approver is required). The customer id is not shown here.'),
+    h('div', { class: 'row' }, h('span', { class: 'badge ' + (out.overdue ? 'failed' : 'succeeded') }, out.overdue + ' overdue'), h('span', { class: 'badge queued' }, out.open + ' open')),
+    msg,
+    can('admin') ? h('div', { class: 'pn', id: 'new-request' }, h('h3', {}, 'New request'), h('div', { class: 'pb' }, h('div', { class: 'row' }, kind, customer, reason, days, add))) : h('span', {}),
+    out.requests.length ? table(['#', 'Kind', 'State', 'Due', 'By', 'Reason', 'Customer (hash)', 'Evidence', ''], out.requests.map((x) => ({ cells: [
+      x.id, x.kind, state(x), due(x), x.requested_by + (x.decided_by ? ' · decided by ' + x.decided_by : ''), x.reason, x.subject.slice(0, 12) + '\u2026',
+      x.evidence_checksum ? x.evidence_checksum.slice(0, 12) + '\u2026' : '', buttons(x),
+    ] }))) : h('div', { class: 'empty' }, 'No requests yet.'));
+}
+
 // The erasure record: when, who, why and what was removed. Never the customer's id (E16-9).
 async function erasuresView() {
   const out = await get(ws('/v1/erasures?limit=100'));
@@ -2809,7 +2863,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   approvalsBadge();
   loading();
@@ -2835,6 +2889,7 @@ async function route() {
     else if (parts[0] === 'identity') { crumbs(['Data management', '#/sources'], ['Identity Resolution']); await identityView(); }
     else if (parts[0] === 'approvals') { crumbs(['Workspace', '#/'], ['Approvals']); await approvalsView(); }
     else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
+    else if (parts[0] === 'requests') { crumbs(['Data management', '#/sources'], ['Requests']); await requestsView(); }
     else if (parts[0] === 'erasures') { crumbs(['Data management', '#/sources'], ['Erasures']); await erasuresView(); }
     else if (parts[0] === 'quality') { crumbs(['Data management', '#/sources'], ['Data Quality']); await qualityView(parts[1]); }
     else if (parts[0] === 'sources') { crumbs(['Data management', '#/sources'], ['Data Sources']); await sourcesView(); }
