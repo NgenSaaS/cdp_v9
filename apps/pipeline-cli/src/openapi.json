@@ -7713,6 +7713,29 @@
         }
       }
     },
+    "/v1/config/export": {
+      "get": {
+        "summary": "The workspace's sources, segments and tracking plan as one document (configuration as code)",
+        "responses": {
+          "200": {
+            "description": "The document"
+          }
+        }
+      }
+    },
+    "/v1/config/apply": {
+      "post": {
+        "summary": "Apply such a document: create what is new, update what differs, leave the rest; never deletes or publishes. \"dry_run\": true in the document reports without changing",
+        "responses": {
+          "200": {
+            "description": "What was done, or would be"
+          },
+          "422": {
+            "description": "The document is invalid; nothing was changed"
+          }
+        }
+      }
+    },
     "/v1/schema-changes": {
       "get": {
         "summary": "Columns added, dropped or retyped on catalogued datasets, newest first; days=0 includes the dismissed",

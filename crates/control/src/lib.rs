@@ -36,6 +36,7 @@ pub mod audit;
 pub mod backfills;
 pub mod bulk;
 pub mod catalog;
+pub mod configcode;
 pub mod consent;
 pub mod customers;
 pub mod customfields;
