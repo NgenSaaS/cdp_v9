@@ -466,6 +466,12 @@ fn run_retention_policies(control: &mut control::Control) {
     }
 }
 
+/// Erasures that have fallen due, then retention policies.
+fn run_privacy_jobs(control: &mut control::Control) {
+    run_due_erasures(control);
+    run_retention_policies(control);
+}
+
 /// Archive policy (E16-4): with `CDP_ARCHIVE_DIR` and `CDP_ARCHIVE_AFTER_DAYS` set, whole days
 /// older than that move to Parquet files, for every workspace.
 fn archive_by_policy(control: &mut control::Control) {
@@ -596,8 +602,7 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
         if let Err(error) = control.prune_rate_buckets() {
             eprintln!("warning: could not prune rate buckets: {error}");
         }
-        run_due_erasures(&mut control);
-        run_retention_policies(&mut control);
+        run_privacy_jobs(&mut control);
         deliver_activity(&mut control);
         match control.recover_exports() {
             Ok(again) => {
