@@ -195,6 +195,9 @@ EPICS = [
   ("E33-2", "Console: groups page and a person's groups in Customer 360", 5, "M5", "Each can be used without the API"),
   ("E33-3", "Cross-device linking from the signals already seen, shown in Customer 360", 13, "M5", "Linked devices are listed with the signal that linked them"),
  ]),
+ ("E34", "Event-driven evaluation", "A change in what people do reaches the destinations soon after it happens, without waiting for a schedule.", [
+  ("E34-1", "Segments that follow events: new events mark the segment, the scheduler re-evaluates it no more often than its interval, and audiences set to follow it are synced", 8, "M5", "An event changes membership within the interval without a schedule"),
+ ]),
 ]
 
 # Progress: story id -> (state, note). Only what is merged and tested is "done".
@@ -339,6 +342,7 @@ STATUS = {
     "E33-1": ("done", "Per workspace, PUT /v1/groups/{kind} (account or household) names the open attribute that groups people; GET /v1/groups, /v1/groups/{kind}/keys, /v1/groups/{kind}/members and /v1/customers/{id}/groups read groups, members (profile ids only) and a person's groups straight from the profiles, so nothing is copied. Personal and unknown attributes are refused as keys. Migration 66. Tested against PostgreSQL. Not timed at scale; the console comes with E33-2."),
     "E33-2": ("done", "Console: a Groups page (#/groups) where an engineer sets the attribute for account and household, lists the largest groups and opens one to see its members (profile ids only), and a Groups tab in Customer 360 showing a person's groups. Checked in the CI headless-browser smoke test; not run locally."),
     "E33-3": ("done", "GET /v1/customers/{id}/devices reads, from the device_id property of stored events in the last days (default 90, at most 365), the devices a person was seen on (shown as a short fingerprint, never the id) and the other people seen on the same devices. A device on more than five people is shared and links nobody. Read only: nothing is merged or stored. A Devices tab in Customer 360. Tested against PostgreSQL; the console check runs in CI only. Limits: the property name is fixed (device_id), it reads events live without an index on the property, and it has not been timed at scale."),
+    "E34-1": ("done", "PUT /v1/event-refresh/{segment} (min_interval_seconds 60 to 86400, default 300), GET to list, DELETE to stop. Appending events marks the workspace's following segments with one cheap statement; the scheduler pass evaluates a marked segment once its interval has passed since its last run, so a burst of events costs one evaluation, and then syncs the audiences set to follow it. Tested against PostgreSQL: marking, the interval, workspace isolation, turning off. Limits: it is a debounce, not a per-event evaluation, so a change waits up to the interval plus the scheduler tick; events mark every following segment in the workspace, not only those that read that event type; profile attribute writes do not mark (use a refresh schedule); the evaluation itself is the existing one and has not been timed at scale."),
 }
 
 def totals():

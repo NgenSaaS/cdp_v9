@@ -238,6 +238,7 @@ impl Control {
             what.sort_unstable();
             what.dedup();
             self.refresh_live_traits(workspace, &who, &what);
+            self.mark_events_arrived(workspace);
         }
         let total = events.len() as u64;
         Ok(Appended {
