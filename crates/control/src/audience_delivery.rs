@@ -1022,11 +1022,27 @@ impl Control {
         delivery: &Delivery,
         reason: &str,
     ) -> Result<String, Diagnostic> {
+        self.fail_delivery_after(delivery, reason, None)
+    }
+
+    /// As [`Control::fail_delivery`], for a destination that said how long to wait (a
+    /// `Retry-After` header, in seconds). The delivery waits the longer of that and its own
+    /// backoff, at most a day.
+    ///
+    /// # Errors
+    /// A database diagnostic.
+    pub fn fail_delivery_after(
+        &mut self,
+        delivery: &Delivery,
+        reason: &str,
+        retry_after: Option<i64>,
+    ) -> Result<String, Diagnostic> {
         let s = self.delivery_scope(&delivery.workspace, &delivery.audience)?;
         let reason: String = reason.chars().take(500).collect();
         let attempt = json!([{ "attempt": delivery.attempts, "at": Utc::now().to_rfc3339(), "error": reason }]);
         #[allow(clippy::cast_precision_loss)] // a few seconds, far below 2^53
-        let delay = retry_delay(&delivery.destination, delivery.attempts) as f64;
+        let delay = retry_delay(&delivery.destination, delivery.attempts)
+            .max(retry_after.unwrap_or(0).clamp(0, 86_400)) as f64;
         let row = self
             .client
             .query_one(

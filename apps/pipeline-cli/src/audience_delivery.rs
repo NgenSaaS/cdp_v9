@@ -24,6 +24,21 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// How an output tells the delivery loop what an endpoint's `Retry-After` asked for.
+const RETRY_AFTER_HINT: &str = "retry_after_seconds=";
+
+/// The wait a `Retry-After` header asks for: whole seconds, or an HTTP date (a date in the past
+/// is no wait). Anything else is ignored.
+fn retry_after_seconds(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<i64>() {
+        return (seconds >= 0).then_some(seconds);
+    }
+    chrono::DateTime::parse_from_rfc2822(value)
+        .ok()
+        .map(|at| (at.with_timezone(&chrono::Utc) - now).num_seconds().max(0))
+}
+
 fn failure(message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("audience.destination", message).with_code("PLAT-AUD-010")
 }
@@ -614,7 +629,21 @@ impl Output for RestOutput {
             );
         }
         request.send_string(&body).map_err(|e| match e {
-            ureq::Error::Status(code, _) => failure(format!("the endpoint answered {code}")),
+            ureq::Error::Status(code, response) => {
+                let error = failure(format!("the endpoint answered {code}"));
+                // A throttled or busy endpoint may say how long to wait; the delivery honours it.
+                let wait = (code == 429 || code == 503)
+                    .then(|| {
+                        response
+                            .header("Retry-After")
+                            .and_then(|v| retry_after_seconds(v, chrono::Utc::now()))
+                    })
+                    .flatten();
+                match wait {
+                    Some(seconds) => error.with_remediation(format!("{RETRY_AFTER_HINT}{seconds}")),
+                    None => error,
+                }
+            }
             ureq::Error::Transport(t) => failure(format!(
                 "the endpoint could not be reached ({:?})",
                 t.kind()
@@ -811,8 +840,13 @@ pub fn run_one(
             Ok(sent)
         }
         Err(error) => {
+            let wait = error
+                .remediation
+                .as_deref()
+                .and_then(|r| r.strip_prefix(RETRY_AFTER_HINT))
+                .and_then(|n| n.parse::<i64>().ok());
             let state = control
-                .fail_delivery(delivery, &error.message)
+                .fail_delivery_after(delivery, &error.message, wait)
                 .unwrap_or_else(|_| "unknown".into());
             Err(format!("{} (now {state})", error.message))
         }
@@ -993,4 +1027,31 @@ pub fn delivery_file(
         "{audience}-{sync}.{}",
         if csv { "csv" } else { "ndjson" }
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_after_seconds;
+    use chrono::TimeZone;
+
+    #[test]
+    fn retry_after_is_seconds_or_a_date_and_nothing_else() {
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 22, 12, 0, 0)
+            .unwrap();
+        assert_eq!(retry_after_seconds("120", now), Some(120));
+        assert_eq!(retry_after_seconds(" 0 ", now), Some(0));
+        assert_eq!(retry_after_seconds("-5", now), None);
+        assert_eq!(
+            retry_after_seconds("Tue, 22 Dec 2026 12:05:00 GMT", now),
+            Some(300)
+        );
+        assert_eq!(
+            retry_after_seconds("Tue, 22 Dec 2026 11:00:00 GMT", now),
+            Some(0),
+            "a date in the past is no wait"
+        );
+        assert_eq!(retry_after_seconds("soon", now), None);
+        assert_eq!(retry_after_seconds("", now), None);
+    }
 }
