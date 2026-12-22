@@ -164,3 +164,26 @@ sync:
 - A dry run writes no evidence.
 
 `vector-writer backfill --config <file>` reads the source again from its beginning and rewrites whatever differs in the database; what is the same is left alone. It is recorded as a `backfill` run. Stop the running service first so two writers do not overlap. It does not remove anything the source no longer lists; the hourly sweep does that.
+
+## The console page (Vector Sync)
+
+The platform console has a **Vector Sync** page under Data Management. It shows the source and database, the guardrail settings, how many records each rule has blocked, the most recent blocked records, embedding spend against its limits, and recent runs with their checksums.
+
+A blocked record appears by customer id, the rule that blocked it and the guard's detail (for example the kinds of personal data found). Its content, and the phrases the rules look for, are never in the view.
+
+Two settings connect them. The writer's token is a secret reference and the endpoint is off without it:
+
+```yaml
+# vector writer configuration
+status_token: secret://env/VECTOR_WRITER_STATUS_TOKEN
+```
+
+```
+# platform environment
+CDP_VECTOR_WRITER_URL=https://vector-writer.internal:9120
+CDP_VECTOR_WRITER_TOKEN_FILE=/run/secrets/vector_writer_status_token   # or CDP_VECTOR_WRITER_TOKEN
+```
+
+The browser never talks to the writer: the console asks the platform (`GET /v1/vector-writer`, viewer role), and the platform asks the writer's `GET /v1/status` with the token. The page says so when nothing is configured, when the writer refuses the token, or when it cannot be reached. The writer is still its own service: it depends on no platform code and the platform on none of the writer's.
+
+The view is a snapshot taken after each sync run, so it can be up to one poll interval old. Blocked counts are since the writer started; run records come from `evidence_dir` and survive restarts.

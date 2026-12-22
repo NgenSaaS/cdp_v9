@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 184] = [
+pub const ROUTES: [Route; 185] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -128,6 +128,7 @@ pub const ROUTES: [Route; 184] = [
     ),
     route("get", "/v1/pipelines/{name}/diff", Permission::Read, None),
     route("get", "/v1/overview", Permission::Read, None),
+    route("get", "/v1/vector-writer", Permission::Read, None),
     route("get", "/v1/sources", Permission::Read, None),
     route("get", "/v1/activity", Permission::Read, None),
     route("post", "/v1/activity/seen", Permission::Read, None),
@@ -971,6 +972,7 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route("/v1/pipelines/{name}/lineage", get(pipeline_lineage))
         .route("/v1/pipelines/{name}/diff", get(pipeline_diff))
         .route("/v1/overview", get(overview))
+        .route("/v1/vector-writer", get(vector_writer))
         .route("/v1/sources", get(sources))
         .route(
             "/v1/sources/{name}",
@@ -2678,6 +2680,57 @@ async fn overview(State(state): State<Shared>, Query(params): Query<SourceParams
     Ok(ok(
         with_control(&state, move |c| c.overview(&workspace)).await?
     ))
+}
+
+/// The vector writer's own status view, relayed (E29-17). The writer is a separate service that
+/// depends on nothing here; this only reads its `/v1/status` with the token set for it.
+async fn vector_writer(State(_state): State<Shared>) -> ApiResult {
+    Ok(ok(blocking(|| Ok(read_vector_writer())).await?))
+}
+
+fn read_vector_writer() -> Value {
+    let url = std::env::var("CDP_VECTOR_WRITER_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty());
+    let token = std::env::var("CDP_VECTOR_WRITER_TOKEN_FILE")
+        .ok()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .or_else(|| std::env::var("CDP_VECTOR_WRITER_TOKEN").ok())
+        .map(|t| t.trim().to_owned())
+        .unwrap_or_default();
+    relay_vector_writer(url.as_deref(), &token)
+}
+
+fn relay_vector_writer(url: Option<&str>, token: &str) -> Value {
+    let Some(url) = url else {
+        return json!({"configured": false});
+    };
+    let down = |reason: &str| json!({"configured": true, "reachable": false, "reason": reason});
+    let call = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(5))
+        .redirects(0)
+        .build()
+        .get(&format!("{}/v1/status", url.trim_end_matches('/')))
+        .set("Authorization", &format!("Bearer {token}"))
+        .call();
+    match call {
+        Ok(resp) => match resp
+            .into_string()
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        {
+            Some(mut v) => {
+                v["configured"] = true.into();
+                v["reachable"] = true.into();
+                v
+            }
+            None => down("the writer's answer was not understood"),
+        },
+        Err(ureq::Error::Status(401, _)) => down("the writer refused the token"),
+        Err(ureq::Error::Status(404, _)) => down("the writer has no status token set"),
+        Err(ureq::Error::Status(code, _)) => down(&format!("the writer answered {code}")),
+        Err(ureq::Error::Transport(_)) => down("cannot reach the writer"),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -6688,5 +6741,66 @@ mod tests {
         assert!(same(b"secret", b"secret"));
         assert!(!same(b"secret", b"secreT"));
         assert!(!same(b"secret", b"secret2"));
+    }
+}
+
+#[cfg(test)]
+mod vector_writer_tests {
+    use super::relay_vector_writer;
+    use std::io::{Read, Write};
+
+    /// Answers one request with `status` and `body`, and hands back what was asked.
+    fn once(status: &str, body: &str) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (status, body) = (status.to_owned(), body.to_owned());
+        let seen = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let asked = String::from_utf8_lossy(&buf[..n]).to_string();
+            write!(
+                s,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            asked
+        });
+        (url, seen)
+    }
+
+    #[test]
+    fn nothing_is_configured_until_a_url_is_set() {
+        assert_eq!(
+            relay_vector_writer(None, ""),
+            serde_json::json!({"configured": false})
+        );
+    }
+
+    #[test]
+    fn the_writers_view_is_relayed_with_the_token_and_says_why_when_it_cannot_be() {
+        let (url, seen) = once("200 OK", r#"{"passed":3,"blocked":{"deny_term":1}}"#);
+        let v = relay_vector_writer(Some(&url), "tok");
+        assert_eq!(v["configured"], true);
+        assert_eq!(v["reachable"], true);
+        assert_eq!(v["passed"], 3);
+        let asked = seen.join().unwrap();
+        assert!(asked.starts_with("GET /v1/status "), "{asked}");
+        assert!(asked.to_lowercase().contains("authorization: bearer tok"));
+
+        let (url, _) = once("401 Unauthorized", "{}");
+        let v = relay_vector_writer(Some(&url), "bad");
+        assert_eq!(v["reachable"], false);
+        assert_eq!(v["reason"], "the writer refused the token");
+
+        let (url, _) = once("404 Not Found", "{}");
+        assert_eq!(
+            relay_vector_writer(Some(&url), "")["reason"],
+            "the writer has no status token set"
+        );
+
+        let v = relay_vector_writer(Some("http://127.0.0.1:1"), "t");
+        assert_eq!(v["reason"], "cannot reach the writer");
     }
 }

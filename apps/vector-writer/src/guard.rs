@@ -364,6 +364,29 @@ impl Guard {
         }
     }
 
+    /// The rules in force, for display: settings and counts, never the phrases or values that
+    /// the rules look for.
+    #[must_use]
+    pub fn summary(&self) -> Value {
+        let c = &self.config;
+        serde_json::json!({
+            "text_fields": c.text_fields,
+            "metadata_fields": c.metadata_fields,
+            "deny_if_rules": c.deny_if.len(),
+            "deny_terms": c.deny_terms.len(),
+            "pii": format!("{:?}", c.pii).to_lowercase(),
+            "pii_kinds": if c.pii_detect.is_empty() { Value::Null } else { Value::from(c.pii_detect.len()) },
+            "min_chars": c.min_chars,
+            "max_chars": c.max_chars,
+            "on_too_long": format!("{:?}", c.on_too_long).to_lowercase(),
+            "allowed_scripts": c.allowed_scripts.len(),
+            "max_foreign_share": c.max_foreign_share,
+            "skip_unchanged": c.skip_unchanged,
+            "block_duplicates": c.block_duplicates,
+            "dry_run": c.dry_run,
+        })
+    }
+
     /// Runs one record through the rules.
     pub fn check(&mut self, record: &Record) -> Verdict {
         let v = self.decide(record);

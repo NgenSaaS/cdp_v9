@@ -617,7 +617,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 const REVEAL_SECONDS = 60;
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -1591,6 +1591,73 @@ async function audiencesView() {
     found.length
       ? table(['Audience', 'Segment', 'Purpose', 'Holds', 'Last sync'], found.map((a) => ({ name: a.name, cells: [a.name, a.segment, a.purpose, n(a.held), a.last_sync ? h('span', {}, badge(a.last_sync === 'succeeded' ? 'succeeded' : 'failed'), ' ' + when(a.last_sync_at)) : 'never'] })), (r) => { location.hash = '#/audience/' + encodeURIComponent(r.name); })
       : h('div', { class: 'empty' }, 'No audiences yet.'));
+}
+
+// --- vector sync (E29-17) ---------------------------------------------------
+// The vector writer's own view, relayed by the platform. A blocked record is shown by its id and
+// the reason it was blocked, never its content.
+
+const epoch = (t) => (t ? when(new Date(t * 1000).toISOString()) : 'never');
+
+async function vectorView() {
+  const v = await get('/v1/vector-writer');
+  if (!v.configured) {
+    view.replaceChildren(h('h2', {}, 'Vector sync'),
+      h('div', { class: 'empty' }, 'No vector writer is connected. Set CDP_VECTOR_WRITER_URL and CDP_VECTOR_WRITER_TOKEN_FILE on the platform, and status_token in the writer\'s configuration.'));
+    return;
+  }
+  if (!v.reachable) {
+    view.replaceChildren(h('h2', {}, 'Vector sync'), h('div', { class: 'error' }, 'The vector writer cannot be read: ' + v.reason + '.'),
+      h('div', { class: 'row' }, h('button', { onclick: route }, 'Retry')));
+    return;
+  }
+  if (v.starting) {
+    view.replaceChildren(h('h2', {}, 'Vector sync'), h('div', { class: 'empty' }, 'The writer has started and has not finished a first run yet.'),
+      h('div', { class: 'row' }, h('button', { onclick: route }, 'Refresh')));
+    return;
+  }
+  const blocked = Object.entries(v.blocked || {});
+  const totalBlocked = blocked.reduce((a, [, c]) => a + c, 0);
+  const g = v.guardrails || {};
+  const sp = v.spend;
+  const cap = (used, limit) => (limit == null ? n(used) + ' (no cap)' : n(used) + ' of ' + n(limit));
+  const kp = [
+    ['Source', v.source === 'kafka' ? 'Kafka topic' : 'Platform feed', 'Into ' + v.target],
+    ['Copied', n(v.passed), n(v.unchanged) + ' unchanged'],
+    ['Blocked', n(totalBlocked), 'since the writer started'],
+    ['Last good run', epoch(v.sync_last_ok), n(v.sync_failures) + ' failed runs'],
+  ];
+  const guardRows = [
+    ['Text built from', (g.text_fields || []).join(', ')],
+    ['Stored beside the vector', (g.metadata_fields || []).join(', ') || 'nothing'],
+    ['Personal data', g.pii + (g.pii_kinds ? ' (' + g.pii_kinds + ' kinds)' : ' (all kinds)')],
+    ['Blocked phrases', n(g.deny_terms) + ' phrases, ' + n(g.deny_if_rules) + ' field rules'],
+    ['Length', n(g.min_chars) + ' to ' + n(g.max_chars) + ' characters (too long: ' + g.on_too_long + ')'],
+    ['Duplicates', g.block_duplicates ? 'blocked' : 'allowed'],
+    ['Mode', g.dry_run ? 'dry run: nothing is written' : 'live'],
+  ];
+  const kv = (rows) => table(['Setting', 'Value'], rows.map((r) => ({ cells: r })));
+  view.replaceChildren(
+    h('h2', {}, 'Vector sync'),
+    h('p', { class: 'lead' }, 'The vector writer copies customer profiles into a vector database. Blocked records are listed by id and reason only; their content is never shown here.'),
+    h('div', { class: 'grid g4' }, kp.map(([l, val, d]) => h('div', { class: 'kpi' }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, val), h('div', { class: 'd' }, d)))),
+    h('h3', {}, 'Guardrails'), kv(guardRows),
+    h('h3', {}, 'Blocked by reason'),
+    blocked.length ? table(['Reason', 'Records'], blocked.map(([r, c]) => ({ cells: [r, n(c)] }))) : h('div', { class: 'empty' }, 'Nothing has been blocked.'),
+    h('h3', {}, 'Recent blocked records'),
+    (v.recent_blocks || []).length
+      ? table(['Customer', 'Reason', 'Detail'], v.recent_blocks.map((b) => ({ cells: [b.id, b.reason, b.detail] })))
+      : h('div', { class: 'empty' }, 'No blocked records.'),
+    h('h3', {}, 'Embedding spend today'),
+    sp ? kv([['Requests', cap(sp.day_requests, sp.daily_requests_cap)], ['Estimated tokens', cap(sp.day_tokens, sp.daily_tokens_cap)],
+      ['Per minute limit', sp.requests_per_minute_cap == null ? 'no cap' : n(sp.requests_per_minute_cap)],
+      ['Circuit breaker', sp.breaker_open_until && sp.breaker_open_until * 1000 > Date.now() ? 'open until ' + epoch(sp.breaker_open_until) : 'closed']])
+      : h('div', { class: 'empty' }, 'No spend limits are set.'),
+    h('h3', {}, 'Recent runs'),
+    (v.runs || []).length
+      ? table(['Started', 'Kind', 'Outcome', 'Written', 'Removed', 'Blocked', 'Checksum'], v.runs.map((r) => ({ cells: [epoch(r.started_at), r.kind, badge(r.outcome === 'ok' ? 'succeeded' : 'failed'), n(r.counts.written), n(r.counts.removed), n(r.counts.blocked), (r.checksum || '').slice(0, 12)] })))
+      : h('div', { class: 'empty' }, 'No run evidence yet (set sync.evidence_dir in the writer).'),
+    h('div', { class: 'row' }, h('button', { onclick: route }, 'Refresh')));
 }
 
 async function audienceView(name) {
@@ -2672,7 +2739,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   approvalsBadge();
   loading();
@@ -2685,6 +2752,7 @@ async function route() {
     else if (parts[0] === 'customer' && parts[1]) { crumbs(['Workspace', '#/'], ['Customer Explorer', '#/customers'], [parts[1]]); await customer360(parts[1]); }
     else if (parts[0] === 'segment' && parts[1]) { crumbs(['Workspace', '#/'], ['Segments', '#/segments'], [parts[1]]); await segmentView(parts[1]); }
     else if (parts[0] === 'audience' && parts[1]) { crumbs(['Workspace', '#/'], ['Audiences', '#/audiences'], [parts[1]]); await audienceView(parts[1]); }
+    else if (parts[0] === 'vector') { crumbs(['Data Management', '#/'], ['Vector Sync']); await vectorView(); }
     else if (parts[0] === 'audiences') { crumbs(['Workspace', '#/'], ['Audiences']); await audiencesView(); }
     else if (parts[0] === 'segments') { crumbs(['Workspace', '#/'], ['Segments']); await segmentsView(); }
     else if (parts[0] === 'customers') { crumbs(['Workspace', '#/'], ['Customer Explorer']); await customersView(); }

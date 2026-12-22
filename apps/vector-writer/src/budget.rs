@@ -126,6 +126,12 @@ impl Budget {
         })
     }
 
+    /// The limits, for display.
+    #[must_use]
+    pub fn limits(&self) -> &BudgetConfig {
+        &self.config
+    }
+
     /// The part to save.
     #[must_use]
     pub fn state(&self) -> &State {
