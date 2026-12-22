@@ -254,6 +254,28 @@ impl Control {
                 }),
             ));
         }
+        // A run that landed far fewer rows than the source's recent average (E31-1).
+        for h in self.source_health(workspace)? {
+            let v = &h["volume"];
+            if v["breached"] != true {
+                continue;
+            }
+            let Some(source) = h["name"].as_str() else {
+                continue;
+            };
+            let at = h["last_run_ok_at"]
+                .as_str()
+                .and_then(|t| t.parse::<DateTime<Utc>>().ok())
+                .unwrap_or_else(Utc::now);
+            items.push((
+                at,
+                json!({
+                    "kind": "volume_drop", "level": "warning", "at": at.to_rfc3339(),
+                    "text": format!("{source} landed {} rows in its last run, {}% of its recent average", v["latest"], v["percent"]),
+                    "source": source, "latest": v["latest"], "average": v["average"], "floor_percent": v["floor_percent"],
+                }),
+            ));
+        }
         Ok(items)
     }
 }

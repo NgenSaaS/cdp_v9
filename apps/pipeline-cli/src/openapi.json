@@ -6420,6 +6420,53 @@
         }
       }
     },
+    "/v1/sources/{name}/volume": {
+      "put": {
+        "operationId": "setSourceVolume",
+        "summary": "Set the volume floor of a source (audited)",
+        "tags": [
+          "sources"
+        ],
+        "x-required-role": "engineer",
+        "description": "Body: `min_percent` (0 to 100, 0 turns the check off) or null for the default of 50. A successful run that lands less than this percent of the average of the runs before it (up to seven, at least three) is `volume.breached` in /v1/sources/health and appears in the activity feed as a `volume_drop`.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The SLA now in force.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such source."
+          },
+          "422": {
+            "description": "Bad hours."
+          }
+        }
+      }
+    },
     "/v1/backfills": {
       "get": {
         "summary": "Backfill requests, newest first",

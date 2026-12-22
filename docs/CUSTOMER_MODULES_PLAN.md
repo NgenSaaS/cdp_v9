@@ -9,7 +9,7 @@ Ten modules in two groups, shown in the console navigation:
 - **Workspace:** Overview, Customer 360, Customer Explorer, Segments, Audiences.
 - **Data management:** Data Sources, Data Ingestion, Data Mapping, Identity Resolution, Data Quality.
 
-The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **15 epics (E16–E30), 129 stories, 840 points**, in 5 releases after GA.
+The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **16 epics (E16–E31), 133 stories, 864 points**, in 5 releases after GA.
 
 **This conflicts with two scope cuts in the GA plan (section 3 there) and needs a founders' decision:**
 
@@ -131,9 +131,9 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M2 | Ingest, map, resolve, check | S20–S24 | 13 Sep – 19 Nov 2027 | 164 / 175 (94%) | A client source flows through mapping and deterministic identity resolution into the profile store, with quality scores |
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
-| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 238 / 330 (72%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
+| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 262 / 330 (79%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 745 of 840 points (113 stories done, 11 partly, 3 testing pending). Total 840 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 748 of 864 points (114 stories done, 11 partly, 3 testing pending). Total 864 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -154,6 +154,7 @@ Done: 745 of 840 points (113 stories done, 11 partly, 3 testing pending). Total 
 | E28 | Activation depth | More destinations, per-member sync status and rules so the wrong people are not contacted. | 53 | M5 |
 | E29 | Vector writer service | A separate service that streams platform data, with guardrails, into vector databases. It depends on the platform only through its API and feeds; the platform does not depend on it. | 103 | M5 |
 | E30 | Consent and privacy workflow | Requests from the people the data is about, handled with approval, a deadline and evidence; retention that is a policy with a report; consent by purpose and channel. | 43 | M5 |
+| E31 | Data contracts and observability | Checks on what arrives, alerts that reach people outside the console, and a plan for what events should look like. | 24 | M5 |
 
 ## 10. Backlog by epic
 
@@ -392,6 +393,17 @@ Requests from the people the data is about, handled with approval, a deadline an
 | E30-5 | Retention policies per data class (events, failed rows, exports, activity log) with a report of what each run removed | 8 | M5 | Each run reports counts per class and removes nothing outside its policy | done: Retention policies per data class (events, failed rows and rejected stream messages, ingestion warnings, profile and quality snapshots): PUT /v1/retention/{class} (1-3650 days, admin), POST /v1/retention/run (dry run by default), scheduler runs each workspace about daily and audits it; every run records one line per class with the cutoff and rows removed, never values. Migration 62. Append-only records (audit, consent history, identity decisions, versions) are not offered. Limits: archived Parquet files are not touched; one delete statement per table; no console page yet. |
 | E30-6 | Consent by purpose and channel (email, sms, push) enforced when audiences are built | 8 | M5 | A member without consent for the purpose on that channel is excluded and counted | done: Consent by purpose and channel: a purpose may carry one channel after a colon (marketing:email); each is its own purpose, so an audience, a segment consent filter or the feed on marketing:email counts only an explicit grant for that channel, and a general grant does not stand in for it. Withdrawing the general purpose withdraws every channel under it, each written to the history with the reason; withdrawing one channel leaves the others. Tested against PostgreSQL through an audience sync: grant, general withdrawal, one-channel withdrawal. Limits: the channel is a naming convention on the purpose (no list of channels to manage), and the console consent form takes it as typed. |
 | E30-7 | Privacy report: consent by purpose and channel, withdrawals in a period, requests by state | 3 | M5 | Numbers match the underlying tables | done: Privacy report (GET /v1/privacy-report?days=, admin): consent by purpose with its channel (granted, withdrawn), withdrawals in the period, requests by kind and state with the overdue count, erasures in the period and the retention classes with their last runs; counts only, tested to name no customer. Console Privacy page (#/privacy) shows it and lets an admin set or clear a retention policy, count what a run would remove and run now (checked in headless Chrome in CI). |
+
+### E31 — Data contracts and observability
+
+Checks on what arrives, alerts that reach people outside the console, and a plan for what events should look like.
+
+| ID | Story | Pts | Release | Acceptance | Status |
+|---|---|---|---|---|---|
+| E31-1 | Volume check per source: a run far below its recent average is flagged in health and the activity feed (webhook and email digests) | 3 | M5 | A run at a fifth of the average is flagged; the floor is set per source | done: Volume check per source: the latest successful ingest run is compared with the average of the up to seven before it (at least three needed); below the floor (default 50 percent, PUT /v1/sources/{name}/volume sets 0-100, 0 is off, null is the default) it shows as volume.breached in GET /v1/sources/health and as a volume_drop line in the activity feed, which the existing webhook and email digests (E17-7) deliver. Counts only. Migration 63. Limit: it reads pipeline run row counts, so a source fed only through the events API has no volume check; no console control yet (E31-4). |
+| E31-2 | Schema-change detection on connected sources: a new, dropped or retyped column raises a review item | 8 | M5 | A dropped column is a review item, not a silent mapping failure |  |
+| E31-3 | Tracking plan: the events and fields the business expects, checked at ingestion | 8 | M5 | An unplanned event or a missing required field is counted and shown, and can be refused |  |
+| E31-4 | Console: volume floor on the source page, review items, tracking plan editor | 5 | M5 | Each can be used without the API |  |
 
 ## 11. Order of work inside each release
 

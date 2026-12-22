@@ -176,6 +176,12 @@ EPICS = [
   ("E30-6", "Consent by purpose and channel (email, sms, push) enforced when audiences are built", 8, "M5", "A member without consent for the purpose on that channel is excluded and counted"),
   ("E30-7", "Privacy report: consent by purpose and channel, withdrawals in a period, requests by state", 3, "M5", "Numbers match the underlying tables"),
  ]),
+ ("E31", "Data contracts and observability", "Checks on what arrives, alerts that reach people outside the console, and a plan for what events should look like.", [
+  ("E31-1", "Volume check per source: a run far below its recent average is flagged in health and the activity feed (webhook and email digests)", 3, "M5", "A run at a fifth of the average is flagged; the floor is set per source"),
+  ("E31-2", "Schema-change detection on connected sources: a new, dropped or retyped column raises a review item", 8, "M5", "A dropped column is a review item, not a silent mapping failure"),
+  ("E31-3", "Tracking plan: the events and fields the business expects, checked at ingestion", 8, "M5", "An unplanned event or a missing required field is counted and shown, and can be refused"),
+  ("E31-4", "Console: volume floor on the source page, review items, tracking plan editor", 5, "M5", "Each can be used without the API"),
+ ]),
 ]
 
 # Progress: story id -> (state, note). Only what is merged and tested is "done".
@@ -307,6 +313,7 @@ STATUS = {
     "E30-5": ("done", "Retention policies per data class (events, failed rows and rejected stream messages, ingestion warnings, profile and quality snapshots): PUT /v1/retention/{class} (1-3650 days, admin), POST /v1/retention/run (dry run by default), scheduler runs each workspace about daily and audits it; every run records one line per class with the cutoff and rows removed, never values. Migration 62. Append-only records (audit, consent history, identity decisions, versions) are not offered. Limits: archived Parquet files are not touched; one delete statement per table; no console page yet."),
     "E30-6": ("done", "Consent by purpose and channel: a purpose may carry one channel after a colon (marketing:email); each is its own purpose, so an audience, a segment consent filter or the feed on marketing:email counts only an explicit grant for that channel, and a general grant does not stand in for it. Withdrawing the general purpose withdraws every channel under it, each written to the history with the reason; withdrawing one channel leaves the others. Tested against PostgreSQL through an audience sync: grant, general withdrawal, one-channel withdrawal. Limits: the channel is a naming convention on the purpose (no list of channels to manage), and the console consent form takes it as typed."),
     "E30-7": ("done", "Privacy report (GET /v1/privacy-report?days=, admin): consent by purpose with its channel (granted, withdrawn), withdrawals in the period, requests by kind and state with the overdue count, erasures in the period and the retention classes with their last runs; counts only, tested to name no customer. Console Privacy page (#/privacy) shows it and lets an admin set or clear a retention policy, count what a run would remove and run now (checked in headless Chrome in CI)."),
+    "E31-1": ("done", "Volume check per source: the latest successful ingest run is compared with the average of the up to seven before it (at least three needed); below the floor (default 50 percent, PUT /v1/sources/{name}/volume sets 0-100, 0 is off, null is the default) it shows as volume.breached in GET /v1/sources/health and as a volume_drop line in the activity feed, which the existing webhook and email digests (E17-7) deliver. Counts only. Migration 63. Limit: it reads pipeline run row counts, so a source fed only through the events API has no volume check; no console control yet (E31-4)."),
 }
 
 def totals():
