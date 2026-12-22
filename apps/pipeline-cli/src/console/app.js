@@ -617,7 +617,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 const REVEAL_SECONDS = 60;
 const NAV = [
   ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Data Contracts', '#/contracts', 'quality', 'viewer'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -2804,6 +2804,54 @@ async function privacyView() {
       r.retention.runs.length ? table(['When', 'Class', 'Cutoff', 'Removed', 'By'], r.retention.runs.slice(0, 10).map((x) => ({ cells: [when(x.at), x.class + (x.dry_run ? ' (count only)' : ''), when(x.cutoff), n(x.removed), x.actor] }))) : '')));
 }
 
+// Data contracts (E31-4): the tracking plan, schema changes on datasets, and the volume floor of each source.
+async function contractsView() {
+  const [plan, changes, health] = await Promise.all([get(ws('/v1/tracking-plan')), get('/v1/schema-changes'), get(ws('/v1/sources/health'))]);
+  const msg = h('div', { id: 'contracts-msg' });
+  const fail = (e) => msg.replaceChildren(h('div', { class: 'error' }, e.message));
+  const eng = can('engineer');
+  const mode = h('select', { 'aria-label': 'Tracking plan mode', disabled: eng ? null : '' },
+    ['off', 'warn', 'enforce'].map((m) => h('option', { value: m, selected: m === plan.mode ? '' : null }, m)));
+  mode.addEventListener('change', async () => {
+    try { await call('PUT', ws('/v1/tracking-plan/mode'), JSON.stringify({ mode: mode.value })); route(); } catch (e) { fail(e); }
+  });
+  const name = h('input', { 'aria-label': 'Event type', placeholder: 'order_completed' });
+  const required = h('input', { 'aria-label': 'Required fields', placeholder: 'total, currency', style: 'width:16em' });
+  const add = h('button', { type: 'button', onclick: async () => {
+    try {
+      const req = required.value.split(',').map((x) => x.trim()).filter(Boolean);
+      await call('PUT', ws('/v1/tracking-plan/events/' + encodeURIComponent(name.value.trim())), JSON.stringify({ required: req }));
+      route();
+    } catch (e) { fail(e); }
+  } }, 'Plan this event');
+  const planned = plan.events.map((e) => ({ cells: [h('b', {}, e.event), e.required.length ? e.required.join(', ') : 'no required fields',
+    eng ? h('button', { type: 'button', onclick: async () => { try { await post(ws('/v1/tracking-plan/events/' + encodeURIComponent(e.event) + '/remove'), ''); route(); } catch (x) { fail(x); } } }, 'Remove') : ''] }));
+  const changeRows = changes.map((c) => ({ cells: [c.dataset, c.kind, c.column, (c.from || '') + (c.from && c.to ? ' → ' : '') + (c.to || ''), when(c.seen_at),
+    eng ? h('button', { type: 'button', onclick: async () => { try { await post('/v1/schema-changes/' + c.id + '/dismiss', ''); route(); } catch (x) { fail(x); } } }, 'Reviewed') : ''] }));
+  const volumeRows = health.sources.map((x) => {
+    const v = x.volume || {};
+    const input = h('input', { type: 'number', min: '0', max: '100', 'aria-label': 'Lowest share of the average for ' + x.name, value: v.floor_percent == null ? '' : String(v.floor_percent), style: 'width:5em' });
+    const save = h('button', { type: 'button', onclick: async () => {
+      try { await call('PUT', ws('/v1/sources/' + encodeURIComponent(x.name) + '/volume'), JSON.stringify({ min_percent: input.value === '' ? null : Number(input.value) })); route(); } catch (e) { fail(e); }
+    } }, 'Save');
+    return { cells: [h('b', {}, x.name), v.latest == null ? 'no runs yet' : n(v.latest) + ' rows (' + (v.percent == null ? '–' : v.percent + '%') + ' of ' + (v.average == null ? '–' : n(Math.round(v.average))) + ')',
+      v.breached ? badge('below floor', 'warn') : 'ok', eng ? h('span', { class: 'row' }, input, '%', save) : (v.floor_percent == null ? '' : v.floor_percent + '%')] };
+  });
+  view.replaceChildren(h('h1', {}, 'Data Contracts'),
+    h('p', { class: 'lead' }, 'What the data is expected to look like: the events and fields you plan, the columns that changed on a dataset, and how far a source may fall below its usual volume before it is flagged. Names and counts only; no values.'),
+    msg,
+    h('div', { class: 'pn', id: 'tracking-plan' }, h('h3', {}, 'Tracking plan'), h('div', { class: 'pb' },
+      h('p', { class: 'mute' }, 'off checks nothing. warn stores every event and counts what breaks the plan. enforce refuses a batch that breaks it. An empty plan plans nothing.'),
+      h('div', { class: 'row' }, h('label', {}, 'Mode ', mode)),
+      planned.length ? table(['Event', 'Required fields', ''], planned) : h('div', { class: 'empty' }, 'No events planned.'),
+      eng ? h('div', { class: 'row' }, name, required, add) : '',
+      plan.violations.length ? table(['Event', 'Problem', 'Seen', 'Refused', 'Last'], plan.violations.map((v) => ({ cells: [v.event, v.problem, n(v.seen), n(v.refused), when(v.last_at)] }))) : '')),
+    h('div', { class: 'pn', id: 'schema-changes' }, h('h3', {}, 'Schema changes'), h('div', { class: 'pb' },
+      changeRows.length ? table(['Dataset', 'Change', 'Column', 'Type', 'Seen', ''], changeRows) : h('div', { class: 'empty' }, 'No open schema changes.'))),
+    h('div', { class: 'pn', id: 'volume-floors' }, h('h3', {}, 'Volume floor by source'), h('div', { class: 'pb' },
+      volumeRows.length ? table(['Source', 'Last run', 'State', 'Floor (% of recent average)'], volumeRows) : h('div', { class: 'empty' }, 'No sources.'))));
+}
+
 // Requests from the people the data is about: access and erasure, with approval, deadlines and evidence (E30-4).
 async function requestsView() {
   const out = await get(ws('/v1/subject-requests?limit=100'));
@@ -2913,7 +2961,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('?')[0].split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'contracts' ? '#/contracts' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   approvalsBadge();
   loading();
@@ -2939,6 +2987,7 @@ async function route() {
     else if (parts[0] === 'identity') { crumbs(['Data management', '#/sources'], ['Identity Resolution']); await identityView(); }
     else if (parts[0] === 'approvals') { crumbs(['Workspace', '#/'], ['Approvals']); await approvalsView(); }
     else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
+    else if (parts[0] === 'contracts') { crumbs(['Data management', '#/sources'], ['Data Contracts']); await contractsView(); }
     else if (parts[0] === 'privacy') { crumbs(['Data management', '#/sources'], ['Privacy']); await privacyView(); }
     else if (parts[0] === 'requests') { crumbs(['Data management', '#/sources'], ['Requests']); await requestsView(); }
     else if (parts[0] === 'erasures') { crumbs(['Data management', '#/sources'], ['Erasures']); await erasuresView(); }
