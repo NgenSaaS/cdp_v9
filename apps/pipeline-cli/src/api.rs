@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 195] = [
+pub const ROUTES: [Route; 196] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -633,6 +633,7 @@ pub const ROUTES: [Route; 195] = [
         Some("customer.erase_schedule"),
     ),
     route("get", "/v1/retention", Permission::Audit, None),
+    route("get", "/v1/privacy-report", Permission::Audit, None),
     route(
         "put",
         "/v1/retention/{class}",
@@ -1194,6 +1195,7 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route("/v1/erasures", get(list_erasures))
         .route("/v1/customers/{id}/erase/schedule", post(schedule_erasure))
         .route("/v1/retention", get(get_retention))
+        .route("/v1/privacy-report", get(privacy_report))
         .route("/v1/retention/run", post(run_retention))
         .route("/v1/retention/{class}", put(set_retention))
         .route("/v1/retention/{class}/clear", post(clear_retention))
@@ -1809,6 +1811,8 @@ async fn pipeline_diff(
 struct CustomerParams {
     workspace: Option<String>,
     limit: Option<i64>,
+    /// Look-back period of the privacy report (E30-7).
+    days: Option<i64>,
     after: Option<String>,
     /// The reason for seeing personal data unmasked (admin only, audited).
     reveal: Option<String>,
@@ -6088,6 +6092,19 @@ async fn subject_access_file(
     .await?;
     let detail = format!("{workspace}: request {id} checksum {}", out["checksum"]);
     Ok(with_detail(ok(out), detail))
+}
+
+async fn privacy_report(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let days = params.days.unwrap_or(30);
+    let out = with_control(&state, move |c| {
+        c.privacy_report(&workspace, days, chrono::Utc::now())
+    })
+    .await?;
+    Ok(ok(out))
 }
 
 async fn get_retention(

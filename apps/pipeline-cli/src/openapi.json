@@ -7656,6 +7656,16 @@
         }
       }
     },
+    "/v1/privacy-report": {
+      "get": {
+        "summary": "Consent by purpose and channel, withdrawals, requests, erasures and retention runs over the last N days (days, default 30, at most 366); counts only",
+        "responses": {
+          "200": {
+            "description": "The report"
+          }
+        }
+      }
+    },
     "/v1/retention": {
       "get": {
         "summary": "Data classes with their retention policy and last run, and the newest runs",
