@@ -181,18 +181,10 @@ impl Control {
             .map_err(db)?;
         let mut runs = Vec::new();
         for (workspace, kind, name, fire) in claimed? {
-            let mut triggered: Vec<String> = Vec::new();
+            let mut evaluated: Option<Value> = None;
             let outcome = match kind.as_str() {
                 "segment" => self.evaluate_segment(&workspace, &name).map(|result| {
-                    // A segment whose membership moved starts the audiences set to follow it.
-                    let moved = ["entered", "exited"]
-                        .iter()
-                        .any(|k| result[*k].as_i64().unwrap_or(0) > 0);
-                    if moved {
-                        triggered = self
-                            .audiences_following(&workspace, &name)
-                            .unwrap_or_default();
-                    }
+                    evaluated = Some(result);
                 }),
                 "trait" => self.compute_trait(&workspace, &name).map(|_| ()),
                 _ => self
@@ -219,19 +211,15 @@ impl Control {
                     ],
                 )
                 .map_err(db)?;
-            for audience in triggered {
-                let outcome = self.sync_audience(
+            // A segment whose membership moved starts the audiences set to follow it.
+            if let Some(result) = &evaluated {
+                runs.extend(self.sync_following(
                     &workspace,
-                    &audience,
+                    &name,
+                    result,
                     "scheduler",
-                    Some(&format!("trigger-{name}-{}", fire.timestamp())),
-                );
-                runs.push(RefreshRun {
-                    workspace: workspace.clone(),
-                    kind: "audience".to_owned(),
-                    name: audience,
-                    error: outcome.err().map(|e| e.message),
-                });
+                    &format!("trigger-{name}-{}", fire.timestamp()),
+                ));
             }
             runs.push(RefreshRun {
                 workspace,
@@ -241,6 +229,40 @@ impl Control {
             });
         }
         Ok(runs)
+    }
+
+    /// After a segment was evaluated: when members entered or left, syncs each audience of the
+    /// segment that is set to follow it (E28-9). `key` makes a repeat of the same pass harmless.
+    /// Returns the audiences that were synced, with the reason for any that failed.
+    pub fn sync_following(
+        &mut self,
+        workspace: &str,
+        segment: &str,
+        evaluated: &Value,
+        actor: &str,
+        key: &str,
+    ) -> Vec<RefreshRun> {
+        let moved = ["entered", "exited"]
+            .iter()
+            .any(|k| evaluated[*k].as_i64().unwrap_or(0) > 0);
+        if !moved {
+            return Vec::new();
+        }
+        let audiences = self
+            .audiences_following(workspace, segment)
+            .unwrap_or_default();
+        audiences
+            .into_iter()
+            .map(|audience| {
+                let outcome = self.sync_audience(workspace, &audience, actor, Some(key));
+                RefreshRun {
+                    workspace: workspace.to_owned(),
+                    kind: "audience".to_owned(),
+                    name: audience,
+                    error: outcome.err().map(|e| e.message),
+                }
+            })
+            .collect()
     }
 
     /// The audiences of a segment that are set to be synced after the segment changes (E28-9).

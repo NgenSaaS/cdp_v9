@@ -3244,14 +3244,27 @@ async fn rollback_segment(
 
 async fn evaluate_segment(
     State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
     Path(name): Path<String>,
     Query(params): Query<CustomerParams>,
 ) -> ApiResult {
     let workspace = workspace(params.workspace);
     let detail = format!("{workspace}/{name}");
     let full = params.full == Some(true);
+    let by = principal.subject;
     let done = with_control(&state, move |c| {
-        c.evaluate_segment_mode(&workspace, &name, full)
+        let mut result = c.evaluate_segment_mode(&workspace, &name, full)?;
+        // Audiences set to follow this segment are synced when its members moved (E28-9). The key
+        // is the second, so sending the same request twice at once syncs once.
+        let key = format!("manual-{name}-{}", chrono::Utc::now().timestamp());
+        let synced = c.sync_following(&workspace, &name, &result, &by, &key);
+        if !synced.is_empty() {
+            result["audiences_synced"] = synced
+                .iter()
+                .map(|r| json!({"audience": r.name, "error": r.error}))
+                .collect();
+        }
+        Ok(result)
     })
     .await?;
     Ok(with_detail(ok(done), detail))
