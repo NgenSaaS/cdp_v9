@@ -78,10 +78,9 @@ fn people_are_grouped_by_an_open_attribute_and_only_that() {
         c.group_members("acme", "account", "initech", 10).unwrap(),
         ["a1", "a2"]
     );
-    assert!(
-        c.group_members("acme", "account", "nobody", 10)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        c.group_members("acme", "account", "nobody", 10).unwrap(),
+        Vec::<String>::new()
     );
 
     // A person's groups, with sizes; someone with no company has none.
@@ -90,7 +89,7 @@ fn people_are_grouped_by_an_open_attribute_and_only_that() {
         of,
         [json!({"kind": "account", "attribute": "x_company", "key": "initech", "size": 2})]
     );
-    assert!(c.groups_of("acme", "a4").unwrap().is_empty());
+    assert_eq!(c.groups_of("acme", "a4").unwrap(), Vec::<Value>::new());
 
     // A household can use a model attribute that is open; moving company moves group at once.
     c.put_group_kind("acme", "household", "x_company", "eng")
@@ -108,7 +107,7 @@ fn people_are_grouped_by_an_open_attribute_and_only_that() {
 
     // Another workspace sees nothing of it.
     assert_eq!(c.group_kinds("globex").unwrap().len(), 0);
-    assert!(c.groups_of("globex", "g1").unwrap().is_empty());
+    assert_eq!(c.groups_of("globex", "g1").unwrap(), Vec::<Value>::new());
 
     assert!(c.remove_group_kind("acme", "household").unwrap());
     assert!(!c.remove_group_kind("acme", "household").unwrap());
