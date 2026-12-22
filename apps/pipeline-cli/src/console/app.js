@@ -1618,12 +1618,14 @@ async function traitsView() {
     const field = h('input', { type: 'text', maxlength: '64', placeholder: 'amount', value: d.field || '', 'aria-label': 'Event field' });
     const win = h('input', { type: 'number', min: '1', max: '3650', placeholder: 'all time', value: d.window_days || '', 'aria-label': 'Window in days' });
     const typ = h('select', { 'aria-label': 'Value type' }, [['text', 'Text'], ['number', 'Number']].map(([v, l]) => h('option', { value: v, selected: v === (d.type || 'text') }, l)));
+    const live = h('input', { type: 'checkbox', checked: !!d.live, 'aria-label': 'Update as events arrive' });
     const desc = h('input', { type: 'text', maxlength: '200', placeholder: 'What it means', value: d.description || '', 'aria-label': 'Description' });
     const definition = () => {
       const o = { event_kind: kind.value.trim(), aggregate: agg.value };
       if (agg.value !== 'count') o.field = field.value.trim();
       if (win.value) o.window_days = Number(win.value);
       if (agg.value === 'first' || agg.value === 'last') o.type = typ.value;
+      if (live.checked) o.live = true;
       if (desc.value.trim()) o.description = desc.value.trim();
       return o;
     };
@@ -1640,7 +1642,7 @@ async function traitsView() {
       t ? h('button', { onclick: () => guard(async () => { if (!confirm('Delete the definition of ' + t.name + '? Stored values stay on the profiles.')) return; await call('DELETE', ws('/v1/traits/' + encodeURIComponent(t.name))); await traitsView(); }) }, 'Delete') : null)
       : h('p', { class: 'mute' }, 'Changing a trait needs the engineer role.');
     editor.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, t ? 'Trait ' + t.name : 'New trait'), h('div', { class: 'pb' },
-      h('div', { class: 'row' }, name, kind, agg, field, win, typ), h('div', { class: 'row' }, desc), buttons)));
+      h('div', { class: 'row' }, name, kind, agg, field, win, typ), h('div', { class: 'row' }, desc, h('label', {}, live, ' Update as events arrive')), buttons)));
     result.replaceChildren();
   }
 
@@ -1652,7 +1654,7 @@ async function traitsView() {
         t.name,
         word(t.definition.aggregate) + (t.definition.field ? ' of ' + t.definition.field : '') + ' for ' + t.definition.event_kind,
         t.definition.window_days ? t.definition.window_days + ' days' : 'all time',
-        t.last_computed_at ? when(t.last_computed_at) : 'never',
+        (t.last_computed_at ? when(t.last_computed_at) : 'never') + (t.definition.live ? ' (live)' : ''),
         n(t.last_profiles),
         t.last_error ? h('span', {}, badge('failed'), ' ' + t.last_error) : (t.last_computed_at ? badge('succeeded') : 'not computed yet'),
       ] })), (r) => form(found.find((x) => x.name === r.name)))

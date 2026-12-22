@@ -218,6 +218,16 @@ impl Control {
                 &[&workspace, &ids, &tss, &profiles, &kinds, &props, &sources],
             )
             .map_err(|e| vec![db_error("append events", &e)])?;
+        if inserted > 0 {
+            // Traits that are kept live follow the new events; the events are stored either way.
+            let mut who = profiles.clone();
+            who.sort_unstable();
+            who.dedup();
+            let mut what = kinds.clone();
+            what.sort_unstable();
+            what.dedup();
+            self.refresh_live_traits(workspace, &who, &what);
+        }
         let total = events.len() as u64;
         Ok(Appended {
             accepted: inserted,

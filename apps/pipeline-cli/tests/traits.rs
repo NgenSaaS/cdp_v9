@@ -315,3 +315,98 @@ fn a_trait_is_worked_out_from_events_and_filters_like_any_attribute() {
     child.kill().ok();
     child.wait().ok();
 }
+
+#[test]
+fn a_live_trait_follows_arriving_events_once_and_leaves_others_alone() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_REQUIRE_ALL requires CDP_IT_PG_URL"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_live_{}", std::process::id());
+    let (mut child, addr) = serve(&url, &schema);
+    let admin = |m: &str, p: &str, b: Option<&Value>| call(&addr, "t0ken", m, p, b);
+    let value = |id: &str, name: &str| {
+        let (_, _, p) = admin("GET", &format!("/v1/customers/{id}"), None);
+        p["attributes"][name].clone()
+    };
+    let send = |events: Value| admin("POST", "/v1/events", Some(&json!({ "events": events })));
+    let ago = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+
+    admin(
+        "POST",
+        "/v1/customers/batch",
+        Some(&json!({"profiles": [
+            {"id": "p1", "attributes": {"city": "Pune"}},
+            {"id": "p2", "attributes": {"city": "Oslo"}},
+        ]})),
+    );
+    let live =
+        json!({"event_kind": "purchase", "aggregate": "sum", "field": "amount", "live": true});
+    assert_eq!(admin("PUT", "/v1/traits/x_live_spend", Some(&live)).0, 201);
+    let manual = json!({"event_kind": "purchase", "aggregate": "count"});
+    assert_eq!(
+        admin("PUT", "/v1/traits/x_manual_orders", Some(&manual)).0,
+        201
+    );
+    let (status, _, body) = admin(
+        "PUT",
+        "/v1/traits/x_bad_live",
+        Some(&json!({"event_kind": "purchase", "aggregate": "count", "live": "yes"})),
+    );
+    assert_eq!(status, 422, "{body}");
+
+    // The value is there as soon as the event is, with no compute.
+    send(
+        json!([{"id": "e1", "profile_id": "p1", "type": "purchase", "ts": ago(1), "properties": {"amount": 10}}]),
+    );
+    assert_eq!(value("p1", "x_live_spend").as_f64(), Some(10.0));
+    assert!(value("p2", "x_live_spend").is_null(), "p2 had no event");
+    assert!(
+        value("p1", "x_manual_orders").is_null(),
+        "a trait that is not live waits for its compute"
+    );
+
+    let e2_at = ago(0);
+    // A second event adds; the same event sent again changes nothing; a late one still counts.
+    send(
+        json!([{"id": "e2", "profile_id": "p1", "type": "purchase", "ts": e2_at, "properties": {"amount": 5}}]),
+    );
+    assert_eq!(value("p1", "x_live_spend").as_f64(), Some(15.0));
+    send(
+        json!([{"id": "e2", "profile_id": "p1", "type": "purchase", "ts": e2_at, "properties": {"amount": 5}}]),
+    );
+    assert_eq!(
+        value("p1", "x_live_spend").as_f64(),
+        Some(15.0),
+        "repeated once"
+    );
+    send(
+        json!([{"id": "e3", "profile_id": "p1", "type": "purchase", "ts": ago(100), "properties": {"amount": 1000}}]),
+    );
+    assert_eq!(
+        value("p1", "x_live_spend").as_f64(),
+        Some(1015.0),
+        "late event"
+    );
+
+    // Another kind of event does not touch it, and it equals a full compute.
+    send(
+        json!([{"id": "e4", "profile_id": "p1", "type": "refund", "ts": ago(0), "properties": {"amount": 99}}]),
+    );
+    assert_eq!(value("p1", "x_live_spend").as_f64(), Some(1015.0));
+    let (_, _, out) = admin("POST", "/v1/traits/x_live_spend/compute", None);
+    assert_eq!(
+        out["changed"].as_i64(),
+        Some(0),
+        "live already equals a full compute: {out}"
+    );
+
+    child.kill().ok();
+    child.wait().ok();
+}

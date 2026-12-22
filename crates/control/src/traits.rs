@@ -33,7 +33,8 @@ const AGGREGATES: [&str; 7] = [
     "first",
     "last",
 ];
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 7] = [
+    "live",
     "event_kind",
     "aggregate",
     "field",
@@ -66,6 +67,8 @@ pub struct Definition {
     /// `number` or `text`: the type of the attribute that holds the value.
     pub value_type: &'static str,
     pub description: Option<String>,
+    /// Update the value for a profile as its events arrive (E27-3), as well as on a schedule.
+    pub live: bool,
 }
 
 impl Definition {
@@ -139,6 +142,10 @@ impl Definition {
                     .to_owned(),
             ),
         };
+        let live = match object.get("live").filter(|l| !l.is_null()) {
+            None => false,
+            Some(l) => l.as_bool().ok_or_else(|| bad("live: true or false"))?,
+        };
         Ok(Self {
             event_kind,
             aggregate,
@@ -146,6 +153,7 @@ impl Definition {
             window_days,
             value_type,
             description,
+            live,
         })
     }
 
@@ -161,6 +169,7 @@ impl Definition {
         json!({
             "event_kind": self.event_kind, "aggregate": self.aggregate, "field": self.field,
             "window_days": self.window_days, "type": self.value_type, "description": self.description,
+            "live": self.live,
         })
     }
 
@@ -485,6 +494,72 @@ impl Control {
                 Err(diagnostic)
             }
         }
+    }
+
+    /// Brings the `live` traits up to date for the profiles that just received events of the
+    /// given kinds (E27-3). Only those profiles are read. A trait that fails keeps the reason in
+    /// `last_error` and the others still run; the events are already stored, so a failure here
+    /// never loses one. Returns how many profile values changed.
+    ///
+    /// A window that moves with the clock is not handled here (nothing arrives when an event
+    /// ages out); the scheduled refresh does that.
+    pub fn refresh_live_traits(
+        &mut self,
+        workspace: &str,
+        profile_ids: &[&str],
+        kinds: &[&str],
+    ) -> u64 {
+        let Ok(all) = self.list_traits(workspace) else {
+            return 0;
+        };
+        let s = self.s().to_owned();
+        let ids: Vec<String> = profile_ids.iter().map(|p| (*p).to_owned()).collect();
+        let mut changed = 0u64;
+        for t in all {
+            let (Some(name), Ok(definition)) = (
+                t["name"].as_str().map(str::to_owned),
+                Definition::parse(&t["definition"]),
+            ) else {
+                continue;
+            };
+            if !definition.live || !kinds.contains(&definition.event_kind.as_str()) {
+                continue;
+            }
+            let field = definition.field.clone().unwrap_or_default();
+            let select = definition
+                .select("AND e.profile_id = ANY($6::text[])")
+                .replace("{s}", &s);
+            let result = self.client.execute(
+                &format!(
+                    "WITH agg AS ({select})
+                     UPDATE {s}.customer_profiles p
+                        SET attributes = jsonb_set(p.attributes, ARRAY['{name}'], agg.v),
+                            version = p.version + 1, updated_at = now()
+                       FROM agg
+                      WHERE p.workspace = $1 AND p.profile_id = agg.profile_id
+                        AND p.attributes -> '{name}' IS DISTINCT FROM agg.v"
+                ),
+                &[
+                    &workspace,
+                    &definition.event_kind,
+                    &field,
+                    &definition.window_days,
+                    &NUMBER_PATTERN,
+                    &ids,
+                ],
+            );
+            match result {
+                Ok(n) => changed += n,
+                Err(e) => {
+                    let diagnostic = db_error("update live trait", &e);
+                    let _ = self.client.execute(
+                        &format!("UPDATE {s}.customer_traits SET last_error = $3 WHERE workspace = $1 AND name = $2"),
+                        &[&workspace, &name, &diagnostic.message],
+                    );
+                }
+            }
+        }
+        changed
     }
 
     /// Removes the definition: the value stops being recomputed. The attribute and the values on
