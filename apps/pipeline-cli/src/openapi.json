@@ -7713,6 +7713,29 @@
         }
       }
     },
+    "/v1/schema-changes": {
+      "get": {
+        "summary": "Columns added, dropped or retyped on catalogued datasets, newest first; days=0 includes the dismissed",
+        "responses": {
+          "200": {
+            "description": "The changes"
+          }
+        }
+      }
+    },
+    "/v1/schema-changes/{id}/dismiss": {
+      "post": {
+        "summary": "Mark a schema change as reviewed",
+        "responses": {
+          "200": {
+            "description": "Dismissed"
+          },
+          "422": {
+            "description": "No open change with that id"
+          }
+        }
+      }
+    },
     "/v1/tracking-plan": {
       "get": {
         "summary": "The tracking plan: mode, planned events with their required fields, and counts of what broke it (event and field names only)",

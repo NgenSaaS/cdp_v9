@@ -182,6 +182,14 @@ fn upsert(
         .schema
         .as_ref()
         .map(|s| serde_json::to_value(s).unwrap_or_default());
+    // A schema that differs from the last one seen is a change to review (E31-2).
+    let before: Option<Value> = tx
+        .query_opt(
+            &format!("SELECT schema FROM {s}.datasets WHERE namespace = $1 AND name = $2"),
+            &[&facts.namespace, &facts.name],
+        )
+        .map_err(|e| db_error("catalog", &e))?
+        .and_then(|r| r.get(0));
     // What the document declares wins; what it leaves out is kept.
     let row = tx
         .query_one(
@@ -211,7 +219,51 @@ fn upsert(
             ],
         )
         .map_err(|e| db_error("catalog", &e))?;
-    Ok(row.get(0))
+    let id: i64 = row.get(0);
+    if let (Some(old), Some(new)) = (before.and_then(fields), facts.schema.as_ref()) {
+        for (kind, column, from, to) in schema_drift(&old, new) {
+            tx.execute(
+                &format!(
+                    "INSERT INTO {s}.schema_changes (dataset_id, kind, column_name, from_type, to_type)
+                     VALUES ($1, $2, $3, $4, $5)"
+                ),
+                &[&id, &kind, &column, &from, &to],
+            )
+            .map_err(|e| db_error("catalog", &e))?;
+        }
+    }
+    Ok(id)
+}
+
+fn fields(v: Value) -> Option<Vec<Field>> {
+    serde_json::from_value(v).ok()
+}
+
+/// One change to a schema: kind, column, old type, new type.
+type Drift = (&'static str, String, Option<String>, Option<String>);
+
+/// What changed between two schemas: columns added, dropped or retyped.
+#[must_use]
+pub fn schema_drift(old: &[Field], new: &[Field]) -> Vec<Drift> {
+    let mut out = Vec::new();
+    for f in new {
+        match old.iter().find(|o| o.name == f.name) {
+            None => out.push(("added", f.name.clone(), None, Some(f.data_type.clone()))),
+            Some(o) if o.data_type != f.data_type => out.push((
+                "retyped",
+                f.name.clone(),
+                Some(o.data_type.clone()),
+                Some(f.data_type.clone()),
+            )),
+            Some(_) => {}
+        }
+    }
+    for o in old {
+        if !new.iter().any(|f| f.name == o.name) {
+            out.push(("dropped", o.name.clone(), Some(o.data_type.clone()), None));
+        }
+    }
+    out
 }
 
 fn record_columns(
@@ -518,5 +570,68 @@ impl Control {
             datasets: rows.iter().map(dataset).collect(),
             edges,
         })
+    }
+}
+
+impl Control {
+    /// Schema changes on catalogued datasets, newest first; the dismissed ones only on request.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn schema_changes(&mut self, include_dismissed: bool) -> Result<Vec<Value>, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT c.id, c.dataset_id, d.namespace, d.name, c.kind, c.column_name,
+                            c.from_type, c.to_type, c.seen_at, c.dismissed_by, c.dismissed_at
+                     FROM {s}.schema_changes c JOIN {s}.datasets d ON d.id = c.dataset_id
+                     WHERE $1 OR c.dismissed_at IS NULL
+                     ORDER BY c.seen_at DESC, c.id DESC LIMIT 200"
+                ),
+                &[&include_dismissed],
+            )
+            .map_err(|e| db_error("catalog", &e))?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let seen: DateTime<Utc> = r.get(8);
+                let at: Option<DateTime<Utc>> = r.get(10);
+                serde_json::json!({
+                    "id": r.get::<_, i64>(0), "dataset_id": r.get::<_, i64>(1),
+                    "dataset": format!("{}/{}", r.get::<_, String>(2), r.get::<_, String>(3)),
+                    "kind": r.get::<_, String>(4), "column": r.get::<_, String>(5),
+                    "from": r.get::<_, Option<String>>(6), "to": r.get::<_, Option<String>>(7),
+                    "seen_at": seen.to_rfc3339(),
+                    "dismissed_by": r.get::<_, Option<String>>(9),
+                    "dismissed_at": at.map(|t| t.to_rfc3339()),
+                })
+            })
+            .collect())
+    }
+
+    /// Marks a schema change as reviewed.
+    ///
+    /// # Errors
+    /// `PLAT-CAT-002` when there is no open change with that id.
+    pub fn dismiss_schema_change(&mut self, id: i64, by: &str) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        let n = self
+            .client
+            .execute(
+                &format!(
+                    "UPDATE {s}.schema_changes SET dismissed_by = $2, dismissed_at = now()
+                     WHERE id = $1 AND dismissed_at IS NULL"
+                ),
+                &[&id, &by],
+            )
+            .map_err(|e| db_error("catalog", &e))?;
+        if n == 0 {
+            return Err(
+                Diagnostic::invalid("id", "an open schema change").with_code("PLAT-CAT-002")
+            );
+        }
+        Ok(())
     }
 }

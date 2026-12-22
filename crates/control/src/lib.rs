@@ -1528,6 +1528,21 @@ CREATE POLICY workspace_isolation ON {s}.tracking_violations
     USING (workspace = current_setting('cdp.workspace', true))
     WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
+    // Schema changes on catalogued datasets (E31-2): a column added, dropped or retyped.
+    "
+CREATE TABLE {s}.schema_changes (
+    id bigserial PRIMARY KEY,
+    dataset_id bigint NOT NULL REFERENCES {s}.datasets (id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK (kind IN ('added', 'dropped', 'retyped')),
+    column_name text NOT NULL,
+    from_type text,
+    to_type text,
+    seen_at timestamptz NOT NULL DEFAULT now(),
+    dismissed_by text,
+    dismissed_at timestamptz
+);
+CREATE INDEX schema_changes_open ON {s}.schema_changes (seen_at DESC) WHERE dismissed_at IS NULL;
+",
 ];
 
 impl Control {
