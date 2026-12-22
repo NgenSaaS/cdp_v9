@@ -66,6 +66,10 @@ pub struct Config {
     /// What to copy from the platform's change feed.
     #[serde(default)]
     pub sync: Option<sync::SyncConfig>,
+    /// A `secret://` reference to the token that lets the platform's console read `/v1/status`.
+    /// Without it the endpoint is off.
+    #[serde(default)]
+    pub status_token: Option<String>,
 }
 
 fn default_listen() -> String {
@@ -112,6 +116,15 @@ impl Config {
             return Err(ConfigError(
                 "platform.url: must start with https:// (http:// only for the machine itself)"
                     .to_owned(),
+            ));
+        }
+        if config
+            .status_token
+            .as_deref()
+            .is_some_and(|t| !t.starts_with("secret://"))
+        {
+            return Err(ConfigError(
+                "status_token: must be a secret:// reference, never the token itself".to_owned(),
             ));
         }
         if !config.platform.token.starts_with("secret://") {
@@ -237,6 +250,8 @@ pub struct Status {
     sync_removed: AtomicU64,
     sync_swept: AtomicU64,
     sync_last_ok: AtomicI64,
+    snapshot: std::sync::Mutex<serde_json::Value>,
+    api_token: std::sync::Mutex<Option<String>>,
 }
 
 fn now() -> i64 {
@@ -326,6 +341,12 @@ pub fn start_with_token(
         .map_err(|e| ConfigError(format!("listen: {e}")))?;
     let status = Arc::new(Status::default());
     status.started.store(now(), Ordering::Relaxed);
+    if let Some(r) = &config.status_token {
+        let t = resolve_secret(r)?;
+        if let Ok(mut g) = status.api_token.lock() {
+            *g = Some(t);
+        }
+    }
 
     let mut extra = Vec::new();
     if config.sync.is_some() {
@@ -409,6 +430,7 @@ fn serve(listener: std::net::TcpListener, status: Arc<Status>, stop: Arc<AtomicB
             .route("/healthz", get(|| async { "ok" }))
             .route("/readyz", get(ready))
             .route("/metrics", get(metrics))
+            .route("/v1/status", get(status_view))
             .with_state(status);
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
@@ -418,6 +440,48 @@ fn serve(listener: std::net::TcpListener, status: Arc<Status>, stop: Arc<AtomicB
             })
             .await;
     });
+}
+
+/// The console's view. Needs `Authorization: Bearer <status_token>`; off when none is set.
+async fn status_view(
+    AxState(status): AxState<Arc<Status>>,
+    headers: axum::http::HeaderMap,
+) -> (StatusCode, axum::Json<serde_json::Value>) {
+    let want = status.api_token.lock().map_or(None, |g| g.clone());
+    let Some(want) = want else {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({"error": "off"})),
+        );
+    };
+    let got = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !same(got.as_bytes(), want.as_bytes()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({"error": "unauthorised"})),
+        );
+    }
+    let mut v = status
+        .snapshot
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if v.is_null() {
+        v = serde_json::json!({"starting": true});
+    }
+    v["platform_up"] = status.platform_up.load(Ordering::Relaxed).into();
+    v["sync_last_ok"] = status.sync_last_ok.load(Ordering::Relaxed).into();
+    v["sync_failures"] = status.sync_failures.load(Ordering::Relaxed).into();
+    (StatusCode::OK, axum::Json(v))
+}
+
+/// Compares without stopping at the first difference.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 async fn ready(AxState(status): AxState<Arc<Status>>) -> (StatusCode, &'static str) {
@@ -528,7 +592,11 @@ fn sync_thread(config: &Config, token: &str, status: &Status, stop: &AtomicBool)
         }
         if let Some(s) = syncer.as_mut() {
             let mut ok = true;
-            match s.run_once() {
+            let result = s.run_once();
+            if let Ok(mut g) = status.snapshot.lock() {
+                *g = s.snapshot();
+            }
+            match result {
                 Ok(st) => {
                     status
                         .sync_upserted

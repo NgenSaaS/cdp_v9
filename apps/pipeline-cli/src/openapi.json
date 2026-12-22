@@ -2786,6 +2786,70 @@
         }
       }
     },
+    "/v1/vector-writer": {
+      "get": {
+        "operationId": "vectorWriter",
+        "summary": "Vector writer status for the console: guardrail settings, blocked counts and reasons, spend and recent runs",
+        "tags": [
+          "workspace"
+        ],
+        "x-required-role": "viewer",
+        "description": "Requires the viewer role. Relays the vector writer service's own status view. Answers {\"configured\": false} when CDP_VECTOR_WRITER_URL is not set, and {\"configured\": true, \"reachable\": false, \"reason\": ...} when the service cannot be read. Blocked records are listed by id and reason, never content.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The writer's view, or why there is none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role is below viewer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The control database or the identity provider is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/overview": {
       "get": {
         "operationId": "overview",

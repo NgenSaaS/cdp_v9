@@ -451,6 +451,60 @@ impl Syncer {
         result
     }
 
+    /// What the console shows: the rules, what they have blocked and why (ids and reasons, never
+    /// content), the embedding spend against its limits, and the latest runs.
+    #[must_use]
+    pub fn snapshot(&self) -> Value {
+        let report = self.guard.report();
+        let recent: Vec<Value> = report
+            .recent_blocks
+            .iter()
+            .rev()
+            .take(100)
+            .map(|b| serde_json::json!({"id": b.id, "reason": b.reason.name(), "detail": b.detail}))
+            .collect();
+        let spend = self.budget.as_ref().map(|b| {
+            let (s, l) = (b.state(), b.limits());
+            serde_json::json!({
+                "day_requests": s.requests, "day_tokens": s.tokens,
+                "daily_requests_cap": l.daily_requests, "daily_tokens_cap": l.daily_tokens,
+                "requests_per_minute_cap": l.requests_per_minute,
+                "breaker_open_until": s.open_until,
+            })
+        });
+        let runs = self
+            .config
+            .evidence_dir
+            .as_ref()
+            .map_or_else(Vec::new, |d| {
+                let text = std::fs::read_to_string(d.join("runs.jsonl")).unwrap_or_default();
+                let mut all: Vec<Value> = text
+                    .lines()
+                    .filter_map(|l| serde_json::from_str(l).ok())
+                    .collect();
+                all.reverse();
+                all.truncate(20);
+                all
+            });
+        serde_json::json!({
+            "source": if self.config.kafka.is_some() { "kafka" } else { "platform_feed" },
+            "target": self.target_name(),
+            "guardrails": self.guard.summary(),
+            "passed": report.passed,
+            "unchanged": report.unchanged,
+            "blocked": report.blocked,
+            "redactions": report.redactions,
+            "recent_blocks": recent,
+            "spend": spend,
+            "runs": runs,
+            "updated_at": unix_now(),
+        })
+    }
+
+    fn target_name(&self) -> &'static str {
+        self.target.name()
+    }
+
     /// Where the source has been read to: a feed place, or an offset per partition.
     fn place(&self) -> Value {
         if self.config.kafka.is_some() {

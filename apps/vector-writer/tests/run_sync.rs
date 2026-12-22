@@ -130,3 +130,93 @@ fn the_service_stays_up_and_says_so_when_its_database_cannot_be_used() {
     handle.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn get_with(addr: std::net::SocketAddr, path: &str, bearer: Option<&str>) -> (u16, String) {
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let auth = bearer.map_or(String::new(), |b| format!("Authorization: Bearer {b}\r\n"));
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let code = out
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    (
+        code,
+        out.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned(),
+    )
+}
+
+#[test]
+fn the_console_view_shows_rules_blocks_and_runs_without_customer_content() {
+    let world = Arc::new(Mutex::new(World::default()));
+    let base = serve(world.clone());
+    let dir = std::env::temp_dir().join(format!("vw-view-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = format!("vw_view_{}", std::process::id());
+    raw()
+        .batch_execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .unwrap();
+    {
+        let mut w = world.lock().unwrap();
+        w.events = vec![
+            profile(1, "p1", "tea for two", "Oslo"),
+            profile(2, "p2", "wants the forbidden thing", "Rome"),
+        ];
+        w.eligible = vec!["p1".into(), "p2".into()];
+    }
+    // HOME is always set; its value stands in for the token the deployment would supply.
+    let token = std::env::var("HOME").unwrap();
+    let text = format!(
+        "platform:\n  url: {base}\n  token: secret://env/PLATFORM_TOKEN\n  workspace: acme\nlisten: 127.0.0.1:0\npoll_seconds: 1\nstatus_token: secret://env/HOME\n\
+         embedding:\n  provider: openai_compatible\n  url: {base}/v1/embeddings\n  model: m\n  max_retries: 0\n  dimensions: 4\n\
+         guard:\n  text_fields: [bio]\n  metadata_fields: [city]\n  deny_terms: [forbidden]\n\
+         budget:\n  daily_requests: 1000\n\
+         target:\n  kind: pgvector\n  url: secret://env/VW_IT_PGVECTOR_URL\n  table: {table}\n\
+         sync:\n  purpose: personalisation\n  checkpoint: {d}/cp.json\n  evidence_dir: {d}/ev\n",
+        d = dir.display()
+    );
+    let cfg = Config::parse(&text).unwrap();
+    let handle = start_with_token(&cfg, "t0ken".into(), Arc::new(AtomicBool::new(false))).unwrap();
+    wait_for("one point written", || {
+        metric(handle.addr, "vector_writer_points_written_total") >= 1
+    });
+
+    assert_eq!(get_with(handle.addr, "/v1/status", None).0, 401);
+    assert_eq!(get_with(handle.addr, "/v1/status", Some("wrong")).0, 401);
+    let mut view = serde_json::Value::Null;
+    wait_for("a snapshot with the block", || {
+        let (code, body) = get_with(handle.addr, "/v1/status", Some(&token));
+        view = serde_json::from_str(&body).unwrap_or_default();
+        code == 200
+            && view["recent_blocks"]
+                .as_array()
+                .is_some_and(|b| !b.is_empty())
+    });
+    assert_eq!(view["source"], "platform_feed");
+    assert_eq!(view["target"], "pgvector");
+    assert_eq!(view["guardrails"]["deny_terms"], 1);
+    assert_eq!(view["blocked"]["deny_term"], 1);
+    assert_eq!(view["recent_blocks"][0]["id"], "p2");
+    assert_eq!(view["recent_blocks"][0]["reason"], "deny_term");
+    assert_eq!(view["spend"]["daily_requests_cap"], 1000);
+    assert!(view["spend"]["day_requests"].as_u64().unwrap() >= 1);
+    assert_ne!(view["runs"].as_array().unwrap().len(), 0);
+    // Neither a customer's words nor the phrase the rule looks for is in the view.
+    let whole = view.to_string();
+    for secret in ["tea for two", "forbidden", "Oslo", "Rome", &token] {
+        assert!(!whole.contains(secret), "the view holds {secret}");
+    }
+    handle.stop();
+    raw()
+        .batch_execute(&format!("DROP TABLE IF EXISTS {table}"))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
