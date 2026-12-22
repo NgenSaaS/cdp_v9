@@ -9,6 +9,7 @@ pub mod budget;
 pub mod chroma;
 pub mod elastic;
 pub mod embed;
+pub mod evidence;
 pub mod guard;
 pub mod kafka;
 pub mod milvus;
@@ -429,6 +430,17 @@ async fn ready(AxState(status): AxState<Arc<Status>>) -> (StatusCode, &'static s
 
 async fn metrics(AxState(status): AxState<Arc<Status>>) -> String {
     status.metrics()
+}
+
+/// Reads the source again from its beginning and brings the database in line (what differs is
+/// rewritten, what is the same is left), writing the run's evidence like any run.
+///
+/// # Errors
+/// When the token, the settings, the source, the provider or the database stops it.
+pub fn backfill(config: &Config) -> Result<sync::Stats, sync::SyncError> {
+    let token = resolve_secret(&config.platform.token)
+        .map_err(|e| sync::SyncError::Local(e.to_string()))?;
+    build_syncer(config, &token)?.backfill()
 }
 
 /// Builds the sync loop from the configuration. Separate so a failure can be retried.
