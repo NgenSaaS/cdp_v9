@@ -133,7 +133,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 | M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 262 / 330 (79%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 748 of 864 points (114 stories done, 11 partly, 3 testing pending). Total 864 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 748 of 864 points (114 stories done, 12 partly, 3 testing pending). Total 864 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -402,7 +402,7 @@ Checks on what arrives, alerts that reach people outside the console, and a plan
 |---|---|---|---|---|---|
 | E31-1 | Volume check per source: a run far below its recent average is flagged in health and the activity feed (webhook and email digests) | 3 | M5 | A run at a fifth of the average is flagged; the floor is set per source | done: Volume check per source: the latest successful ingest run is compared with the average of the up to seven before it (at least three needed); below the floor (default 50 percent, PUT /v1/sources/{name}/volume sets 0-100, 0 is off, null is the default) it shows as volume.breached in GET /v1/sources/health and as a volume_drop line in the activity feed, which the existing webhook and email digests (E17-7) deliver. Counts only. Migration 63. Limit: it reads pipeline run row counts, so a source fed only through the events API has no volume check; no console control yet (E31-4). |
 | E31-2 | Schema-change detection on connected sources: a new, dropped or retyped column raises a review item | 8 | M5 | A dropped column is a review item, not a silent mapping failure |  |
-| E31-3 | Tracking plan: the events and fields the business expects, checked at ingestion | 8 | M5 | An unplanned event or a missing required field is counted and shown, and can be refused |  |
+| E31-3 | Tracking plan: the events and fields the business expects, checked at ingestion | 8 | M5 | An unplanned event or a missing required field is counted and shown, and can be refused | partial: Tracking plan: PUT /v1/tracking-plan/events/{event} plans an event type with its required fields, PUT /v1/tracking-plan/mode sets off, warn or enforce per workspace, GET /v1/tracking-plan shows the plan with counts of what broke it (event and field names only). Checked on every event append: warn counts, enforce refuses the batch with a line per offending event; unplanned events and missing or null required fields are the breaks. Migration 64. Tested against PostgreSQL through all three modes. Not yet: field types, optional fields, a suggested plan from seen events, a console page (E31-4). |
 | E31-4 | Console: volume floor on the source page, review items, tracking plan editor | 5 | M5 | Each can be used without the API |  |
 
 ## 11. Order of work inside each release

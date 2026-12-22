@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 197] = [
+pub const ROUTES: [Route; 201] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -638,6 +638,25 @@ pub const ROUTES: [Route; 197] = [
         Permission::Erase,
         Some("customer.erase_schedule"),
     ),
+    route("get", "/v1/tracking-plan", Permission::Read, None),
+    route(
+        "put",
+        "/v1/tracking-plan/mode",
+        Permission::SourceManage,
+        Some("tracking.mode"),
+    ),
+    route(
+        "put",
+        "/v1/tracking-plan/events/{event}",
+        Permission::SourceManage,
+        Some("tracking.event"),
+    ),
+    route(
+        "post",
+        "/v1/tracking-plan/events/{event}/remove",
+        Permission::SourceManage,
+        Some("tracking.remove"),
+    ),
     route("get", "/v1/retention", Permission::Audit, None),
     route("get", "/v1/privacy-report", Permission::Audit, None),
     route(
@@ -1201,6 +1220,13 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route("/v1/customers/erase-bulk", post(erase_customers))
         .route("/v1/erasures", get(list_erasures))
         .route("/v1/customers/{id}/erase/schedule", post(schedule_erasure))
+        .route("/v1/tracking-plan", get(get_tracking_plan))
+        .route("/v1/tracking-plan/mode", put(set_tracking_mode))
+        .route("/v1/tracking-plan/events/{event}", put(put_tracked_event))
+        .route(
+            "/v1/tracking-plan/events/{event}/remove",
+            post(remove_tracked_event),
+        )
         .route("/v1/retention", get(get_retention))
         .route("/v1/privacy-report", get(privacy_report))
         .route("/v1/retention/run", post(run_retention))
@@ -6145,6 +6171,84 @@ async fn privacy_report(
     })
     .await?;
     Ok(ok(out))
+}
+
+async fn get_tracking_plan(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.tracking_plan(&workspace)
+    })
+    .await?))
+}
+
+async fn set_tracking_mode(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-TRK-001")?;
+    let mode = d
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let (ws, m) = (workspace.clone(), mode.clone());
+    with_control(&state, move |c| c.set_tracking_mode(&ws, &m, &me)).await?;
+    Ok(with_detail(
+        ok(json!({ "mode": mode })),
+        format!("{workspace}: tracking plan {mode}"),
+    ))
+}
+
+async fn put_tracked_event(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(event): Path<String>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-TRK-001")?;
+    let required: Vec<String> = d
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let (ws, ev) = (workspace.clone(), event.clone());
+    let n = required.len();
+    with_control(&state, move |c| {
+        c.put_tracked_event(&ws, &ev, &required, &me)
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({ "event": event, "required": n })),
+        format!("{workspace}: {event} requires {n} fields"),
+    ))
+}
+
+async fn remove_tracked_event(
+    State(state): State<Shared>,
+    Path(event): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let (ws, ev) = (workspace.clone(), event.clone());
+    with_control(&state, move |c| c.remove_tracked_event(&ws, &ev)).await?;
+    Ok(with_detail(
+        ok(json!({ "removed": event })),
+        format!("{workspace}: {event} left the plan"),
+    ))
 }
 
 async fn get_retention(

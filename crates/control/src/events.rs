@@ -129,6 +129,7 @@ impl Control {
     /// # Errors
     /// `PLAT-EVT-001` for an invalid workspace, an oversized batch or an
     /// invalid event; a database diagnostic.
+    #[allow(clippy::too_many_lines)]
     pub fn append_events(
         &mut self,
         workspace: &str,
@@ -172,6 +173,16 @@ impl Control {
                 &[&workspace],
             )
             .map_err(|e| vec![db_error("set workspace", &e)])?;
+        // The tracking plan (E31-3): counted in `warn`, refused in `enforce`.
+        let refused = self
+            .check_tracking(workspace, events)
+            .map_err(|e| vec![e])?;
+        if !refused.is_empty() {
+            return Err(refused
+                .into_iter()
+                .map(|l| invalid(format!("{l} (tracking plan)")))
+                .collect());
+        }
         let s = self.s().to_owned();
         let days: BTreeSet<NaiveDate> = stamped.iter().map(|(_, ts, _)| ts.date_naive()).collect();
         for day in days {
