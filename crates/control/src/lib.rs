@@ -40,6 +40,7 @@ pub mod configcode;
 pub mod consent;
 pub mod customers;
 pub mod customfields;
+pub mod devices;
 pub mod erasure;
 pub mod erasure_requests;
 pub mod events;

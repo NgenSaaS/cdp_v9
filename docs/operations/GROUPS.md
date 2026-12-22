@@ -23,3 +23,18 @@ POST /v1/groups/account/remove                 stop grouping (engineer)
 - Limits: a call returns at most 500 groups or members. Counting groups reads the workspace's
   profiles, so on a very large workspace it is not instant; it has not been timed at scale.
   A household built on a free-text attribute is only as good as the data in it.
+
+## Devices
+
+`GET /v1/customers/{id}/devices?days=90` reads the `device_id` property of a person's stored
+events and lists the devices they were seen on and the other people seen on the same devices.
+Customer 360 shows it in a Devices tab.
+
+- A device is shown as a short fingerprint, never its id. Other people are listed by profile id.
+- A device seen on more than five people is a shared one (a kiosk, an office machine) and links
+  nobody.
+- It only reads. Nothing is merged and nothing is stored; two people on one device is a signal
+  for a person to weigh, and the merge rules of identity resolution are unchanged.
+- Limits: the property name is fixed (`device_id`); it reads events at request time without an
+  index on that property, so it is bounded by the look-back window (at most 365 days) and has not
+  been timed on a large workspace.

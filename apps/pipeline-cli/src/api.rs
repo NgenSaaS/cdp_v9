@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 211] = [
+pub const ROUTES: [Route; 212] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -673,6 +673,7 @@ pub const ROUTES: [Route; 211] = [
     route("get", "/v1/groups/{kind}/keys", Permission::Read, None),
     route("get", "/v1/groups/{kind}/members", Permission::Read, None),
     route("get", "/v1/customers/{id}/groups", Permission::Read, None),
+    route("get", "/v1/customers/{id}/devices", Permission::Read, None),
     route("get", "/v1/config/export", Permission::SourceManage, None),
     route(
         "post",
@@ -1263,6 +1264,7 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route("/v1/groups/{kind}/keys", get(list_groups))
         .route("/v1/groups/{kind}/members", get(group_members))
         .route("/v1/customers/{id}/groups", get(customer_groups))
+        .route("/v1/customers/{id}/devices", get(customer_devices))
         .route("/v1/config/export", get(export_config))
         .route("/v1/config/apply", post(apply_config))
         .route("/v1/schema-changes", get(list_schema_changes))
@@ -6290,6 +6292,19 @@ async fn group_members(
     })
     .await?;
     Ok(ok(json!({ "members": ids })))
+}
+
+async fn customer_devices(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let days = params.days.unwrap_or(90);
+    Ok(ok(with_control(&state, move |c| {
+        c.devices_of(&workspace, &id, days)
+    })
+    .await?))
 }
 
 async fn customer_groups(

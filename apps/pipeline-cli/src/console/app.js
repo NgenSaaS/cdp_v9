@@ -1313,7 +1313,16 @@ async function customer360(id) {
     return gs.length ? table(['Kind', 'Grouped by', 'Group', 'People in it'], gs.map((g) => ({ cells: [g.kind, g.attribute, h('a', { href: '#/groups/' + g.kind + '?key=' + encodeURIComponent(g.key) }, g.key), n(g.size)] })))
       : h('div', { class: 'empty' }, 'Not in any account or household. Set one up under Groups, or this person has no value for it.');
   };
-  const TABS = { Profile: profileTab, Timeline: timelineTab, Identity: identityTab, Consent: consentTab, Groups: groupsTab };
+  const devicesTab = async () => {
+    const d = await get(ws(base + '/devices'));
+    return h('div', { id: 'devices-tab' },
+      h('p', { class: 'mute' }, 'Read from the ' + d.property + ' property of events in the last ' + d.days + ' days. A device appears as a short fingerprint, never its id. Nothing is merged from this: it is a signal to weigh.'),
+      d.devices.length ? table(['Device', 'Events', 'First seen', 'Last seen', 'People on it'], d.devices.map((x) => ({ cells: [x.device, n(x.events), when(x.first_seen), when(x.last_seen), x.shared_widely ? n(x.people) + ' (shared, links nobody)' : n(x.people)] })))
+        : h('div', { class: 'empty' }, 'No events from this person carry a ' + d.property + '.'),
+      d.linked.length ? h('div', { class: 'pn' }, h('h3', {}, 'People seen on the same devices'),
+        table(['Customer', 'Devices in common', 'Last seen'], d.linked.map((l) => ({ cells: [h('a', { href: '#/customer/' + encodeURIComponent(l.profile_id) }, l.profile_id), n(l.shared_devices), when(l.last_seen)] })))) : '');
+  };
+  const TABS = { Profile: profileTab, Timeline: timelineTab, Identity: identityTab, Consent: consentTab, Groups: groupsTab, Devices: devicesTab };
   for (const name of Object.keys(TABS)) {
     const b = h('button', { role: 'tab', 'aria-selected': 'false', onclick: () => show(name) }, name);
     tabs[name] = b; bar.append(b);
