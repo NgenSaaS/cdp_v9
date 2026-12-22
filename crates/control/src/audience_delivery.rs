@@ -818,6 +818,146 @@ impl Control {
         Ok(page)
     }
 
+    /// What became of each member change of one sync, a page at a time (E28-10): sent (or still to
+    /// be sent while the delivery is not done), withheld because the person changed after the
+    /// sync, held back by a suppression segment, or held back by the frequency cap. Ids and
+    /// reasons only. The rules are checked as they stand now, so a member who has since moved
+    /// shows where they are now; once a delivery is done, `delivered` says what was actually sent.
+    ///
+    /// # Errors
+    /// A database diagnostic. `Ok(None)` when the audience or sync does not exist.
+    #[allow(clippy::too_many_lines)] // one statement that classifies each change, and its page
+    pub fn sync_member_status(
+        &mut self,
+        workspace: &str,
+        name: &str,
+        sync_id: i64,
+        after: Option<&str>,
+        limit: i64,
+    ) -> Result<Option<Value>, Diagnostic> {
+        let s = self.delivery_scope(workspace, name)?;
+        let limit = limit.clamp(1, 1000);
+        let after = after.unwrap_or("");
+        let db = |e: postgres::Error| db_error("read member status", &e);
+        let known = self
+            .client
+            .query_opt(
+                &format!("SELECT 1 FROM {s}.audience_syncs WHERE workspace = $1 AND audience = $2 AND id = $3"),
+                &[&workspace, &name, &sync_id],
+            )
+            .map_err(db)?;
+        if known.is_none() {
+            return Ok(None);
+        }
+        let delivery = self
+            .client
+            .query_opt(
+                &format!("SELECT status, destination, purpose FROM {s}.audience_deliveries WHERE workspace = $1 AND audience = $2 AND sync_id = $3"),
+                &[&workspace, &name, &sync_id],
+            )
+            .map_err(db)?;
+        let (status, destination, purpose): (Option<String>, Value, String) = if let Some(r) =
+            delivery
+        {
+            (Some(r.get(0)), r.get(1), r.get(2))
+        } else {
+            let r = self
+                    .client
+                    .query_one(
+                        &format!("SELECT destination, purpose FROM {s}.audiences WHERE workspace = $1 AND name = $2"),
+                        &[&workspace, &name],
+                    )
+                    .map_err(db)?;
+            (None, r.get(0), r.get(1))
+        };
+        let suppress: Vec<String> = destination["suppress_segments"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|n| n.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cap_adds = destination["frequency_cap"]["max_adds"]
+            .as_i64()
+            .unwrap_or(0);
+        let cap_hours = i32::try_from(
+            destination["frequency_cap"]["per_hours"]
+                .as_i64()
+                .unwrap_or(1),
+        )
+        .unwrap_or(1);
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT c.profile_id, c.change,
+                            CASE
+                              WHEN c.change = 'add' AND NOT (
+                                   EXISTS (SELECT 1 FROM {s}.audience_members a
+                                           WHERE a.workspace = c.workspace AND a.audience = c.audience AND a.profile_id = c.profile_id)
+                                   AND EXISTS (SELECT 1 FROM {s}.consent_records k
+                                               WHERE k.workspace = c.workspace AND k.profile_id = c.profile_id
+                                                 AND k.purpose = $4 AND k.status = 'granted'))
+                                THEN 'changed_since_sync'
+                              WHEN c.change <> 'add' AND EXISTS (SELECT 1 FROM {s}.audience_members a
+                                           WHERE a.workspace = c.workspace AND a.audience = c.audience AND a.profile_id = c.profile_id)
+                                THEN 'changed_since_sync'
+                              WHEN c.change = 'add' AND EXISTS (SELECT 1 FROM {s}.segment_members m
+                                           WHERE m.workspace = c.workspace AND m.profile_id = c.profile_id AND m.segment = ANY($6))
+                                THEN 'suppressed_by_segment'
+                              WHEN c.change = 'add' AND $7::bigint > 0 AND (
+                                   SELECT count(*) FROM {s}.audience_changes c2
+                                   JOIN {s}.audience_deliveries d ON d.sync_id = c2.sync_id AND d.workspace = c2.workspace
+                                   WHERE c2.workspace = c.workspace AND c2.audience = c.audience
+                                     AND c2.profile_id = c.profile_id AND c2.change = 'add'
+                                     AND c2.sync_id <> c.sync_id AND d.status = 'delivered'
+                                     AND d.delivered_at > now() - make_interval(hours => $8::int)) >= $7
+                                THEN 'frequency_capped'
+                              ELSE 'ok'
+                            END
+                     FROM {s}.audience_changes c
+                     WHERE c.sync_id = $1 AND c.workspace = $5 AND c.profile_id > $2
+                     ORDER BY c.profile_id LIMIT $3"
+                ),
+                &[
+                    &sync_id,
+                    &after,
+                    &(limit + 1),
+                    &purpose,
+                    &workspace,
+                    &suppress,
+                    &cap_adds,
+                    &cap_hours,
+                ],
+            )
+            .map_err(db)?;
+        let more = i64::try_from(rows.len()).unwrap_or(0) > limit;
+        let page: Vec<_> = rows
+            .iter()
+            .take(usize::try_from(limit).unwrap_or(0))
+            .collect();
+        let done = status.as_deref() == Some("delivered");
+        let members: Vec<Value> = page
+            .iter()
+            .map(|r| {
+                let state: String = r.get(2);
+                let shown = if state == "ok" {
+                    if status.is_none() { "available" } else if done { "sent" } else { "to_send" }
+                } else {
+                    state.as_str()
+                };
+                json!({"id": r.get::<_, String>(0), "change": r.get::<_, String>(1), "status": shown})
+            })
+            .collect();
+        Ok(Some(json!({
+            "sync_id": sync_id,
+            "delivery": status,
+            "members": members,
+            "next": if more { page.last().map(|r| r.get::<_, String>(0)) } else { None },
+        })))
+    }
+
     /// Records a delivery as done, with what it sent. An erasure delivery drops the erased ids it
     /// was holding.
     ///

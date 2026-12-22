@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 185] = [
+pub const ROUTES: [Route; 186] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -171,6 +171,12 @@ pub const ROUTES: [Route; 185] = [
     route(
         "get",
         "/v1/audiences/{name}/syncs/{id}/changes",
+        Permission::Read,
+        None,
+    ),
+    route(
+        "get",
+        "/v1/audiences/{name}/syncs/{id}/members",
         Permission::Read,
         None,
     ),
@@ -995,6 +1001,10 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route(
             "/v1/audiences/{name}/syncs/{id}/changes",
             get(audience_changes),
+        )
+        .route(
+            "/v1/audiences/{name}/syncs/{id}/members",
+            get(audience_sync_members),
         )
         .route("/v1/audiences/{name}/syncs/{id}/ack", post(ack_audience))
         .route("/v1/audiences/{name}/deliveries", get(audience_deliveries))
@@ -3539,6 +3549,22 @@ async fn audience_changes(
     let found = with_control(&state, {
         let name = name.clone();
         move |c| c.sync_changes(&workspace, &name, id, limit, after.as_deref())
+    })
+    .await?;
+    found.map(ok).ok_or_else(|| no_audience(&name))
+}
+
+/// What became of each member change of a sync: sent, changed since, suppressed, capped (E28-10).
+async fn audience_sync_members(
+    State(state): State<Shared>,
+    Path((name, id)): Path<(String, i64)>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let (limit, after) = (params.limit.unwrap_or(200), params.after);
+    let found = with_control(&state, {
+        let name = name.clone();
+        move |c| c.sync_member_status(&workspace, &name, id, after.as_deref(), limit)
     })
     .await?;
     found.map(ok).ok_or_else(|| no_audience(&name))

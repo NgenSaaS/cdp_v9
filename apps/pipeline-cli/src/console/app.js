@@ -1830,7 +1830,7 @@ async function deliveriesPanel(name, admin) {
     n(d.attempts) + '/' + n(d.max_attempts),
     d.status === 'delivered' ? '+' + n(d.adds_sent) + ' / −' + n(d.removes_sent) + (d.withheld_no_consent ? ' (' + n(d.withheld_no_consent) + ' withheld)' : '') + (d.evidence && d.evidence.withheld_by_destination_rules ? ' (' + n(d.evidence.withheld_by_destination_rules) + ' held by rules)' : '') : '',
     d.last_error || (d.evidence && d.evidence.target) || '',
-    h('span', { class: 'row' }, d.sync_id == null ? null : show('Plan', base + '/syncs/' + d.sync_id + '/plan'), d.sync_id == null ? null : show('Lineage', base + '/syncs/' + d.sync_id + '/lineage'), d.sync_id == null ? null : show('Evidence', base + '/syncs/' + d.sync_id + '/delivery'), admin && d.sync_id != null && d.status !== 'delivered' && d.status !== 'sending' ? sendNow(d) : null),
+    h('span', { class: 'row' }, d.sync_id == null ? null : show('Plan', base + '/syncs/' + d.sync_id + '/plan'), d.sync_id == null ? null : show('Lineage', base + '/syncs/' + d.sync_id + '/lineage'), d.sync_id == null ? null : show('Evidence', base + '/syncs/' + d.sync_id + '/delivery'), d.sync_id == null ? null : show('Members', base + '/syncs/' + d.sync_id + '/members?limit=200'), admin && d.sync_id != null && d.status !== 'delivered' && d.status !== 'sending' ? sendNow(d) : null),
   ] }));
   return h('div', { class: 'pn', id: 'deliveries' }, h('h3', {}, 'Deliveries'), h('div', { class: 'pb' }, rows.length ? table(['Sync', 'Status', 'Attempts', 'Sent', 'Target or last error', ''], rows) : h('div', { class: 'empty' }, 'Nothing queued yet: sync the audience.'), shown));
 }

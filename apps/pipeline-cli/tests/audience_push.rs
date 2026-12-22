@@ -813,6 +813,36 @@ fn a_destination_holds_back_suppressed_members_and_caps_how_often_one_is_added()
         .collect();
     ids.sort();
     assert_eq!(ids, ["p1", "p3"], "p2 is suppressed");
+    // The per-member view says the same, by id and reason (E28-10).
+    let status = |c: &mut Control, name: &str, sync: i64| -> Vec<(String, String)> {
+        c.sync_member_status("acme", name, sync, None, 100)
+            .unwrap()
+            .unwrap()["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["id"].as_str().unwrap().to_owned(),
+                    m["status"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(
+        status(&mut c, "sup", sync),
+        vec![
+            pair("p1", "sent"),
+            pair("p2", "suppressed_by_segment"),
+            pair("p3", "sent")
+        ]
+    );
+    assert!(
+        c.sync_member_status("acme", "sup", 999_999, None, 10)
+            .unwrap()
+            .is_none()
+    );
 
     // A cap of one addition a day: a member sent once, taken out and put back, is not added again.
     c.put_audience(
@@ -845,6 +875,13 @@ fn a_destination_holds_back_suppressed_members_and_caps_how_often_one_is_added()
     assert_eq!(
         done["evidence"]["withheld_by_destination_rules"], 1,
         "{done}"
+    );
+    let capped = status(&mut c, "cap", back);
+    assert_eq!(capped, vec![pair("p1", "frequency_capped")]);
+    assert_eq!(
+        status(&mut c, "cap", out),
+        vec![pair("p1", "changed_since_sync")],
+        "the removal was sent, then the member came back"
     );
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
