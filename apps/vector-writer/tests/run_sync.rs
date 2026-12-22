@@ -208,7 +208,7 @@ fn the_console_view_shows_rules_blocks_and_runs_without_customer_content() {
     assert_eq!(view["recent_blocks"][0]["reason"], "deny_term");
     assert_eq!(view["spend"]["daily_requests_cap"], 1000);
     assert!(view["spend"]["day_requests"].as_u64().unwrap() >= 1);
-    assert_ne!(view["runs"].as_array().unwrap().as_slice(), []);
+    assert_ne!(view["runs"].as_array().unwrap().len(), 0);
     // Neither a customer's words nor the phrase the rule looks for is in the view.
     let whole = view.to_string();
     for secret in ["tea for two", "forbidden", "Oslo", "Rome", &token] {
