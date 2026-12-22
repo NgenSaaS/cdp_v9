@@ -70,6 +70,7 @@ pub mod segments;
 pub mod segsnap;
 pub mod sources;
 pub mod streams;
+pub mod subject_requests;
 pub mod suggest;
 pub mod suggestlog;
 pub mod traits;
@@ -1414,6 +1415,35 @@ BEGIN
 END $f$;
 CREATE TRIGGER consent_records_feed AFTER INSERT OR UPDATE ON {s}.consent_records
     FOR EACH ROW EXECUTE FUNCTION {s}.feed_consent_touch();
+",
+    // Data subject requests: access and erasure, with approval, a due date and evidence (E30-1).
+    r"
+CREATE TABLE {s}.subject_requests (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('access', 'erasure')),
+    subject_hash text NOT NULL,
+    customer_id text,
+    reason text NOT NULL,
+    requested_by text NOT NULL,
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    due_at timestamptz NOT NULL,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'rejected', 'cancelled', 'done', 'failed')),
+    decided_by text,
+    decided_at timestamptz,
+    note text,
+    erasure_request_id bigint,
+    evidence_checksum text,
+    evidence_at timestamptz,
+    finished_at timestamptz
+);
+CREATE INDEX subject_requests_workspace ON {s}.subject_requests (workspace, id DESC);
+CREATE INDEX subject_requests_open ON {s}.subject_requests (workspace, due_at) WHERE state IN ('pending', 'approved');
+ALTER TABLE {s}.subject_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {s}.subject_requests FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_isolation ON {s}.subject_requests
+    USING (workspace = current_setting('cdp.workspace', true))
+    WITH CHECK (workspace = current_setting('cdp.workspace', true));
 ",
 ];
 

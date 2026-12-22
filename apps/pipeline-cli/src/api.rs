@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 186] = [
+pub const ROUTES: [Route; 191] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -635,6 +635,31 @@ pub const ROUTES: [Route; 186] = [
     route("get", "/v1/erasure-requests", Permission::Audit, None),
     route(
         "post",
+        "/v1/subject-requests",
+        Permission::Erase,
+        Some("subject.request"),
+    ),
+    route("get", "/v1/subject-requests", Permission::Audit, None),
+    route(
+        "post",
+        "/v1/subject-requests/{id}/decide",
+        Permission::Approve,
+        Some("subject.decide"),
+    ),
+    route(
+        "post",
+        "/v1/subject-requests/{id}/cancel",
+        Permission::Erase,
+        Some("subject.cancel"),
+    ),
+    route(
+        "post",
+        "/v1/subject-requests/{id}/access-file",
+        Permission::RevealPii,
+        Some("subject.access_file"),
+    ),
+    route(
+        "post",
         "/v1/erasure-requests/{id}/cancel",
         Permission::Erase,
         Some("customer.erase_cancel"),
@@ -1150,6 +1175,22 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route("/v1/erasures", get(list_erasures))
         .route("/v1/customers/{id}/erase/schedule", post(schedule_erasure))
         .route("/v1/erasure-requests", get(list_erasure_requests))
+        .route(
+            "/v1/subject-requests",
+            get(list_subject_requests).post(create_subject_request),
+        )
+        .route(
+            "/v1/subject-requests/{id}/decide",
+            post(decide_subject_request),
+        )
+        .route(
+            "/v1/subject-requests/{id}/cancel",
+            post(cancel_subject_request),
+        )
+        .route(
+            "/v1/subject-requests/{id}/access-file",
+            post(subject_access_file),
+        )
         .route(
             "/v1/erasure-requests/{id}/cancel",
             post(cancel_erasure_request),
@@ -5905,6 +5946,125 @@ async fn cancel_erasure_request(
         ok(json!({ "cancelled": id })),
         format!("{workspace}: request {id}"),
     ))
+}
+
+async fn create_subject_request(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-SUBJ-001")?;
+    let text = |k: &str| {
+        d.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (kind, customer, reason) = (text("kind"), text("customer"), text("reason"));
+    let days = d.get("due_days").and_then(Value::as_i64);
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    let out = with_control(&state, move |c| {
+        c.create_subject_request(
+            &ws,
+            &kind,
+            &customer,
+            &me,
+            &reason,
+            days,
+            chrono::Utc::now(),
+        )
+    })
+    .await?;
+    let detail = format!("{workspace}: request {} due {}", out["id"], out["due_at"]);
+    Ok(with_detail(ok(out), detail))
+}
+
+async fn list_subject_requests(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let limit = params.limit.unwrap_or(50);
+    let out = with_control(&state, move |c| {
+        c.subject_requests(&workspace, limit, chrono::Utc::now())
+    })
+    .await?;
+    Ok(ok(out))
+}
+
+async fn decide_subject_request(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let d = body_json(&body, "PLAT-SUBJ-001")?;
+    let Some(approve) = d.get("approve").and_then(Value::as_bool) else {
+        return Err(Diagnostic::invalid(
+            "body",
+            "send {\"approve\": true or false, \"note\": optional}",
+        )
+        .with_code("PLAT-SUBJ-001")
+        .into());
+    };
+    let note = d.get("note").and_then(Value::as_str).map(str::to_owned);
+    let strict = second_approver_required(&state);
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    let out = with_control(&state, move |c| {
+        c.decide_subject_request(
+            &ws,
+            id,
+            approve,
+            &me,
+            note.as_deref(),
+            strict,
+            chrono::Utc::now(),
+        )
+    })
+    .await?;
+    Ok(with_detail(ok(out), format!("{workspace}: request {id}")))
+}
+
+async fn cancel_subject_request(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    with_control(&state, move |c| {
+        c.cancel_subject_request(&ws, id, &me, chrono::Utc::now())
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({ "cancelled": id })),
+        format!("{workspace}: request {id}"),
+    ))
+}
+
+async fn subject_access_file(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let ws = workspace.clone();
+    let out = with_control(&state, move |c| {
+        c.subject_access_file(&ws, id, &me, chrono::Utc::now())
+    })
+    .await?;
+    let detail = format!("{workspace}: request {id} checksum {}", out["checksum"]);
+    Ok(with_detail(ok(out), detail))
 }
 
 async fn list_erasures(
