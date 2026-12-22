@@ -33,6 +33,7 @@ GET /v1/customers/{id}
 GET /v1/customers/{id}/aggregate
 GET /v1/customers/{id}/changes
 GET /v1/customers/{id}/consent
+GET /v1/customers/{id}/devices
 GET /v1/customers/{id}/events
 GET /v1/customers/{id}/events/archived
 GET /v1/customers/{id}/groups

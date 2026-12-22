@@ -7778,6 +7778,19 @@
         }
       }
     },
+    "/v1/customers/{id}/devices": {
+      "get": {
+        "summary": "Devices a person was seen on (by a short fingerprint, from the device_id event property) and the other people seen on the same devices; days sets the look-back (default 90, at most 365)",
+        "responses": {
+          "200": {
+            "description": "Devices and linked people"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
     "/v1/customers/{id}/groups": {
       "get": {
         "summary": "The groups a person belongs to, with sizes",

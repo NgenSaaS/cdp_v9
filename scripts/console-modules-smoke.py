@@ -495,6 +495,16 @@ def main():
         page.click("#view a:has-text('Pune')")
         page.locator("#group-members").wait_for(timeout=15000)
 
+        # Devices (E33-3): two people seen on one device are linked in Customer 360, the device id is not shown.
+        api("POST", f"/v1/events?workspace={WS}", {"events": [
+            {"profile_id": "smoke1", "type": "visit", "id": "dev-a", "ts": "2026-12-01T00:00:00Z", "properties": {"device_id": "dev-secret-123"}},
+            {"profile_id": "smoke2", "type": "visit", "id": "dev-b", "ts": "2026-12-01T00:00:01Z", "properties": {"device_id": "dev-secret-123"}},
+        ]})
+        open_page("customer/smoke1", "#view h1, #view .error")
+        page.get_by_role("tab", name="Devices").click()
+        page.locator("#devices-tab a", has_text="smoke2").first.wait_for(timeout=15000)
+        check("dev-secret-123" not in view.inner_text(), "devices: the linked person is shown, the device id is not")
+
         # Data Quality: the profile panel names the attributes.
         open_page("quality", "h3:text-is('What the attributes hold')")
         page.get_by_text("Sampled").wait_for(timeout=15000)
