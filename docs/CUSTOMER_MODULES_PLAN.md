@@ -9,7 +9,7 @@ Ten modules in two groups, shown in the console navigation:
 - **Workspace:** Overview, Customer 360, Customer Explorer, Segments, Audiences.
 - **Data management:** Data Sources, Data Ingestion, Data Mapping, Identity Resolution, Data Quality.
 
-The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **16 epics (E16–E31), 133 stories, 864 points**, in 5 releases after GA.
+The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **17 epics (E16–E32), 139 stories, 895 points**, in 5 releases after GA.
 
 **This conflicts with two scope cuts in the GA plan (section 3 there) and needs a founders' decision:**
 
@@ -131,9 +131,9 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M2 | Ingest, map, resolve, check | S20–S24 | 13 Sep – 19 Nov 2027 | 164 / 175 (94%) | A client source flows through mapping and deterministic identity resolution into the profile store, with quality scores |
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
-| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 262 / 330 (79%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
+| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 293 / 330 (89%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 769 of 864 points (117 stories done, 11 partly, 3 testing pending). Total 864 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 777 of 895 points (118 stories done, 11 partly, 3 testing pending). Total 895 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -155,6 +155,7 @@ Done: 769 of 864 points (117 stories done, 11 partly, 3 testing pending). Total 
 | E29 | Vector writer service | A separate service that streams platform data, with guardrails, into vector databases. It depends on the platform only through its API and feeds; the platform does not depend on it. | 103 | M5 |
 | E30 | Consent and privacy workflow | Requests from the people the data is about, handled with approval, a deadline and evidence; retention that is a policy with a report; consent by purpose and channel. | 43 | M5 |
 | E31 | Data contracts and observability | Checks on what arrives, alerts that reach people outside the console, and a plan for what events should look like. | 24 | M5 |
+| E32 | Developer platform | Configuration as code and client libraries, so the platform fits into a team's own review and release process. | 31 | M5 |
 
 ## 10. Backlog by epic
 
@@ -404,6 +405,19 @@ Checks on what arrives, alerts that reach people outside the console, and a plan
 | E31-2 | Schema-change detection on connected sources: a new, dropped or retyped column raises a review item | 8 | M5 | A dropped column is a review item, not a silent mapping failure | done: Schema changes: each run that reports a dataset's columns is compared with the previous run; a column added, dropped or retyped is recorded (migration 65), listed at GET /v1/schema-changes, shown in the activity feed as schema_change items (so the webhook and email digests carry them) and dismissed with POST /v1/schema-changes/{id}/dismiss. Tested against PostgreSQL. Console view comes with E31-4. |
 | E31-3 | Tracking plan: the events and fields the business expects, checked at ingestion | 8 | M5 | An unplanned event or a missing required field is counted and shown, and can be refused | done: Tracking plan: PUT /v1/tracking-plan/events/{event} plans an event type with its required fields, PUT /v1/tracking-plan/mode sets off, warn or enforce per workspace, GET /v1/tracking-plan shows the plan with counts of what broke it (event and field names only). Checked on every event append: warn counts, enforce refuses the batch with a line per offending event; unplanned events and missing or null required fields are the breaks. Migration 64. Tested against PostgreSQL through all three modes. Not yet: field types, optional fields, a suggested plan from seen events. Console editor: Data Contracts page (E31-4). |
 | E31-4 | Console: volume floor on the source page, review items, tracking plan editor | 5 | M5 | Each can be used without the API | done: Console page Data Contracts (#/contracts): the tracking plan with a mode switch, planned events, an add and remove form and the counts of what broke it; open schema changes with a Reviewed button; each source's last run against its recent average with the volume floor editable. Names and counts only. Checked in the CI headless-browser smoke test (plan an event, enforce, a refused event is counted, floor listed); not run locally. |
+
+### E32 — Developer platform
+
+Configuration as code and client libraries, so the platform fits into a team's own review and release process.
+
+| ID | Story | Pts | Release | Acceptance | Status |
+|---|---|---|---|---|---|
+| E32-1 | Configuration as code: export and apply sources, segments and the tracking plan as one document, with a dry run | 8 | M5 | Applying the same document twice changes nothing; a bad part refuses the whole document | done: GET /v1/config/export writes a workspace's sources, segments and tracking plan as one document; POST /v1/config/apply reads one: the whole document is checked first (any bad part refuses all of it), then new items are created and differing ones updated, identical ones left alone (a segment gets a new version only when its definition changed). It never deletes and never publishes a segment; "dry_run": true reports without changing. Engineer role, audited as config.apply. Tested against PostgreSQL. Not yet: mappings and audiences (E32-2), pruning what the document leaves out, a Terraform provider. |
+| E32-2 | Configuration as code: mappings and audiences in the same document | 5 | M5 | Exported and applied like the rest, with secrets only as references |  |
+| E32-3 | Python client for the ingestion API (standard library only) | 5 | M5 | Sends events and customers in batches, retries on 429 and 5xx, tested against a local server |  |
+| E32-4 | JavaScript client for the ingestion API (no dependencies) | 5 | M5 | Same behaviour as the Python client, tested with node against a local server |  |
+| E32-5 | Java client for the ingestion API (JDK only) | 5 | M5 | Compiles on the JDK and sends a batch |  |
+| E32-6 | API compatibility promise: a recorded list of v1 routes that a build must not remove | 3 | M5 | Removing a route fails the build |  |
 
 ## 11. Order of work inside each release
 

@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 203] = [
+pub const ROUTES: [Route; 205] = [
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -657,6 +657,13 @@ pub const ROUTES: [Route; 203] = [
         Permission::SourceManage,
         Some("tracking.remove"),
     ),
+    route("get", "/v1/config/export", Permission::SourceManage, None),
+    route(
+        "post",
+        "/v1/config/apply",
+        Permission::SourceManage,
+        Some("config.apply"),
+    ),
     route("get", "/v1/schema-changes", Permission::Read, None),
     route(
         "post",
@@ -1234,6 +1241,8 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
             "/v1/tracking-plan/events/{event}/remove",
             post(remove_tracked_event),
         )
+        .route("/v1/config/export", get(export_config))
+        .route("/v1/config/apply", post(apply_config))
         .route("/v1/schema-changes", get(list_schema_changes))
         .route(
             "/v1/schema-changes/{id}/dismiss",
@@ -6183,6 +6192,38 @@ async fn privacy_report(
     })
     .await?;
     Ok(ok(out))
+}
+
+async fn export_config(
+    State(state): State<Shared>,
+    Query(params): Query<CustomerParams>,
+) -> ApiResult {
+    let workspace = workspace(params.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.export_config(&workspace)
+    })
+    .await?))
+}
+
+async fn apply_config(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<CustomerParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-CFG-001")?;
+    let dry_run = document.get("dry_run").and_then(Value::as_bool) == Some(true);
+    let workspace = workspace(params.workspace);
+    let me = principal.subject;
+    let detail = format!(
+        "{workspace}: {}",
+        if dry_run { "dry run" } else { "applied" }
+    );
+    let report = with_control_many(&state, move |c| {
+        c.apply_config(&workspace, &document, &me, dry_run)
+    })
+    .await?;
+    Ok(with_detail(ok(report), detail))
 }
 
 async fn list_schema_changes(
