@@ -7656,6 +7656,52 @@
         }
       }
     },
+    "/v1/retention": {
+      "get": {
+        "summary": "Data classes with their retention policy and last run, and the newest runs",
+        "responses": {
+          "200": {
+            "description": "Classes and runs"
+          }
+        }
+      }
+    },
+    "/v1/retention/{class}": {
+      "put": {
+        "summary": "Keep a data class for this many days (1-3650)",
+        "responses": {
+          "200": {
+            "description": "Policy set"
+          },
+          "422": {
+            "description": "Unknown class or days out of range"
+          }
+        }
+      }
+    },
+    "/v1/retention/{class}/clear": {
+      "post": {
+        "summary": "Remove a policy: the class is kept without limit",
+        "responses": {
+          "200": {
+            "description": "Cleared"
+          },
+          "422": {
+            "description": "No such policy"
+          }
+        }
+      }
+    },
+    "/v1/retention/run": {
+      "post": {
+        "summary": "Run the policies now, or count what they would remove (dry_run, the default)",
+        "responses": {
+          "200": {
+            "description": "Counts per class and table, nothing about values"
+          }
+        }
+      }
+    },
     "/v1/erasure-requests": {
       "get": {
         "summary": "Queued, finished and cancelled erasure requests (never the customer id)",
