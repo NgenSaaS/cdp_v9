@@ -198,6 +198,14 @@ EPICS = [
  ("E34", "Event-driven evaluation", "A change in what people do reaches the destinations soon after it happens, without waiting for a schedule.", [
   ("E34-1", "Segments that follow events: new events mark the segment, the scheduler re-evaluates it no more often than its interval, and audiences set to follow it are synced", 8, "M5", "An event changes membership within the interval without a schedule"),
  ]),
+ ("E35", "Production gaps found in first use", "Things a first real install showed to be too hard or missing. Each is open until built and tested.", [
+  ("E35-1", "A platform-managed secret store: a Secrets page where an engineer enters a name and a value once; write-only (never read back through the console or API), encrypted at rest under a master key the operator supplies, used from a source as secret://store/<name>; every create, replace and delete audited; external managers keep working", 13, "M5", "A source can be added from the console with no restart or file edit; a database dump shows no secret value; no response or log carries one"),
+  ("E35-2", "Master-key handling for the secret store: key from an environment variable or a file now, a cloud key service later; a key rotation that re-encrypts every secret; a clear refusal to start with stored secrets and no key", 8, "M5", "Rotating the key keeps every secret readable by the platform; a wrong key fails loudly"),
+  ("E35-3", "Connection tests for the connectors that have none: Kafka, NATS, REST API, and CSV, JSON and Parquet files (including object-store URLs)", 8, "M5", "The wizard shows a passed or failed test, with the failing step named, for each of them"),
+  ("E35-4", "Console forms for the connectors that are API-only: object storage as its own kind, Delta, Iceberg, ODBC, PostgreSQL change capture", 8, "M5", "Each can be connected from the console"),
+  ("E35-5", "Compose and Helm set the file roots (CDP_SOURCE_FILE_ROOT, CDP_AUDIENCE_FILE_ROOT) for the mounted data folder, and the deployment guide says how to reach a database on the host machine", 3, "M5", "A CSV under the mounted folder can be read with no extra setting"),
+  ("E35-6", "Sample data and a getting-started path that match the released image: the demo script works on the published version, and the console says when a feature needs a newer platform", 5, "M5", "A new install shows data on every page after one command"),
+ ]),
 ]
 
 # Progress: story id -> (state, note). Only what is merged and tested is "done".
