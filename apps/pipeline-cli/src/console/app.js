@@ -1887,6 +1887,14 @@ const CONNECT_KINDS = [
   { id: 'mysql', label: 'MySQL', key: 'table', target: 'Table', placeholder: 'customers', hint: 'in the database the secret names' },
   { id: 'sqlserver', label: 'SQL Server', key: 'table', target: 'Table', placeholder: 'dbo.customers', hint: 'schema.table' },
   { id: 'sftp', label: 'SFTP files', key: 'path', target: 'Path', placeholder: '/drop/customers_*.csv', hint: 'a file or a pattern on the server', file: true },
+  // These are saved and shown, but the platform has no connection test for them yet: check one
+  // with a dry run of its pipeline.
+  { id: 'kafka', label: 'Kafka topic', key: 'topic', target: 'Topic', placeholder: 'customer-events', hint: 'the topic to read', untested: true },
+  { id: 'nats', label: 'NATS JetStream', key: 'stream', target: 'Stream', placeholder: 'CUSTOMERS', hint: 'the stream to read', untested: true },
+  { id: 'api', label: 'REST API (JSON)', key: null, target: null, hint: '', untested: true },
+  { id: 'csv', label: 'CSV files', key: 'path', target: 'Path', placeholder: '/data/customers.csv or s3://bucket/customers/*.csv', hint: 'a path the worker can read, or an object-store URL', untested: true, noSecret: true },
+  { id: 'json', label: 'JSON files', key: 'path', target: 'Path', placeholder: '/data/customers.json or s3://bucket/customers/*.json', hint: 'a path the worker can read, or an object-store URL', untested: true, noSecret: true },
+  { id: 'parquet', label: 'Parquet files', key: 'path', target: 'Path', placeholder: '/data/customers.parquet or s3://bucket/customers/', hint: 'a path the worker can read, or an object-store URL', untested: true, noSecret: true },
 ];
 
 // The connection wizard (E18-5): details, then the connection (secret
@@ -1908,11 +1916,12 @@ async function connectView() {
   const tableRow = h('div', { class: 'row' });
   const formatRow = h('div', { class: 'row' });
   const hostRow = h('div', { class: 'row' });
+  const secretRow = h('div', { class: 'row' }, h('b', {}, 'Secret'), f.url, h('span', { class: 'mute' }, 'a reference to where the connection URL is kept'));
   const adapt = () => {
     const k = kind();
-    f.table.setAttribute('aria-label', k.target);
-    f.table.placeholder = k.placeholder;
-    tableRow.replaceChildren(h('b', {}, k.target), f.table, h('span', { class: 'mute' }, k.hint));
+    secretRow.style.display = k.noSecret ? 'none' : '';
+    if (k.target) { f.table.setAttribute('aria-label', k.target); f.table.placeholder = k.placeholder; }
+    tableRow.replaceChildren(...(k.target ? [h('b', {}, k.target), f.table, h('span', { class: 'mute' }, k.hint)] : []));
     formatRow.replaceChildren(...(k.file ? [h('b', {}, 'File format'), f.format, h('span', { class: 'mute' }, 'how the files are read')] : []));
     hostRow.replaceChildren(...(k.file ? [h('b', {}, 'Host key'), f.hostKey, h('span', { class: 'mute' }, 'the server public key to trust; not a secret')] : []));
   };
@@ -1924,17 +1933,24 @@ async function connectView() {
     message.replaceChildren(); result.replaceChildren();
     const name = f.name.value.trim();
     if (!/^[a-z0-9_-]{1,64}$/.test(name)) { message.replaceChildren(h('div', { class: 'error' }, 'Name: 1 to 64 lower-case letters, digits, - or _.')); return; }
-    if (!f.url.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The connection must be a secret reference such as secret://env/CRM_DATABASE_URL. The platform never stores a password.')); return; }
     const k = kind();
-    if (!f.table.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Name the ' + k.target.toLowerCase() + ' to read.')); return; }
-    if (f.table.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The ' + k.target.toLowerCase() + ' is a plain name, not a secret reference.')); return; }
+    if (!k.noSecret && !f.url.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The connection must be a secret reference such as secret://env/CRM_DATABASE_URL. The platform never stores a password.')); return; }
+    if (k.target && !f.table.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Name the ' + k.target.toLowerCase() + ' to read.')); return; }
+    if (k.target && f.table.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The ' + k.target.toLowerCase() + ' is a plain name, not a secret reference.')); return; }
     save.disabled = true;
     try {
-      const config = { url: f.url.value.trim() };
-      config[k.key] = f.table.value.trim();
-      if (k.file) { config.format = f.format.value; if (f.hostKey.value.trim()) config.host_key = f.hostKey.value.trim(); }
+      const config = {};
+      if (!k.noSecret) config.url = f.url.value.trim();
+      if (k.key) config[k.key] = f.table.value.trim();
+      if (k.file || k.id === 'csv' || k.id === 'json' || k.id === 'parquet') { if (k.file) config.format = f.format.value; if (k.file && f.hostKey.value.trim()) config.host_key = f.hostKey.value.trim(); }
       const body = { connector: k.id, config, description: f.description.value.trim() || null, owner: f.owner.value.trim() || null };
       await call('PUT', ws('/v1/sources/' + encodeURIComponent(name)), JSON.stringify(body));
+      if (k.untested) {
+        result.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, 'Saved'), h('div', { class: 'pb' },
+          h('p', {}, k.label + ' sources are saved, but the platform has no connection test for them yet. Check this one by running its pipeline with --dry-run.'),
+          h('p', {}, h('a', { href: '#/sources/' + encodeURIComponent(name) }, 'Open ' + name)))));
+        save.disabled = false; return;
+      }
       const test = await post(ws('/v1/sources/' + encodeURIComponent(name) + '/test'));
       result.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, 'Connection test · ' + (test.ok ? 'passed' : 'failed')), h('div', { class: 'pb' }, checkRows(test),
         test.ok ? h('p', {}, h('a', { href: '#/sources/' + encodeURIComponent(name) }, 'Open ' + name + ' to map its columns'))
@@ -1944,9 +1960,9 @@ async function connectView() {
   } }, 'Connect and test');
   const row = (label, el, hint) => h('div', { class: 'row' }, h('b', {}, label), el, hint ? h('span', { class: 'mute' }, hint) : null);
   view.replaceChildren(h('h1', {}, 'Connect a data source'),
-    h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. PostgreSQL, MySQL, SQL Server and SFTP files are offered here; other connectors are registered through the API (PUT /v1/sources/{name}).'),
+    h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. PostgreSQL, MySQL, SQL Server and SFTP files can be tested here; Kafka, NATS, REST API and CSV, JSON or Parquet files are saved without a test. Other connectors are registered through the API (PUT /v1/sources/{name}).'),
     h('div', { class: 'pn' }, h('h3', {}, '1 · Details'), h('div', { class: 'pb' }, row('Name', f.name, 'lower-case, no spaces'), row('Description', f.description), row('Owner', f.owner))),
-    h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Connector', connector), row('Secret', f.url, 'a reference to where the connection URL is kept'), tableRow, formatRow, hostRow)),
+    h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Connector', connector), secretRow, tableRow, formatRow, hostRow)),
     h('div', { class: 'pn' }, h('h3', {}, '3 · Test'), h('div', { class: 'pb' }, h('div', { class: 'row' }, save), message)),
     result);
 }

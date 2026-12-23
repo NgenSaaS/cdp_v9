@@ -505,6 +505,28 @@ def main():
         page.locator("#devices-tab a", has_text="smoke2").first.wait_for(timeout=15000)
         check("dev-secret-123" not in view.inner_text(), "devices: the linked person is shown, the device id is not")
 
+        # More connectors in the wizard: a topic source needs a secret and a topic, a file source
+        # needs no secret; both are saved without a connection test.
+        open_page("connect", "button:text-is('Connect and test')")
+        options = page.locator("select[aria-label='Connector'] option").all_inner_texts()
+        check(all(x in options for x in ["Kafka topic", "NATS JetStream", "REST API (JSON)", "CSV files", "Parquet files"]),
+              "connect: the connector list offers the streaming, API and file connectors")
+        page.select_option("select[aria-label='Connector']", "kafka")
+        page.fill("input[aria-label='Source name']", "wizard-kafka")
+        page.fill("input[aria-label='Connection secret reference']", "secret://env/SMOKE_KAFKA_URL")
+        page.fill("input[aria-label='Topic']", "customer-events")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("no connection test for them yet").wait_for(timeout=15000)
+        check("wizard-kafka" in source_names(), "connect: a Kafka source is saved without a test")
+        page.select_option("select[aria-label='Connector']", "csv")
+        check(not page.locator("input[aria-label='Connection secret reference']").is_visible(),
+              "connect: a file source asks for no secret")
+        page.fill("input[aria-label='Source name']", "wizard-csv")
+        page.fill("input[aria-label='Path']", "/data/customers.csv")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("no connection test for them yet").wait_for(timeout=15000)
+        check("wizard-csv" in source_names(), "connect: a CSV source is saved without a secret")
+
         # Data Quality: the profile panel names the attributes.
         open_page("quality", "h3:text-is('What the attributes hold')")
         page.get_by_text("Sampled").wait_for(timeout=15000)
