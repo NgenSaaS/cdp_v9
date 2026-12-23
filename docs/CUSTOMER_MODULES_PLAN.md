@@ -9,7 +9,7 @@ Ten modules in two groups, shown in the console navigation:
 - **Workspace:** Overview, Customer 360, Customer Explorer, Segments, Audiences.
 - **Data management:** Data Sources, Data Ingestion, Data Mapping, Identity Resolution, Data Quality.
 
-The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **20 epics (E16–E35), 149 stories, 974 points**, in 5 releases after GA.
+The platform today moves and checks data (pipelines, runs, evidence, lineage). These modules add what a customer data platform needs on top: a **unified customer profile**, **identity resolution**, and the screens and APIs to explore, segment and activate it. The plan has **21 epics (E16–E36), 158 stories, 1063 points**, in 5 releases after GA.
 
 **This conflicts with two scope cuts in the GA plan (section 3 there) and needs a founders' decision:**
 
@@ -131,9 +131,9 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M2 | Ingest, map, resolve, check | S20–S24 | 13 Sep – 19 Nov 2027 | 164 / 175 (94%) | A client source flows through mapping and deterministic identity resolution into the profile store, with quality scores |
 | M3 | Explore and understand | S25–S30 | 22 Nov 2027 – 11 Feb 2028 | 164 / 175 (94%) | Explorer and Customer 360 on 10M synthetic profiles within the latency targets; probabilistic matching with a review queue |
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
-| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 372 / 330 (113%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
+| M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 461 / 330 (140%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 834 of 974 points (127 stories done, 11 partly, 3 testing pending). Total 974 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 834 of 1063 points (127 stories done, 11 partly, 3 testing pending). Total 1063 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 
@@ -159,6 +159,7 @@ Done: 834 of 974 points (127 stories done, 11 partly, 3 testing pending). Total 
 | E33 | Identity graph, second generation | Groups above the person and links between devices, shown where people already look. | 26 | M5 |
 | E34 | Event-driven evaluation | A change in what people do reaches the destinations soon after it happens, without waiting for a schedule. | 8 | M5 |
 | E35 | Production gaps found in first use | Things a first real install showed to be too hard or missing. Each is open until built and tested. | 45 | M5 |
+| E36 | Customer accounts and customer-scoped delivery | A platform admin creates customers; each customer has its own workspace, secrets, sources and pipelines, and nothing crosses between customers. Found by reading the code: today only profile data is separated by workspace. | 89 | M5 |
 
 ## 10. Backlog by epic
 
@@ -452,6 +453,22 @@ Things a first real install showed to be too hard or missing. Each is open until
 | E35-4 | Console forms for the connectors that are API-only: object storage as its own kind, Delta, Iceberg, ODBC, PostgreSQL change capture | 8 | M5 | Each can be connected from the console |  |
 | E35-5 | Compose and Helm set the file roots (CDP_SOURCE_FILE_ROOT, CDP_AUDIENCE_FILE_ROOT) for the mounted data folder, and the deployment guide says how to reach a database on the host machine | 3 | M5 | A CSV under the mounted folder can be read with no extra setting |  |
 | E35-6 | Sample data and a getting-started path that match the released image: the demo script works on the published version, and the console says when a feature needs a newer platform | 5 | M5 | A new install shows data on every page after one command |  |
+
+### E36 — Customer accounts and customer-scoped delivery
+
+A platform admin creates customers; each customer has its own workspace, secrets, sources and pipelines, and nothing crosses between customers. Found by reading the code: today only profile data is separated by workspace.
+
+| ID | Story | Pts | Release | Acceptance | Status |
+|---|---|---|---|---|---|
+| E36-1 | Customer accounts: a customers table (id, name, status, created by) that is the only way a workspace comes to exist; a platform admin creates, suspends and archives a customer in the console and API, and each customer has exactly one workspace made at the same time | 8 | M5 | A workspace name that no customer owns is refused everywhere; suspending a customer stops its scheduled runs and logins; audited |  |
+| E36-2 | Customer scope on the pipeline side: customer on pipelines, versions, schedules, jobs, logs, artifacts, datasets, lineage and the audit log, with row-level security and names unique per customer; --workspace on the CLI and a workspace parameter on every pipeline route; existing rows move to the default customer | 13 | M5 | A pipeline, run, log or audit entry of customer A is invisible and untouchable from customer B, tested through the API and the CLI |  |
+| E36-3 | Customer-scoped secrets: the secret store of E35-1 and E35-2 keyed by customer; secret:// references in a customer's sources and pipelines resolve only inside that customer; a pipeline may no longer read arbitrary environment variables (an allowlist of platform-owned names, none by default) | 13 | M5 | A pipeline of customer A cannot read a secret of customer B or a platform variable such as the API token; write-only, never returned |  |
+| E36-4 | Sources and sinks created only inside a customer and used by its pipelines: a pipeline names a registered source or sink ({ref: name}) and the platform resolves it in the pipeline's customer; the source page shows which pipelines use it | 8 | M5 | A pipeline built from a registered source runs without any inline connection settings; a reference to another customer's source is refused |  |
+| E36-5 | Access by customer: a person holds a role in chosen customers (a services person may hold several); OIDC group mapping to customer and role; a platform-admin role that manages customers but cannot read customer data; the control CLI commands authenticate and check the same rules instead of connecting straight to the database | 13 | M5 | A user with a role in customer A gets 403 on customer B; platform admin can create customers but not read their pipelines or secrets |  |
+| E36-6 | Console by customer: platform admin Customers page (create, suspend, see counts); a customer switcher that sets the workspace everywhere (removing the fixed default); Secrets, Data Sources, Pipelines and Runs pages inside the customer | 8 | M5 | Checked in headless Chrome: create a customer, add a secret and a source, switch customer and see none of them |  |
+| E36-7 | Pipeline builder in the console: choose a registered source and sink, the transformations and the schedule; shows the YAML and the plan before saving; saves as a new version | 13 | M5 | A pipeline is created, run and paused from the console alone, with no file edits or restart |  |
+| E36-8 | Isolation hardening: per-customer limits (concurrent runs, rows, schedule count), worker identity recorded per customer, and a review of every place a run touches shared state (spill folder, evidence folder, state store, file roots) | 8 | M5 | A customer at its limit cannot starve another; file roots are per customer; a written review lists each shared resource and how it is separated |  |
+| E36-9 | Move existing installs: a one-time command that assigns existing workspaces to customers and existing pipelines to a chosen customer, with a dry run; release notes | 5 | M5 | Dry run lists every row it would move; a repeat changes nothing |  |
 
 ## 11. Order of work inside each release
 
