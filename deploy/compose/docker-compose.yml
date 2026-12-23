@@ -81,6 +81,9 @@ services:
       CDP_OIDC_ROLE_MAP: ${CDP_OIDC_ROLE_MAP:-}
       # The interactive API reference at /docs; off unless set to 1.
       CDP_API_DOCS: ${CDP_API_DOCS:-}
+      # A workspace must belong to an active customer account (create one with POST /v1/accounts);
+      # set to open to accept any workspace name, as before.
+      CDP_CUSTOMER_ACCOUNTS: ${CDP_CUSTOMER_ACCOUNTS:-required}
     ports: ["${CDP_BIND:-0.0.0.0}:${CDP_API_PORT:-8080}:8080"]
     healthcheck:
       test: ["CMD", "pipeline", "probe", "http://127.0.0.1:8080/readyz"]

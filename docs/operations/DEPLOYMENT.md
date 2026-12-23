@@ -160,3 +160,13 @@ A separate service that keeps a copy of customer data elsewhere (the vector writ
 - `GET /v1/feed/ids?purpose=<purpose>&after=<id>&limit=<n>` lists the ids that are eligible now, in id order. A reader that compares this with the ids it holds finds customers who were erased or merged away. The platform keeps no list of erased ids, so an erasure reaches a copy at the reader's next sweep rather than at once.
 
 The feed holds back changes of the last two seconds so a change that commits late is not skipped. Events can repeat; a reader must write them in a way that repeating changes nothing.
+
+## Customer accounts
+
+A customer account is an organisation whose data is moved, or on whose behalf a services team works. Its id is also the name of its workspace. With `CDP_CUSTOMER_ACCOUNTS=required` (the compose file's default; the Helm chart takes it through `env`) the API refuses any request that names a workspace without an active account, with `PLAT-ACCT-002` (403). Without the setting any workspace name works, as before.
+
+A platform admin manages accounts through `GET` and `POST /v1/accounts`, `GET /v1/accounts/{id}` and `POST /v1/accounts/{id}/suspend`, `resume` and `archive`. Every change is audited. The `default` account exists from the start and cannot be closed. Archiving is for good.
+
+Upgrading an install that already uses other workspace names: create an account for each one (`POST /v1/accounts` with the workspace name as `id`) before you set `required`, or the API refuses them. The server does not find them for you.
+
+This is the first step of epic E36. Not done yet: the scheduler still works on a suspended customer's data, pipelines, runs and logs are not yet tied to an account, the console has no Customers page, and a request that names no workspace uses the default account without a check.

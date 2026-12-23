@@ -12,6 +12,8 @@ GET /console/oidc
 GET /healthz
 GET /metrics
 GET /readyz
+GET /v1/accounts
+GET /v1/accounts/{id}
 GET /v1/activity
 GET /v1/approvals
 GET /v1/audiences
@@ -119,6 +121,10 @@ GET /v1/traits/{name}
 GET /v1/vector-writer
 GET /v1/write-keys
 POST /console/oidc/token
+POST /v1/accounts
+POST /v1/accounts/{id}/archive
+POST /v1/accounts/{id}/resume
+POST /v1/accounts/{id}/suspend
 POST /v1/activity/seen
 POST /v1/audiences/{name}/sync
 POST /v1/audiences/{name}/syncs/{id}/ack

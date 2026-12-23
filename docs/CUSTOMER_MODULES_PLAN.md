@@ -133,7 +133,7 @@ Principle: **everything that moves data is a pipeline**, so it inherits plans, r
 | M4 | Segment and activate | S31–S35 | 14 Feb – 21 Apr 2028 | 159 / 175 (91%) | Segments published, evaluated on schedule and synced to a destination with consent applied |
 | M5 | Traits, activation, vector writer | S36–S45 | 24 Apr – 1 Sep 2028 | 372 / 330 (113%) | Computed traits usable in segments; audiences reach SQL databases, Snowflake and Databricks; a separate service writes guarded vectors to the common vector databases |
 
-Done: 834 of 974 points (127 stories done, 11 partly, 3 testing pending). Total 974 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
+Done: 834 of 974 points (127 stories done, 12 partly, 3 testing pending). Total 974 points against 995 of capacity. Year-end holidays fall in M3, which is why its capacity is for six sprints. There is no pilot-change buffer in this plan; client change requests beyond ~10% push M4 out.
 
 ## 9. Epics
 

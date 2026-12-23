@@ -59,7 +59,34 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 215] = [
+pub const ROUTES: [Route; 221] = [
+    // Customer accounts (E36-1): platform level, admin only.
+    route("get", "/v1/accounts", Permission::Accounts, None),
+    route(
+        "post",
+        "/v1/accounts",
+        Permission::Accounts,
+        Some("account.create"),
+    ),
+    route("get", "/v1/accounts/{id}", Permission::Accounts, None),
+    route(
+        "post",
+        "/v1/accounts/{id}/suspend",
+        Permission::Accounts,
+        Some("account.suspend"),
+    ),
+    route(
+        "post",
+        "/v1/accounts/{id}/resume",
+        Permission::Accounts,
+        Some("account.resume"),
+    ),
+    route(
+        "post",
+        "/v1/accounts/{id}/archive",
+        Permission::Accounts,
+        Some("account.archive"),
+    ),
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
     route("get", "/console/oidc", Permission::Public, None),
@@ -946,6 +973,10 @@ struct ApiState {
     oidc: Option<Arc<Oidc>>,
     /// `CDP_RATE_LIMIT_SCOPE=process`: buckets are kept in this process only (E19-3).
     local_limits: bool,
+    /// Refuse a workspace that no active customer account owns (E36-1).
+    require_accounts: bool,
+    /// Account status by id, seen recently: a lookup per request would double the database work.
+    accounts: Mutex<HashMap<String, (Option<control::accounts::Status>, Instant)>>,
 }
 
 type Shared = Arc<ApiState>;
@@ -971,11 +1002,11 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
     let first = diagnostics.iter().find(|d| d.is_error());
     match first.map(|d| d.code.as_str()) {
         Some("PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404") => StatusCode::NOT_FOUND,
-        Some("PLAT-CTL-004") => StatusCode::CONFLICT,
+        Some("PLAT-CTL-004" | "PLAT-ACCT-003") => StatusCode::CONFLICT,
         Some("PLAT-CTL-001" | "PLAT-API-503") => StatusCode::SERVICE_UNAVAILABLE,
         Some("PLAT-API-401") => StatusCode::UNAUTHORIZED,
         Some("PLAT-API-429") => StatusCode::TOO_MANY_REQUESTS,
-        Some("PLAT-API-403") => StatusCode::FORBIDDEN,
+        Some("PLAT-API-403" | "PLAT-ACCT-002") => StatusCode::FORBIDDEN,
         _ => match crate::exit::code(diagnostics) {
             crate::exit::INVALID | crate::exit::DATA_REJECTED => StatusCode::UNPROCESSABLE_ENTITY,
             crate::exit::UNAVAILABLE => StatusCode::SERVICE_UNAVAILABLE,
@@ -1051,7 +1082,21 @@ pub fn router(options: &ApiOptions) -> Router {
 /// [`router`] with the API reference switched on or off explicitly.
 #[allow(clippy::too_many_lines)] // one route table, read top to bottom
 pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
+    router_with_accounts(options, docs, accounts_required_by_env())
+}
+
+/// Whether `CDP_CUSTOMER_ACCOUNTS=required` is set. Without it a workspace name needs no account
+/// (the behaviour before E36-1); the compose file and the Helm chart switch it on.
+fn accounts_required_by_env() -> bool {
+    std::env::var("CDP_CUSTOMER_ACCOUNTS").is_ok_and(|v| v.trim() == "required")
+}
+
+/// [`router_with_docs`] with customer accounts required or not (E36-1).
+#[allow(clippy::too_many_lines)] // one route table, read top to bottom
+pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: bool) -> Router {
     let state: Shared = Arc::new(ApiState {
+        require_accounts,
+        accounts: Mutex::new(HashMap::new()),
         keys: Mutex::new(HashMap::new()),
         buckets: Mutex::new(HashMap::new()),
         pool: Pool {
@@ -1360,6 +1405,11 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
         .route("/v1/identity/labels", post(put_labels))
         .route("/v1/identity/match/quality", get(match_quality))
         .route("/v1/identity/match/fit", post(fit_match))
+        .route("/v1/accounts", get(list_accounts).post(create_account))
+        .route("/v1/accounts/{id}", get(get_account))
+        .route("/v1/accounts/{id}/suspend", post(suspend_account))
+        .route("/v1/accounts/{id}/resume", post(resume_account))
+        .route("/v1/accounts/{id}/archive", post(archive_account))
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -1722,6 +1772,12 @@ async fn guard(
         }
         Err(refusal) => return refuse(&state, None, action, &resource, refusal).await,
     };
+    if state.require_accounts
+        && !matched.as_str().starts_with("/v1/accounts")
+        && let Some(refusal) = workspace_refusal(&state, &principal, request.uri().query()).await
+    {
+        return refuse(&state, Some(&principal), action, &resource, refusal).await;
+    }
     if route.action.is_some() {
         let intent = audit_entry(
             Some(&principal),
@@ -1928,6 +1984,134 @@ struct CustomerParams {
 
 fn workspace(param: Option<String>) -> String {
     param.unwrap_or_else(|| "default".to_owned())
+}
+
+const ACCOUNT_CACHE: Duration = Duration::from_secs(3);
+
+/// The status of an account, from the cache or the database. `None`: there is no such account.
+async fn account_status(
+    state: &Shared,
+    id: &str,
+) -> Result<Option<control::accounts::Status>, ApiError> {
+    if let Some(found) = state
+        .accounts
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(id).copied())
+        .filter(|(_, at)| at.elapsed() < ACCOUNT_CACHE)
+    {
+        return Ok(found.0);
+    }
+    let name = id.to_owned();
+    let status = with_control(state, move |c| Ok(c.account(&name)?.map(|a| a.status))).await?;
+    if let Ok(mut cache) = state.accounts.lock() {
+        cache.insert(id.to_owned(), (status, Instant::now()));
+    }
+    Ok(status)
+}
+
+/// The workspace a request names: its `workspace` query parameter, or a write key's own.
+fn named_workspace(principal: &Principal, query: Option<&str>) -> Option<String> {
+    let from_query = query.and_then(|q| {
+        q.split('&')
+            .find_map(|pair| pair.strip_prefix("workspace="))
+            .map(str::to_owned)
+    });
+    from_query.or_else(|| principal.workspace.clone())
+}
+
+/// A refusal when the request names a workspace that no active customer account owns.
+/// A request that names none is left to the route (it uses the default account).
+async fn workspace_refusal(
+    state: &Shared,
+    principal: &Principal,
+    query: Option<&str>,
+) -> Option<Diagnostic> {
+    let name = named_workspace(principal, query)?;
+    let refusal = |message: String| {
+        Some(Diagnostic::invalid("workspace", message).with_code("PLAT-ACCT-002"))
+    };
+    match account_status(state, &name).await {
+        Ok(Some(control::accounts::Status::Active)) => None,
+        Ok(Some(status)) => refusal(format!(
+            "the customer account {name} is {}",
+            status.as_str()
+        )),
+        Ok(None) => refusal(format!("no customer account owns the workspace {name}")),
+        Err(error) => error.0.into_iter().next(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AccountBody {
+    id: Option<String>,
+    name: Option<String>,
+}
+
+async fn list_accounts(State(state): State<Shared>) -> ApiResult {
+    let rows = with_control(&state, Control::accounts).await?;
+    Ok(ok(Value::Array(
+        rows.iter().map(control::accounts::Account::view).collect(),
+    )))
+}
+
+async fn get_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    let found = with_control(&state, move |c| c.account(&id)).await?;
+    found.map_or_else(
+        || {
+            Err(Diagnostic::invalid("account", "no such customer account")
+                .with_code("PLAT-API-404")
+                .into())
+        },
+        |a| Ok(ok(a.view())),
+    )
+}
+
+async fn create_account(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ACCT-001")?;
+    let parsed: AccountBody = serde_json::from_value(document).map_err(|e| {
+        ApiError::from(Diagnostic::invalid("body", e.to_string()).with_code("PLAT-ACCT-001"))
+    })?;
+    let id = parsed.id.unwrap_or_default();
+    let name = parsed.name.unwrap_or_else(|| id.clone());
+    let me = principal.subject;
+    let created = with_control(&state, move |c| c.create_account(&id, &name, &me)).await?;
+    let detail = format!("{} ({})", created.id, created.name);
+    let mut response = (StatusCode::CREATED, axum::Json(created.view())).into_response();
+    response.extensions_mut().insert(AuditDetail(detail));
+    Ok(response)
+}
+
+async fn change_account(
+    state: &Shared,
+    id: String,
+    status: control::accounts::Status,
+) -> ApiResult {
+    let name = id.clone();
+    let changed = with_control(state, move |c| c.set_account_status(&name, status)).await?;
+    if let Ok(mut cache) = state.accounts.lock() {
+        cache.remove(&id);
+    }
+    Ok(with_detail(
+        ok(changed.view()),
+        format!("{id} is now {}", status.as_str()),
+    ))
+}
+
+async fn suspend_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    change_account(&state, id, control::accounts::Status::Suspended).await
+}
+
+async fn resume_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    change_account(&state, id, control::accounts::Status::Active).await
+}
+
+async fn archive_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    change_account(&state, id, control::accounts::Status::Archived).await
 }
 
 async fn customer_model(
