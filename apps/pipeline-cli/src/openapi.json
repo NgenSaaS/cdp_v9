@@ -7713,6 +7713,82 @@
         }
       }
     },
+    "/v1/accounts": {
+      "get": {
+        "summary": "The customer accounts (platform admin)",
+        "responses": {
+          "200": {
+            "description": "Done"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a customer account and its workspace: {id, name}; the id is the workspace name",
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "409": {
+            "description": "Taken"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{id}": {
+      "get": {
+        "summary": "One customer account",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "No such account"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{id}/suspend": {
+      "post": {
+        "summary": "Suspend an account: requests naming its workspace are refused until it is resumed",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{id}/resume": {
+      "post": {
+        "summary": "Resume a suspended account",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{id}/archive": {
+      "post": {
+        "summary": "Archive an account for good: its workspace is refused and it cannot be reopened",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
     "/v1/event-refresh": {
       "get": {
         "summary": "The segments that are re-evaluated soon after new events, with their minimum interval and last run",

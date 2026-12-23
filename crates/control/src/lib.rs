@@ -27,6 +27,7 @@
 //!
 //! Every table lives in one schema (default `cdp_control`), created and
 //! migrated on connect.
+pub mod accounts;
 pub mod activity;
 pub mod activity_delivery;
 pub mod archive;
@@ -1581,6 +1582,18 @@ ALTER TABLE {s}.event_refresh FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON {s}.event_refresh
     USING (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on')
     WITH CHECK (workspace = current_setting('cdp.workspace', true) OR current_setting('cdp.scheduler', true) = 'on');
+",
+    // Customer accounts (E36-1): a workspace exists only as part of an account.
+    "
+CREATE TABLE {s}.customer_accounts (
+    id text PRIMARY KEY CHECK (id ~ '^[a-z0-9_-]{1,64}$'),
+    name text NOT NULL,
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'archived')),
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO {s}.customer_accounts (id, name, created_by) VALUES ('default', 'Default', 'platform');
 ",
 ];
 

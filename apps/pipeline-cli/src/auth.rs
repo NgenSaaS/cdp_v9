@@ -107,6 +107,8 @@ pub enum Permission {
     Erase,
     /// Tune the customer store: build indexes (`customer.index`, E23-7).
     Tune,
+    /// Create, list, suspend, resume and archive customer accounts (E36-1). Platform level.
+    Accounts,
 }
 
 impl Permission {
@@ -127,7 +129,8 @@ impl Permission {
             | Self::Export
             | Self::Approve
             | Self::Erase
-            | Self::Tune => Some(Role::Admin),
+            | Self::Tune
+            | Self::Accounts => Some(Role::Admin),
         }
     }
 }
@@ -512,6 +515,7 @@ mod tests {
             (Permission::Approve, Role::Admin),
             (Permission::Erase, Role::Admin),
             (Permission::Tune, Role::Admin),
+            (Permission::Accounts, Role::Admin),
         ] {
             for role in Role::ALL {
                 assert_eq!(
