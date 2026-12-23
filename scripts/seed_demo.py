@@ -95,16 +95,24 @@ def main():
         call("POST", f"/v1/events{q}", {"events": events[k:k + 500]})
     print(f"events: {len(events)}")
 
-    # Consent: most people grant e-mail, fewer SMS, a few withdraw
+    # Consent: most people grant e-mail, fewer SMS, a few withdraw. A platform older than the
+    # channel feature (E30-6, after v0.1.0) refuses "marketing:email", so probe with one row and
+    # fall back to plain purpose names there.
+    probe = call("POST", f"/v1/consent/import{q}", {"source": "demo-seed", "records": [
+        {"customer_id": profiles[0]["id"], "purpose": "marketing:email", "status": "granted"}]}, soft=True)
+    channels = "error" not in probe and not probe.get("errors")
+    email, sms = ("marketing:email", "marketing:sms") if channels else ("marketing_email", "marketing_sms")
+    if not channels:
+        print("this platform predates consent channels: using marketing_email and marketing_sms")
     rows = []
     for p in profiles:
         r = rnd.random()
         if r < 0.7:
-            rows.append({"customer_id": p["id"], "purpose": "marketing:email", "status": "granted"})
+            rows.append({"customer_id": p["id"], "purpose": email, "status": "granted"})
         elif r < 0.8:
-            rows.append({"customer_id": p["id"], "purpose": "marketing:email", "status": "withdrawn"})
+            rows.append({"customer_id": p["id"], "purpose": email, "status": "withdrawn"})
         if rnd.random() < 0.35:
-            rows.append({"customer_id": p["id"], "purpose": "marketing:sms", "status": "granted"})
+            rows.append({"customer_id": p["id"], "purpose": sms, "status": "granted"})
         if rnd.random() < 0.9:
             rows.append({"customer_id": p["id"], "purpose": "service", "status": "granted"})
     for k in range(0, len(rows), 1000):
@@ -119,15 +127,18 @@ def main():
         "at_risk": {"filter": {"field": "lifecycle_stage", "op": "eq", "value": "at_risk"}},
         "indian_customers": {"filter": {"field": "country", "op": "eq", "value": "IN"}},
         "recent_buyers": {"filter": {"event": {"type": "order", "within_days": 30}}},
-        "email_reachable": {"filter": {"consent": {"purpose": "marketing:email", "status": "granted"}}},
+        "email_reachable": {"filter": {"consent": {"purpose": email, "status": "granted"}}},
     }
     for name, definition in segments.items():
-        call("PUT", f"/v1/segments/{name}{q}", {"definition": definition})
-        call("POST", f"/v1/segments/{name}/publish{q}", {})
+        saved = call("PUT", f"/v1/segments/{name}{q}", {"definition": definition}, soft=True)
+        if "error" in (saved or {}):
+            print(f"segment {name}: skipped: {saved['error']}")
+            continue
+        call("POST", f"/v1/segments/{name}/publish{q}", {}, soft=True)
         result = call("POST", f"/v1/segments/{name}/evaluate{q}", {}, soft=True)
-        print(f"segment {name}: {result if 'error' in (result or {}) else 'evaluated'}")
-    for name, segment, purpose in [("winback_email", "at_risk", "marketing:email"),
-                                   ("vip_email", "gold_and_up", "marketing:email"),
+        print(f"segment {name}: {result['error'] if 'error' in (result or {}) else 'evaluated'}")
+    for name, segment, purpose in [("winback_email", "at_risk", email),
+                                   ("vip_email", "gold_and_up", email),
                                    ("buyers_service", "recent_buyers", "service")]:
         out = call("PUT", f"/v1/audiences/{name}{q}", {"segment": segment, "purpose": purpose,
                    "description": "Demo audience", "destination": {"kind": "pull"}}, soft=True)
