@@ -188,7 +188,11 @@ async fn tokens_are_checked_for_signature_issuer_audience_lifetime_and_role() {
     ))
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({ "subject": "ana", "role": "operator" }));
+    // `customers` null: this deployment does not limit people by customer.
+    assert_eq!(
+        body,
+        json!({ "subject": "ana", "role": "operator", "customers": null })
+    );
 
     let refused = [
         (

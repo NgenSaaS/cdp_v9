@@ -226,7 +226,7 @@ const STATE_GROUPS = { all: null, active: ['queued', 'running', 'retrying'], fai
 
 async function runsView(filter) {
   const q = filter ? '?pipeline=' + encodeURIComponent(filter) + '&limit=100' : '?limit=100';
-  const runs = await get('/v1/runs' + q);
+  const runs = await get(ws('/v1/runs' + q));
   const box = h('input', { type: 'text', placeholder: 'Filter by pipeline (Enter)', value: filter || '', 'aria-label': 'Filter by pipeline' });
   box.addEventListener('keydown', (e) => { if (e.key === 'Enter') location.hash = '#/runs' + (box.value ? '/?p=' + encodeURIComponent(box.value) : ''); });
   const list = h('div', {});
@@ -265,7 +265,7 @@ async function runLog(id) {
   const lines = [];
   let after = 0;
   for (let i = 0; i < 10; i++) {
-    const page = await get('/v1/runs/' + id + '/logs?after=' + after + '&limit=1000');
+    const page = await get(ws('/v1/runs/' + id + '/logs?after=' + after + '&limit=1000'));
     lines.push(...page.lines);
     if (page.lines.length < 1000) break;
     after = page.next;
@@ -274,7 +274,7 @@ async function runLog(id) {
 }
 
 async function runView(id) {
-  const run = await get('/v1/runs/' + id);
+  const run = await get(ws('/v1/runs/' + id));
   const names = (run.artifacts || []).map((a) => a.name);
   let evidence = null;
   if (names.includes('evidence.json')) {
@@ -283,7 +283,7 @@ async function runView(id) {
   const active = ['queued', 'retrying'].includes(run.state);
   const cancel = h('button', { onclick: async () => {
     if (!confirm('Cancel run #' + id + '?')) return;
-    try { await post('/v1/runs/' + id + '/cancel'); route(); } catch (e) { showError(e); }
+    try { await post(ws('/v1/runs/' + id + '/cancel')); route(); } catch (e) { showError(e); }
   } }, 'Cancel');
   const parts = [
     h('h1', {}, 'Run #' + run.id + ' ', badge(run.state)),
@@ -336,7 +336,7 @@ async function runView(id) {
 // --- pipelines ------------------------------------------------------------
 
 async function pipelinesView() {
-  const list = await get('/v1/pipelines');
+  const list = await get(ws('/v1/pipelines'));
   view.replaceChildren(h('h1', {}, 'Pipelines'),
     list.length ? table(['Pipeline', 'Version', 'Schedule', 'Next run', 'Registered'],
       list.map((p) => ({ name: p.name, cells: [p.name, 'v' + p.version, p.schedule ? p.schedule.cron + (p.schedule.enabled ? '' : ' (paused)') : 'none', p.schedule && p.schedule.enabled ? when(p.schedule.next_fire_at) : '', when(p.registered_at)] })),
@@ -411,9 +411,9 @@ function pipelineLineage(name, graph) {
 }
 
 async function pipelineView(name) {
-  const p = await get('/v1/pipelines/' + encodeURIComponent(name));
-  const doc = await get('/v1/pipelines/' + encodeURIComponent(name) + '/versions/' + p.version);
-  const runs = await get('/v1/runs?pipeline=' + encodeURIComponent(name) + '&limit=10');
+  const p = await get(ws('/v1/pipelines/' + encodeURIComponent(name)));
+  const doc = await get(ws('/v1/pipelines/' + encodeURIComponent(name) + '/versions/' + p.version));
+  const runs = await get(ws('/v1/runs?pipeline=' + encodeURIComponent(name) + '&limit=10'));
   let plan = null, planError = null;
   try { plan = await post('/v1/plan', doc.yaml); } catch (e) { planError = e; }
   const params = h('input', { type: 'text', placeholder: 'name=value, name=value (optional)' });
@@ -440,13 +440,13 @@ async function pipelineView(name) {
           const pairs = params.value.split(',').map((s) => s.trim()).filter(Boolean);
           const parameters = {};
           for (const pair of pairs) { const i = pair.indexOf('='); if (i < 1) throw new Error('write parameters as name=value'); parameters[pair.slice(0, i).trim()] = pair.slice(i + 1).trim(); }
-          const job = await post('/v1/pipelines/' + encodeURIComponent(name) + '/runs', JSON.stringify({ parameters }));
+          const job = await post(ws('/v1/pipelines/' + encodeURIComponent(name) + '/runs'), JSON.stringify({ parameters }));
           location.hash = '#/run/' + job.id;
         } catch (err) { showError(err); }
       } }, 'Run now'),
       p.schedule ? (p.schedule.enabled
-        ? act('Pause schedule', () => post('/v1/pipelines/' + encodeURIComponent(name) + '/pause'))
-        : act('Resume schedule', () => post('/v1/pipelines/' + encodeURIComponent(name) + '/resume'))) : null));
+        ? act('Pause schedule', () => post(ws('/v1/pipelines/' + encodeURIComponent(name) + '/pause')))
+        : act('Resume schedule', () => post(ws('/v1/pipelines/' + encodeURIComponent(name) + '/resume')))) : null));
   }
   {
     const mine = ((await get('/v1/backfills').catch(() => ({ requests: [] }))).requests || []).filter((r) => r.pipeline === name);
@@ -486,7 +486,7 @@ async function pipelineView(name) {
   parts.push(runs.length ? table(['Run', 'State', 'Rows written', 'Started'], runs.map((r) => ({ id: r.id, cells: ['#' + r.id, badge(r.state), n(r.rows_written), when(r.started_at || r.created_at)] })), (r) => { location.hash = '#/run/' + r.id; }) : h('p', { class: 'mute' }, 'Not run yet.'));
   parts.push(h('h2', {}, 'Lineage'));
   try {
-    const graph = await get('/v1/pipelines/' + encodeURIComponent(name) + '/lineage');
+    const graph = await get(ws('/v1/pipelines/' + encodeURIComponent(name) + '/lineage'));
     parts.push(graph.edges.length ? pipelineLineage(name, graph) : h('p', { class: 'mute' }, 'No lineage recorded yet: it appears after a worker runs this pipeline.'));
   } catch (e) { parts.push(h('div', { class: 'error' }, e.message)); }
   parts.push(h('h2', {}, 'Versions'));
@@ -494,14 +494,14 @@ async function pipelineView(name) {
   const showVersion = async (v, previous) => {
     const detail = [h('h3', {}, 'v' + v.version)];
     try {
-      const old = await get('/v1/pipelines/' + encodeURIComponent(name) + '/versions/' + v.version);
+      const old = await get(ws('/v1/pipelines/' + encodeURIComponent(name) + '/versions/' + v.version));
       let explain = null;
       try { explain = await post('/v1/plan', old.yaml); } catch (e) { explain = { error: e.message }; }
       detail.push(h('h4', {}, 'Explain'));
       detail.push(explain.error ? h('div', { class: 'error' }, explain.error)
         : h('pre', {}, 'executor ' + (explain.plan && explain.plan.executor) + '\n' + ((explain.plan && explain.plan.explain) || []).join('\n')));
       if (previous) {
-        const d = await get('/v1/pipelines/' + encodeURIComponent(name) + '/diff?from=' + previous.version + '&to=' + v.version);
+        const d = await get(ws('/v1/pipelines/' + encodeURIComponent(name) + '/diff?from=' + previous.version + '&to=' + v.version));
         detail.push(h('h4', {}, 'Changes since v' + previous.version + ' (+' + d.added + ' −' + d.removed + ')'));
         detail.push(d.added + d.removed === 0 ? h('p', { class: 'mute' }, 'The document is the same.')
           : h('pre', { class: 'diff' }, ...d.changes.filter((c, i, all) => c.op !== ' ' || all.slice(Math.max(0, i - 2), i + 3).some((x) => x.op !== ' '))
@@ -616,7 +616,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 // How long revealed personal data stays on screen (E24-8).
 const REVEAL_SECONDS = 60;
 const NAV = [
-  ['WORKSPACE', [['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
+  ['WORKSPACE', [['Customers', '#/accounts', 'sources', 'admin'], ['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
   ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Data Contracts', '#/contracts', 'quality', 'viewer'], ['Groups', '#/groups', 'data', 'viewer'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
@@ -657,7 +657,7 @@ async function jumpTargets(query) {
   if (Date.now() - known.at > 30000 || known.ws !== here) {
     const names = async (path, key) => { try { return ((await get(path))[key] || []).map((x) => x.name); } catch (e) { return []; } };
     const [pipelines, segments, audiences] = await Promise.all([
-      get('/v1/pipelines').then((l) => l.map((p) => p.name), () => []),
+      get(ws('/v1/pipelines')).then((l) => l.map((p) => p.name), () => []),
       names(ws('/v1/segments'), 'segments'),
       names(ws('/v1/audiences'), 'audiences'),
     ]);
@@ -757,7 +757,7 @@ function rowsChart(runs) {
 
 async function commandCenter() {
   const settle = (p) => p.then((v) => v, () => null);
-  const [runs, pipelines, datasets] = await Promise.all([settle(get('/v1/runs?limit=200')), settle(get('/v1/pipelines')), settle(get('/v1/datasets'))]);
+  const [runs, pipelines, datasets] = await Promise.all([settle(get(ws('/v1/runs?limit=200'))), settle(get(ws('/v1/pipelines'))), settle(get('/v1/datasets'))]);
   if (!runs) throw new Error('The run list could not be loaded.');
   const count = (s) => runs.filter((r) => s.includes(r.state)).length;
   const failed = count(FAILED), active = count(ACTIVE), ok = count(['succeeded']);
@@ -803,7 +803,17 @@ async function commandCenter() {
 
 // --- overview and data sources --------------------------------------------
 
-const WORKSPACE = 'default';
+// The customer the console works in (E36-6): chosen in the header, kept for this tab.
+let WORKSPACE = 'default';
+try { const saved = sessionStorage.getItem('cdp-ws'); if (saved && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(saved)) WORKSPACE = saved; } catch (e) { /* default */ }
+function setWorkspace(w) {
+  WORKSPACE = w;
+  try { sessionStorage.setItem('cdp-ws', w); } catch (e) { /* this page only */ }
+  known.at = 0;
+  const pick = document.getElementById('cust');
+  if (pick) pick.value = w;
+  route();
+}
 const ws = (path) => path + (path.includes('?') ? '&' : '?') + 'workspace=' + encodeURIComponent(WORKSPACE);
 
 const FEED_BADGE = { error: 'failed', warning: 'queued', info: 'succeeded' };
@@ -3022,12 +3032,90 @@ function detail(key, d) {
   return d.newest_record_age_hours == null ? 'no records' : 'newest record ' + d.newest_record_age_hours + ' h old';
 }
 
+// The customer switcher (E36-6): a platform admin sees every customer account; a person limited to
+// some customers sees those. Hidden when there is only the default workspace to work in.
+async function buildSwitcher(limited) {
+  const box = document.getElementById('custbox');
+  const pick = document.getElementById('cust');
+  let ids = Array.isArray(limited) ? limited : null;
+  if (!ids) {
+    try { ids = (await get('/v1/accounts')).filter((a) => a.status === 'active').map((a) => a.id); } catch (e) { ids = []; }
+  }
+  if (!ids.includes(WORKSPACE) && ids.length) { WORKSPACE = ids.includes('default') ? 'default' : ids[0]; try { sessionStorage.setItem('cdp-ws', WORKSPACE); } catch (e) { /* this page only */ } }
+  box.hidden = ids.length < 2 && !(ids.length === 1 && ids[0] !== 'default');
+  pick.replaceChildren(...ids.map((id) => h('option', { value: id }, id)));
+  pick.value = WORKSPACE;
+  pick.onchange = () => setWorkspace(pick.value);
+}
+
+// The Customers page (E36-6): platform admins create, suspend, resume and archive customer accounts,
+// and add the working customer's secrets. A secret's value goes to the secret store and is never read back.
+async function accountsView() {
+  const accounts = await get('/v1/accounts');
+  const id = h('input', { type: 'text', placeholder: 'customer id, e.g. acme', 'aria-label': 'Customer id', autocomplete: 'off' });
+  const name = h('input', { type: 'text', placeholder: 'Name, e.g. Acme Retail', 'aria-label': 'Customer name', autocomplete: 'off' });
+  const create = h('button', { class: 'primary', type: 'button' }, 'Create customer');
+  create.addEventListener('click', async () => {
+    try { await post('/v1/accounts', JSON.stringify({ id: id.value.trim(), name: name.value.trim() })); await buildSwitcher(null); route(); } catch (e) { showError(e); }
+  });
+  const act = (acct, verb, label) => h('button', { type: 'button', onclick: async () => {
+    try { await post('/v1/accounts/' + encodeURIComponent(acct.id) + '/' + verb); await buildSwitcher(null); route(); } catch (e) { showError(e); }
+  } }, label);
+  const rows = accounts.map((a) => ({
+    id: a.id,
+    cells: [a.id, a.name, h('span', { class: 'badge ' + (a.status === 'active' ? 'succeeded' : a.status === 'suspended' ? 'queued' : 'failed') }, a.status), when(a.created_at),
+      h('span', { class: 'row' },
+        a.status === 'active' ? h('button', { type: 'button', onclick: () => setWorkspace(a.id) }, a.id === WORKSPACE ? 'Working here' : 'Work in this customer') : null,
+        a.status === 'active' && a.id !== 'default' ? act(a, 'suspend', 'Suspend') : null,
+        a.status === 'suspended' ? act(a, 'resume', 'Resume') : null,
+        a.status !== 'archived' && a.id !== 'default' ? act(a, 'archive', 'Archive') : null)],
+  }));
+  view.replaceChildren(
+    h('h1', {}, 'Customers'),
+    h('p', { class: 'mute' }, 'A customer is an organisation whose data is moved. Its workspace holds its secrets, sources and pipelines; nothing is shared between customers.'),
+    table(['Customer', 'Name', 'Status', 'Created', ''], rows),
+    h('div', { class: 'pn', style: 'margin-top:12px' }, h('h3', {}, 'New customer'), h('div', { class: 'pb row' }, id, name, create)),
+    await secretsPanel());
+}
+
+async function secretsPanel() {
+  let list = null;
+  let problem = null;
+  try { list = (await get(ws('/v1/secrets'))).secrets; } catch (e) { problem = e.status === 501 ? 'No secret store is configured for this deployment (see docs/operations/SECRETS.md).' : String(e.message || e); }
+  const sname = h('input', { type: 'text', placeholder: 'name, e.g. warehouse', 'aria-label': 'Secret name', autocomplete: 'off' });
+  const sfield = h('input', { type: 'text', placeholder: 'field, e.g. password', 'aria-label': 'Secret field', value: 'value', autocomplete: 'off' });
+  const svalue = h('input', { type: 'password', placeholder: 'value (never shown again)', 'aria-label': 'Secret value', autocomplete: 'new-password' });
+  const save = h('button', { class: 'primary', type: 'button' }, 'Save secret');
+  save.addEventListener('click', async () => {
+    try {
+      const fields = {}; fields[sfield.value.trim() || 'value'] = svalue.value;
+      const done = await call('PUT', ws('/v1/secrets/' + encodeURIComponent(sname.value.trim())), JSON.stringify({ fields }));
+      svalue.value = '';
+      alert_('Saved version ' + done.version + '. Use it in a source as ' + Object.values(done.references)[0]);
+      route();
+    } catch (e) { svalue.value = ''; showError(e); }
+  });
+  const alert_ = (text) => { sessionStorage.setItem('cdp-note', text); };
+  const rows = (list || []).map((x) => ({ cells: [x.name, 'v' + x.version, when(x.updated_at), h('code', {}, x.reference),
+    h('button', { type: 'button', onclick: async () => { try { await call('DELETE', ws('/v1/secrets/' + encodeURIComponent(x.name))); route(); } catch (e) { showError(e); } } }, 'Delete')] }));
+  let note = null;
+  try { note = sessionStorage.getItem('cdp-note'); sessionStorage.removeItem('cdp-note'); } catch (e) { note = null; }
+  return h('div', { class: 'pn', style: 'margin-top:12px' },
+    h('h3', {}, 'Secrets of ' + WORKSPACE),
+    h('div', { class: 'pb' },
+      note ? h('div', { class: 'note' }, note) : null,
+      problem ? h('p', { class: 'mute' }, problem) : [
+        list.length ? table(['Name', 'Version', 'Updated', 'Reference', ''], rows) : h('p', { class: 'mute' }, 'No secrets yet.'),
+        h('div', { class: 'row' }, sname, sfield, svalue, save),
+        h('p', { class: 'mute' }, 'Values go to the secret store and are not shown again. A source or pipeline of this customer refers to one by its reference.')]));
+}
+
 async function route() {
   clearTimeout(timer);
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('?')[0].split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'contracts' ? '#/contracts' : parts[0] === 'groups' ? '#/groups' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'contracts' ? '#/contracts' : parts[0] === 'groups' ? '#/groups' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'accounts' ? '#/accounts' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   approvalsBadge();
   loading();
@@ -3045,6 +3133,7 @@ async function route() {
     else if (parts[0] === 'audiences') { crumbs(['Workspace', '#/'], ['Audiences']); await audiencesView(); }
     else if (parts[0] === 'segments') { crumbs(['Workspace', '#/'], ['Segments']); await segmentsView(); }
     else if (parts[0] === 'customers') { crumbs(['Workspace', '#/'], ['Customer Explorer']); await customersView(); }
+    else if (parts[0] === 'accounts') { crumbs(['Workspace', '#/'], ['Customers']); await accountsView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
     else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
@@ -3081,6 +3170,7 @@ async function start() {
     const me = await get('/v1/me');
     role = me.role;
     buildNav();
+    await buildSwitcher(me.customers);
     document.getElementById('who').replaceChildren(
       document.createTextNode(me.subject + ' (' + me.role + ') '),
       token ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); signOut(); } }, 'sign out') : '');

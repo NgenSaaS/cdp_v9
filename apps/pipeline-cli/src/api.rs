@@ -1806,7 +1806,10 @@ async fn guard(
     // A caller limited to some customers works only in those (E36-5); account management is for
     // platform admins, who are not limited.
     let platform_route = matched.as_str().starts_with("/v1/accounts");
-    if !(principal.may_use(&ws) && !(platform_route && principal.customers.is_some())) {
+    // `/v1/me` names no customer: the console asks it to learn which ones to offer.
+    let allowed = matched.as_str() == "/v1/me"
+        || (principal.may_use(&ws) && !(platform_route && principal.customers.is_some()));
+    if !allowed {
         let refusal = Diagnostic::invalid(
             "workspace",
             format!("{} may not work in the workspace {ws}", principal.subject),
@@ -7324,7 +7327,12 @@ async fn dismiss_failed(
 }
 
 async fn me(Extension(principal): Extension<Principal>) -> Response {
-    ok(json!({ "subject": principal.subject, "role": principal.role.as_str() }))
+    // `customers` is the list a person is limited to, or null for every customer (E36-5).
+    ok(json!({
+        "subject": principal.subject,
+        "role": principal.role.as_str(),
+        "customers": principal.customers,
+    }))
 }
 
 #[derive(serde::Deserialize)]
