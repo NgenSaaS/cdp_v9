@@ -713,6 +713,11 @@ impl Output for KafkaOutput {
 }
 
 fn open(delivery: &Delivery, secrets: &PlatformSecrets) -> Result<Box<dyn Output>, Diagnostic> {
+    crate::secret_scope::check(
+        &delivery.workspace,
+        &delivery.destination.to_string(),
+        &std::collections::BTreeMap::new(),
+    )?;
     let config = resolve(&delivery.destination, secrets)?;
     let context = Context {
         audience: delivery.audience.clone(),
