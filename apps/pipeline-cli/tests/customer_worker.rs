@@ -1,0 +1,113 @@
+//! A worker runs a customer's job through the customer's registered source, and refuses one that
+//! holds another customer's secret (E36-3, E36-4, end to end).
+#![cfg(feature = "it")]
+use chrono::Utc;
+use control::Control;
+use control::sources::SourceInput;
+use pipeline_cli::control_plane::{ControlDb, WorkerOptions, run_worker};
+use pipeline_cli::{RunOptions, StateLocation, validate_yaml};
+use serde_json::json;
+
+fn doc(name: &str, source: &str, out: &std::path::Path) -> String {
+    format!(
+        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: {name} }}\nspec:\n  lifecycle: one_time\n  source: {{ ref: {source} }}\n  sink: {{ connector: parquet, config: {{ path: '{}' }} }}\n",
+        out.display()
+    )
+}
+
+#[test]
+fn a_worker_runs_through_a_registered_source_and_refuses_another_customers_secret() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_cworker_{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("cdp-cworker-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("orders.csv"), "id,amount\n1,10\n2,20\n").unwrap();
+    let mut c = Control::connect(&url, &schema).unwrap();
+    c.create_account("acme", "Acme", "test").unwrap();
+    let input = |connector: &str, config| SourceInput {
+        connector: connector.to_owned(),
+        config,
+        description: None,
+        owner: None,
+    };
+    c.put_source(
+        "acme",
+        "orders_in",
+        &input(
+            "csv",
+            json!({"path": dir.join("orders.csv").display().to_string()}),
+        ),
+    )
+    .unwrap();
+    c.put_source(
+        "acme",
+        "stolen",
+        &input(
+            "postgresql",
+            json!({"url": "secret://vault/cdp/globex/db#url"}),
+        ),
+    )
+    .unwrap();
+
+    let now = Utc::now();
+    let mut ids = Vec::new();
+    for (name, source) in [("good", "orders_in"), ("bad", "stolen")] {
+        let yaml = doc(name, source, &dir.join(format!("{name}.parquet")));
+        // Registered as written (with the ref); validated as the API does, after reading the registry.
+        let expanded = pipeline_cli::refs::expand(&mut c, "acme", &yaml).unwrap();
+        let pipeline = validate_yaml(&expanded).unwrap_or_else(|e| panic!("{e:?}"));
+        c.register_in("acme", &pipeline, &yaml, now, None).unwrap();
+        ids.push(
+            c.trigger(&control::pipeline_key("acme", name), now)
+                .unwrap(),
+        );
+    }
+
+    let db = ControlDb {
+        url: url.clone(),
+        schema: schema.clone(),
+    };
+    let mut options = WorkerOptions::new("it-worker");
+    options.once = true;
+    options.concurrency = 2;
+    options.run = RunOptions {
+        state: StateLocation::Directory(dir.join("state")),
+        evidence_dir: dir.join("evidence"),
+        ..RunOptions::default()
+    };
+    let done = run_worker(&db, &options).unwrap();
+    let jobs = c.jobs_in("acme", None, 10).unwrap();
+    let errors: Vec<_> = jobs.iter().map(|j| (&j.pipeline, &j.error)).collect();
+    assert_eq!((done.succeeded, done.failed), (1, 1), "{done:?} {errors:?}");
+    let state = |id: i64| jobs.iter().find(|j| j.id == id).unwrap();
+    assert_eq!(
+        state(ids[0]).state,
+        "succeeded",
+        "{:?}",
+        state(ids[0]).error
+    );
+    // Failed, and queued again for its retries: either way it did not succeed.
+    assert_ne!(state(ids[1]).state, "succeeded");
+    assert!(
+        state(ids[1])
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("PLAT-SECRET-020"),
+        "{:?}",
+        state(ids[1]).error
+    );
+    assert!(dir.join("good.parquet").exists());
+    assert!(!dir.join("bad.parquet").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
