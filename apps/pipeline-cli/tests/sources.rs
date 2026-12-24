@@ -255,7 +255,7 @@ fn a_source_is_registered_tested_read_and_removed() {
             a,
             "PUT",
             "/v1/sources/delta-feed?workspace=acme",
-            Some(&json!({ "connector": "delta", "config": {} })),
+            Some(&json!({ "connector": "odbc", "config": {} })),
         );
         assert_eq!(s, 201);
         call(

@@ -126,6 +126,28 @@ fn rest_and_file_sources_are_tested() {
         json!({"path": dir.join("none.csv").display().to_string()}),
     );
     assert_eq!(failed_code(&test(&missing, &secrets)), "PLAT-DSRC-103");
+    // An object-store path is not read by the test, and a Delta folder is checked as a path.
+    let bucket = source(
+        &mut c,
+        "bucket",
+        "parquet",
+        json!({"path": "s3://bucket/customers/"}),
+    );
+    let result = test(&bucket, &secrets);
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(
+        result["checks"]
+            .to_string()
+            .contains("not read by this test"),
+        "{result}"
+    );
+    let folder = source(
+        &mut c,
+        "lake",
+        "delta",
+        json!({"path": dir.display().to_string()}),
+    );
+    assert_eq!(test(&folder, &secrets)["ok"], true);
     let _ = std::fs::remove_dir_all(dir);
     let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
     raw.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))

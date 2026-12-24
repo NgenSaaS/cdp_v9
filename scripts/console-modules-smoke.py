@@ -527,6 +527,37 @@ def main():
         page.get_by_text("Connection test · failed").wait_for(timeout=15000)
         check("wizard-csv" in source_names(), "connect: a CSV source is saved without a secret, and its path is tested")
 
+        # A REST API source is set up from its own fields: the endpoint, where the records sit and a
+        # key kept as a secret reference; extra settings are merged in; an inline key is refused.
+        page.select_option("select[aria-label='Connector']", "api")
+        check(page.locator("input[aria-label='Endpoint URL']").is_visible(), "connect: a REST API source asks for its endpoint")
+        page.fill("input[aria-label='Source name']", "wizard-api")
+        page.fill("input[aria-label='Endpoint URL']", "http://127.0.0.1:1/customers")
+        page.fill("input[aria-label='Records path']", "data.items")
+        page.select_option("select[aria-label='Authentication']", "api_key")
+        page.fill("input[aria-label='Header name']", "X-API-Key")
+        page.fill("input[aria-label='Key or token secret reference']", "plain-key-123")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("must be a secret reference").wait_for(timeout=15000)
+        check("wizard-api" not in source_names(), "connect: an inline API key is refused and nothing is saved")
+        page.fill("input[aria-label='Key or token secret reference']", "secret://env/SMOKE_API_KEY")
+        page.fill("textarea[aria-label='Extra settings (JSON)']", '{"max_pages": 3}')
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("Connection test ·").wait_for(timeout=30000)
+        saved = api("GET", "/v1/sources/wizard-api")
+        config = saved.get("config", {})
+        check(config.get("records") == "data.items" and config.get("max_pages") == 3
+              and config.get("auth") == {"type": "api_key", "name": "X-API-Key", "value": "secret://env/SMOKE_API_KEY"},
+              "connect: the REST API source is saved with its records path, extra settings and a secret-reference key")
+        page.select_option("select[aria-label='Connector']", "objects")
+        page.fill("input[aria-label='Source name']", "wizard-s3")
+        page.fill("input[aria-label='Path']", "s3://bucket/customers/*.parquet")
+        page.select_option("select[aria-label='Object file format']", "parquet")
+        page.fill("textarea[aria-label='Extra settings (JSON)']", "")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("Connection test · passed").wait_for(timeout=15000)
+        check(api("GET", "/v1/sources/wizard-s3").get("connector") == "parquet", "connect: object storage files are a parquet source with an s3 path")
+
         # Data Quality: the profile panel names the attributes.
         open_page("quality", "h3:text-is('What the attributes hold')")
         page.get_by_text("Sampled").wait_for(timeout=15000)
