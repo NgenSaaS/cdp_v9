@@ -16,6 +16,7 @@ fn doc(name: &str, source: &str, out: &std::path::Path) -> String {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn a_worker_runs_through_a_registered_source_and_refuses_another_customers_secret() {
     let Some(url) = std::env::var("CDP_IT_PG_URL")
         .ok()
@@ -109,5 +110,20 @@ fn a_worker_runs_through_a_registered_source_and_refuses_another_customers_secre
     );
     assert!(dir.join("good.parquet").exists());
     assert!(!dir.join("bad.parquet").exists());
+    // The datasets the run recorded belong to acme's workspace and to no other.
+    let query = |workspace: Option<&str>| control::catalog::DatasetQuery {
+        search: None,
+        owner: None,
+        tag: None,
+        classification: None,
+        workspace: workspace.map(str::to_owned),
+        limit: 50,
+    };
+    let acme = c.datasets(&query(Some("acme"))).unwrap();
+    assert!(!acme.is_empty(), "the run recorded datasets");
+    assert!(c.datasets(&query(Some("default"))).unwrap().is_empty());
+    assert!(c.datasets(&query(Some("globex"))).unwrap().is_empty());
+    assert!(c.dataset_in_workspace(acme[0].id, "acme").unwrap());
+    assert!(!c.dataset_in_workspace(acme[0].id, "default").unwrap());
     let _ = std::fs::remove_dir_all(dir);
 }

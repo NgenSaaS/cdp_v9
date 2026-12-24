@@ -1129,6 +1129,7 @@ fn catalog_command(args: CatalogArgs) {
         owner: args.owner,
         tag: args.tag,
         classification: args.classification,
+        workspace: None,
         limit: args.limit,
     };
     catalog(
