@@ -54,6 +54,15 @@ def main():
     ap.add_argument("--workspace", default="default")
     args = ap.parse_args()
     ws, n = args.workspace, max(20, min(args.customers, 5000))
+    # Check the platform answers and the token works before writing anything, with the plain reason.
+    try:
+        urllib.request.urlopen(urllib.request.Request(BASE + "/healthz"), timeout=15).read()
+    except (urllib.error.URLError, OSError) as e:
+        raise SystemExit(f"cannot reach {BASE}/healthz: {getattr(e, 'reason', e)}. Is the platform up, and is CDP_URL right?")
+    me = call("GET", "/v1/me", soft=True)
+    if "error" in me:
+        raise SystemExit(f"the platform refused the token: {me['error']}. Set CDP_API_TOKEN to the admin token from your .env.")
+    skipped = []
     rnd = random.Random(20261223)
     now = datetime.now(timezone.utc)
     q = f"?workspace={ws}"
@@ -77,7 +86,9 @@ def main():
             "lifetime_value": round(rnd.random() ** 2 * 5000, 2),
             "email_verified": rnd.random() < 0.8}})
     for k in range(0, n, 500):
-        call("POST", f"/v1/customers/batch{q}", {"profiles": profiles[k:k + 500]})
+        out = call("POST", f"/v1/customers/batch{q}", {"profiles": profiles[k:k + 500]}, soft=True)
+        if "error" in (out or {}):
+            raise SystemExit(f"customers: {out['error']}. This platform cannot load profiles here, so there is nothing to show.")
     print(f"customers: {n}")
 
     # Events: visits, product views, orders and logins over the last 60 days
@@ -92,7 +103,10 @@ def main():
                            "ts": (now - timedelta(days=rnd.random() * 60)).isoformat(),
                            "source": rnd.choice(["web", "app", "store"]), "properties": props})
     for k in range(0, len(events), 500):
-        call("POST", f"/v1/events{q}", {"events": events[k:k + 500]})
+        out = call("POST", f"/v1/events{q}", {"events": events[k:k + 500]}, soft=True)
+        if "error" in (out or {}):
+            skipped.append("events: " + out["error"])
+            break
     print(f"events: {len(events)}")
 
     # Consent: most people grant e-mail, fewer SMS, a few withdraw. A platform older than the
@@ -116,7 +130,10 @@ def main():
         if rnd.random() < 0.9:
             rows.append({"customer_id": p["id"], "purpose": "service", "status": "granted"})
     for k in range(0, len(rows), 1000):
-        call("POST", f"/v1/consent/import{q}", {"source": "demo-seed", "records": rows[k:k + 1000]})
+        out = call("POST", f"/v1/consent/import{q}", {"source": "demo-seed", "records": rows[k:k + 1000]}, soft=True)
+        if "error" in (out or {}):
+            skipped.append("consent: " + out["error"])
+            break
     print(f"consent rows: {len(rows)}")
 
     # Segments (published and evaluated) and audiences
@@ -133,6 +150,7 @@ def main():
         saved = call("PUT", f"/v1/segments/{name}{q}", {"definition": definition}, soft=True)
         if "error" in (saved or {}):
             print(f"segment {name}: skipped: {saved['error']}")
+            skipped.append(f"segment {name}")
             continue
         call("POST", f"/v1/segments/{name}/publish{q}", {}, soft=True)
         result = call("POST", f"/v1/segments/{name}/evaluate{q}", {}, soft=True)
@@ -143,6 +161,8 @@ def main():
         out = call("PUT", f"/v1/audiences/{name}{q}", {"segment": segment, "purpose": purpose,
                    "description": "Demo audience", "destination": {"kind": "pull"}}, soft=True)
         print(f"audience {name}: {'ok' if 'error' not in out else out['error']}")
+        if "error" in out:
+            skipped.append(f"audience {name}")
 
     # Sources: registered with secret references; none is connected to a real system
     sources = [
@@ -155,9 +175,12 @@ def main():
         out = call("PUT", f"/v1/sources/{name}", {"connector": connector, "config": config,
                    "description": "Demo source (not connected)", "owner": "data-team"}, soft=True)
         print(f"source {name} ({connector}): {'ok' if 'error' not in out else out['error']}")
+        if "error" in out:
+            skipped.append(f"source {name}")
         call("PUT", f"/v1/sources/{name}/mapping", {"id_column": "id", "mapping": {
             "email": "email", "first_name": "first_name", "last_name": "last_name", "city": "city"}}, soft=True)
-    print("done")
+    print("done" if not skipped else "done, but this platform refused: " + "; ".join(skipped)
+          + ". A 404 or 405 there means the platform is older than this script: use the script from the same release.")
 
 
 if __name__ == "__main__":
