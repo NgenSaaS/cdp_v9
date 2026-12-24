@@ -56,6 +56,8 @@ pub struct Account {
     pub created_by: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The most runs the customer may have going at once; `None` is no limit (E36-8).
+    pub max_concurrent_runs: Option<i32>,
 }
 
 impl Account {
@@ -70,6 +72,7 @@ impl Account {
             "created_by": self.created_by,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "max_concurrent_runs": self.max_concurrent_runs,
         })
     }
 }
@@ -78,7 +81,7 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("account", message).with_code("PLAT-ACCT-001")
 }
 
-const COLUMNS: &str = "id, name, status, created_by, created_at, updated_at";
+const COLUMNS: &str = "id, name, status, created_by, created_at, updated_at, max_concurrent_runs";
 
 fn row(r: &postgres::Row) -> Account {
     Account {
@@ -88,6 +91,7 @@ fn row(r: &postgres::Row) -> Account {
         created_by: r.get(3),
         created_at: r.get(4),
         updated_at: r.get(5),
+        max_concurrent_runs: r.get(6),
     }
 }
 
@@ -158,6 +162,38 @@ impl Control {
             )
             .map_err(|e| db_error("list accounts", &e))?;
         Ok(rows.iter().map(row).collect())
+    }
+
+    /// Sets how many runs a customer may have going at once; `None` removes the limit. The
+    /// workers leave a customer's queued runs waiting while it is at its limit.
+    ///
+    /// # Errors
+    /// `PLAT-ACCT-004` for an unknown account, `PLAT-ACCT-001` for a limit below one.
+    pub fn set_account_limit(
+        &mut self,
+        id: &str,
+        max_concurrent_runs: Option<i32>,
+    ) -> Result<Account, Diagnostic> {
+        if max_concurrent_runs.is_some_and(|n| n < 1) {
+            return Err(invalid(
+                "max_concurrent_runs: at least 1, or null for no limit",
+            ));
+        }
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "UPDATE {s}.customer_accounts SET max_concurrent_runs = $2, updated_at = now()
+                     WHERE id = $1 RETURNING {COLUMNS}"
+                ),
+                &[&id, &max_concurrent_runs],
+            )
+            .map_err(|e| db_error("change account", &e))?;
+        rows.first().map(row).ok_or_else(|| {
+            Diagnostic::invalid("account", format!("{id} does not exist"))
+                .with_code("PLAT-ACCT-004")
+        })
     }
 
     /// Moves an account to `status`. The default account stays active; an archived account stays

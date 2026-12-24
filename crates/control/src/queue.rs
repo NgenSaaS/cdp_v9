@@ -187,6 +187,16 @@ impl Control {
                            AND NOT EXISTS (SELECT 1 FROM {s}.jobs r
                                            WHERE r.pipeline = q.pipeline AND r.state = 'running')
                            AND NOT EXISTS (
+                               SELECT 1 FROM {s}.pipelines pp
+                               JOIN {s}.customer_accounts a ON a.id = pp.workspace
+                               WHERE pp.name = q.pipeline
+                                 AND (a.status <> 'active'
+                                      OR (a.max_concurrent_runs IS NOT NULL AND (
+                                          SELECT count(*) FROM {s}.jobs r2
+                                          JOIN {s}.pipelines p2 ON p2.name = r2.pipeline
+                                          WHERE r2.state = 'running' AND p2.workspace = pp.workspace
+                                         ) >= a.max_concurrent_runs)))
+                           AND NOT EXISTS (
                                SELECT 1 FROM unnest(q.depends_on) AS d(name)
                                WHERE NOT EXISTS (
                                    SELECT 1 FROM {s}.jobs u

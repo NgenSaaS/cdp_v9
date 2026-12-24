@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 224] = [
+pub const ROUTES: [Route; 225] = [
     // A customer's secrets in OpenBao or Vault; a value is written, never returned.
     route("get", "/v1/secrets", Permission::Secrets, None),
     route(
@@ -100,6 +100,12 @@ pub const ROUTES: [Route; 224] = [
         "/v1/accounts/{id}/archive",
         Permission::Accounts,
         Some("account.archive"),
+    ),
+    route(
+        "put",
+        "/v1/accounts/{id}/limits",
+        Permission::Accounts,
+        Some("account.limits"),
     ),
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
@@ -1433,6 +1439,7 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/accounts/{id}/suspend", post(suspend_account))
         .route("/v1/accounts/{id}/resume", post(resume_account))
         .route("/v1/accounts/{id}/archive", post(archive_account))
+        .route("/v1/accounts/{id}/limits", put(set_account_limits))
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -2152,6 +2159,34 @@ async fn change_account(
     Ok(with_detail(
         ok(changed.view()),
         format!("{id} is now {}", status.as_str()),
+    ))
+}
+
+/// `{"max_concurrent_runs": n}` or `null` for no limit (E36-8).
+async fn set_account_limits(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ACCT-001")?;
+    let limit = match document.get("max_concurrent_runs") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(|| {
+                    ApiError::from(
+                        Diagnostic::invalid("max_concurrent_runs", "a whole number, or null")
+                            .with_code("PLAT-ACCT-001"),
+                    )
+                })?,
+        ),
+    };
+    let name = id.clone();
+    let changed = with_control(&state, move |c| c.set_account_limit(&name, limit)).await?;
+    Ok(with_detail(
+        ok(changed.view()),
+        format!("limits of {id} changed"),
     ))
 }
 
