@@ -254,14 +254,14 @@ fn a_source_is_registered_tested_read_and_removed() {
         let (s, _) = call(
             a,
             "PUT",
-            "/v1/sources/kafka-feed?workspace=acme",
-            Some(&json!({ "connector": "kafka", "config": {} })),
+            "/v1/sources/delta-feed?workspace=acme",
+            Some(&json!({ "connector": "delta", "config": {} })),
         );
         assert_eq!(s, 201);
         call(
             a,
             "POST",
-            "/v1/sources/kafka-feed/test?workspace=acme",
+            "/v1/sources/delta-feed/test?workspace=acme",
             None,
         )
         .1
