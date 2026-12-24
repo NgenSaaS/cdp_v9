@@ -110,14 +110,14 @@ fn safe_name(pipeline: &str) -> Result<&str, Diagnostic> {
     if !pipeline.is_empty()
         && pipeline
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
         && !pipeline.starts_with('.')
     {
         Ok(pipeline)
     } else {
         Err(state_error(
             "PLAT-STATE-003",
-            "pipeline names in state must be letters, digits, '-', '_' or '.'",
+            "pipeline names in state must be letters, digits, '-', '_', '.' or '@' (a customer's pipeline is stored as customer@name)",
         ))
     }
 }
@@ -429,6 +429,9 @@ mod tests {
         );
         second.release(newer).unwrap();
 
+        // A customer's pipeline is kept as customer@name (E36-2).
+        let customers = first.acquire("acme@orders", "x").unwrap();
+        first.release(customers).unwrap();
         assert_eq!(
             first.acquire("../escape", "x").unwrap_err().code,
             "PLAT-STATE-003"
