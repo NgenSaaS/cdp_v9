@@ -7387,13 +7387,16 @@ async fn register(
     body: String,
 ) -> ApiResult {
     let ws = workspace(scope.workspace);
-    crate::secret_scope::check(&ws, &body, &std::collections::BTreeMap::new())
-        .map_err(ApiError::from)?;
-    let pipeline = blocking({
-        let body = body.clone();
-        move || crate::validate_yaml(&body).map_err(ApiError::from)
+    // A `ref` is read from the customer's registered sources; the document is stored as written.
+    let expanded = with_control_many(&state, {
+        let (ws, body) = (ws.clone(), body.clone());
+        move |c| crate::refs::expand(c, &ws, &body)
     })
     .await?;
+    crate::secret_scope::check(&ws, &expanded, &std::collections::BTreeMap::new())
+        .map_err(ApiError::from)?;
+    let pipeline =
+        blocking(move || crate::validate_yaml(&expanded).map_err(ApiError::from)).await?;
     let registered = with_control(&state, move |c| {
         c.register_in(&ws, &pipeline, &body, chrono::Utc::now(), None)
     })

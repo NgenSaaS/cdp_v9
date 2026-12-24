@@ -202,10 +202,27 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
             };
         }
     };
+    // The registered sources a pipeline names are read now, so a changed source applies to the next run.
+    let yaml = match crate::refs::expand(
+        control,
+        control::key_workspace(&job.pipeline),
+        &version.yaml,
+    ) {
+        Ok(yaml) => yaml,
+        Err(diagnostics) => {
+            return Outcome::Failed {
+                error: diagnostics
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            };
+        }
+    };
     // A customer's job may only use that customer's secrets, whatever was registered.
     if let Err(error) = crate::secret_scope::check(
         control::key_workspace(&job.pipeline),
-        &version.yaml,
+        &yaml,
         &job.parameters,
     ) {
         return Outcome::Failed {
@@ -278,7 +295,7 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
         ..options.run.clone()
     };
     tracing::info!(job_id = job.id, pipeline = %job.pipeline, attempt = job.attempt, worker = %options.id, "job claimed");
-    let result = run_yaml_with(&version.yaml, &run);
+    let result = run_yaml_with(&yaml, &run);
     done.store(true, Ordering::Relaxed);
     let _ = heartbeat.join();
     if let Ok(report) = &result {
@@ -326,11 +343,12 @@ pub fn check_trigger(
     let version = control
         .version(pipeline, current.version)
         .map_err(|e| vec![e])?;
-    crate::check_parameters(&version.yaml, &values)?;
+    let yaml = crate::refs::expand(control, control::key_workspace(pipeline), &version.yaml)?;
+    crate::check_parameters(&yaml, &values)?;
     if let Some(range) = backfill {
         // The range must be valid for this pipeline now, not fail on a worker.
         let (mut document, _) = crate::validate_yaml_with_params(
-            &version.yaml,
+            &yaml,
             &crate::RunParameters {
                 values,
                 ..crate::RunParameters::default()
