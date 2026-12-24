@@ -1901,7 +1901,10 @@ const CONNECT_KINDS = [
   // one through the API (PUT /v1/sources/{name}), which can be tested.
   { id: 'kafka', label: 'Kafka topic', key: 'topic', target: 'Topic', placeholder: 'customer-events', hint: 'the topic to read' },
   { id: 'nats', label: 'NATS JetStream', key: 'stream', target: 'Stream', placeholder: 'CUSTOMERS', hint: 'the stream to read' },
-  { id: 'api', label: 'REST API (JSON)', key: null, target: null, hint: '', untested: true },
+  { id: 'api', label: 'REST API (JSON)', key: null, target: null, hint: '', api: true, noSecret: true },
+  { id: 'odbc', label: 'ODBC database', key: 'table', target: 'Table', placeholder: 'dbo.customers', hint: 'the table the ODBC connection reads', untested: true },
+  { id: 'delta', label: 'Delta table', key: 'path', target: 'Path', placeholder: '/data/delta/customers or s3://bucket/delta/customers', hint: 'the table folder', noSecret: true },
+  { id: 'objects', label: 'Object storage files (S3)', key: 'path', target: 'Path', placeholder: 's3://bucket/customers/*.csv', hint: 'the bucket path; the format below says how to read it', noSecret: true, format: true },
   { id: 'csv', label: 'CSV files', key: 'path', target: 'Path', placeholder: '/data/customers.csv or s3://bucket/customers/*.csv', hint: 'a path the worker can read, or an object-store URL', noSecret: true },
   { id: 'json', label: 'JSON files', key: 'path', target: 'Path', placeholder: '/data/customers.json or s3://bucket/customers/*.json', hint: 'a path the worker can read, or an object-store URL', noSecret: true },
   { id: 'parquet', label: 'Parquet files', key: 'path', target: 'Path', placeholder: '/data/customers.parquet or s3://bucket/customers/', hint: 'a path the worker can read, or an object-store URL', noSecret: true },
@@ -1920,12 +1923,21 @@ async function connectView() {
     table: h('input', { type: 'text', placeholder: 'customers', 'aria-label': 'Table' }),
     format: h('select', { 'aria-label': 'File format' }, ['csv', 'json', 'parquet', 'excel', 'fixed_width'].map((x) => h('option', { value: x }, x))),
     hostKey: h('input', { type: 'text', placeholder: 'ssh-ed25519 AAAA… (the server public key)', 'aria-label': 'Host key' }),
+    apiUrl: h('input', { type: 'text', placeholder: 'https://api.example.com/v1/customers', 'aria-label': 'Endpoint URL' }),
+    records: h('input', { type: 'text', placeholder: 'data.items (empty when the answer is the list)', 'aria-label': 'Records path' }),
+    auth: h('select', { 'aria-label': 'Authentication' }, [['none', 'None'], ['api_key', 'API key in a header'], ['bearer', 'Bearer token']].map(([v, l]) => h('option', { value: v }, l))),
+    authName: h('input', { type: 'text', placeholder: 'X-API-Key', 'aria-label': 'Header name' }),
+    authSecret: h('input', { type: 'text', placeholder: 'secret://env/PARTNER_API_KEY', 'aria-label': 'Key or token secret reference' }),
+    objFormat: h('select', { 'aria-label': 'Object file format' }, ['csv', 'json', 'parquet'].map((x) => h('option', { value: x }, x))),
+    extra: h('textarea', { rows: '4', placeholder: '{ "query": "select ..." }', 'aria-label': 'Extra settings (JSON)', style: 'width:100%;font-family:monospace' }),
   };
   const connector = h('select', { 'aria-label': 'Connector' }, CONNECT_KINDS.map((k) => h('option', { value: k.id }, k.label)));
   const kind = () => CONNECT_KINDS.find((k) => k.id === connector.value);
   const tableRow = h('div', { class: 'row' });
   const formatRow = h('div', { class: 'row' });
   const hostRow = h('div', { class: 'row' });
+  const apiRows = h('div', {});
+  const objRow = h('div', { class: 'row' });
   const secretRow = h('div', { class: 'row' }, h('b', {}, 'Secret'), f.url, h('span', { class: 'mute' }, 'a reference to where the connection URL is kept'));
   const adapt = () => {
     const k = kind();
@@ -1934,6 +1946,17 @@ async function connectView() {
     tableRow.replaceChildren(...(k.target ? [h('b', {}, k.target), f.table, h('span', { class: 'mute' }, k.hint)] : []));
     formatRow.replaceChildren(...(k.file ? [h('b', {}, 'File format'), f.format, h('span', { class: 'mute' }, 'how the files are read')] : []));
     hostRow.replaceChildren(...(k.file ? [h('b', {}, 'Host key'), f.hostKey, h('span', { class: 'mute' }, 'the server public key to trust; not a secret')] : []));
+    objRow.replaceChildren(...(k.format ? [h('b', {}, 'File format'), f.objFormat, h('span', { class: 'mute' }, 'how the objects are read')] : []));
+    const authRows = () => (f.auth.value === 'none' ? [] : [
+      ...(f.auth.value === 'api_key' ? [h('div', { class: 'row' }, h('b', {}, 'Header'), f.authName, h('span', { class: 'mute' }, 'the header that carries the key'))] : []),
+      h('div', { class: 'row' }, h('b', {}, 'Secret'), f.authSecret, h('span', { class: 'mute' }, 'a reference to where the key or token is kept')),
+    ]);
+    const paintApi = () => apiRows.replaceChildren(...(k.api ? [
+      h('div', { class: 'row' }, h('b', {}, 'Endpoint'), f.apiUrl, h('span', { class: 'mute' }, 'the URL the platform calls; a plain URL, or a secret reference when it holds a key')),
+      h('div', { class: 'row' }, h('b', {}, 'Records'), f.records, h('span', { class: 'mute' }, 'where the list sits in the answer')),
+      h('div', { class: 'row' }, h('b', {}, 'Authentication'), f.auth), ...authRows()] : []));
+    paintApi();
+    f.auth.onchange = paintApi;
   };
   connector.addEventListener('change', adapt);
   adapt();
@@ -1944,6 +1967,9 @@ async function connectView() {
     const name = f.name.value.trim();
     if (!/^[a-z0-9_-]{1,64}$/.test(name)) { message.replaceChildren(h('div', { class: 'error' }, 'Name: 1 to 64 lower-case letters, digits, - or _.')); return; }
     const k = kind();
+    if (k.api && !f.apiUrl.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Give the endpoint URL.')); return; }
+    if (k.api && f.auth.value !== 'none' && !f.authSecret.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The key or token must be a secret reference such as secret://env/PARTNER_API_KEY. The platform never stores it.')); return; }
+    if (k.api && f.auth.value === 'api_key' && !f.authName.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Name the header that carries the key.')); return; }
     if (!k.noSecret && !f.url.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The connection must be a secret reference such as secret://env/CRM_DATABASE_URL. The platform never stores a password.')); return; }
     if (k.target && !f.table.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Name the ' + k.target.toLowerCase() + ' to read.')); return; }
     if (k.target && f.table.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The ' + k.target.toLowerCase() + ' is a plain name, not a secret reference.')); return; }
@@ -1952,8 +1978,21 @@ async function connectView() {
       const config = {};
       if (!k.noSecret) config.url = f.url.value.trim();
       if (k.key) config[k.key] = f.table.value.trim();
+      if (k.api) {
+        config.url = f.apiUrl.value.trim();
+        if (f.records.value.trim()) config.records = f.records.value.trim();
+        if (f.auth.value === 'api_key') config.auth = { type: 'api_key', name: f.authName.value.trim(), value: f.authSecret.value.trim() };
+        if (f.auth.value === 'bearer') config.auth = { type: 'bearer', token: f.authSecret.value.trim() };
+      }
+      let extra = {};
+      if (f.extra.value.trim()) {
+        try { extra = JSON.parse(f.extra.value); } catch (e) { throw new Error('Extra settings: not valid JSON (' + e.message + ')'); }
+        if (extra === null || typeof extra !== 'object' || Array.isArray(extra)) throw new Error('Extra settings: give a JSON object such as { "query": "select ..." }');
+      }
+      const connectorId = k.format ? f.objFormat.value : k.id;
       if (k.file || k.id === 'csv' || k.id === 'json' || k.id === 'parquet') { if (k.file) config.format = f.format.value; if (k.file && f.hostKey.value.trim()) config.host_key = f.hostKey.value.trim(); }
-      const body = { connector: k.id, config, description: f.description.value.trim() || null, owner: f.owner.value.trim() || null };
+      for (const [name, value] of Object.entries(extra)) { if (!(name in config)) config[name] = value; }
+      const body = { connector: connectorId, config, description: f.description.value.trim() || null, owner: f.owner.value.trim() || null };
       await call('PUT', ws('/v1/sources/' + encodeURIComponent(name)), JSON.stringify(body));
       if (k.untested) {
         result.replaceChildren(h('div', { class: 'pn' }, h('h3', {}, 'Saved'), h('div', { class: 'pb' },
@@ -1970,9 +2009,9 @@ async function connectView() {
   } }, 'Connect and test');
   const row = (label, el, hint) => h('div', { class: 'row' }, h('b', {}, label), el, hint ? h('span', { class: 'mute' }, hint) : null);
   view.replaceChildren(h('h1', {}, 'Connect a data source'),
-    h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. PostgreSQL, MySQL, SQL Server, SFTP, Kafka, NATS and CSV, JSON or Parquet files can be tested here; a REST API source is saved without a test from this page (register it with PUT /v1/sources/{name}, which can be tested). Other connectors are registered through the API (PUT /v1/sources/{name}).'),
+    h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. PostgreSQL, MySQL, SQL Server, SFTP, Kafka, NATS and CSV, JSON or Parquet files can be tested here; REST API, Delta and S3 object files are set up here too. ODBC is saved without a test. Other connectors are registered through the API (PUT /v1/sources/{name}).'),
     h('div', { class: 'pn' }, h('h3', {}, '1 · Details'), h('div', { class: 'pb' }, row('Name', f.name, 'lower-case, no spaces'), row('Description', f.description), row('Owner', f.owner))),
-    h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Connector', connector), secretRow, tableRow, formatRow, hostRow)),
+    h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Connector', connector), secretRow, apiRows, tableRow, objRow, formatRow, hostRow, row('Extra settings', f.extra, 'optional JSON for settings this form has no field for; secrets must be references'))),
     h('div', { class: 'pn' }, h('h3', {}, '3 · Test'), h('div', { class: 'pb' }, h('div', { class: 'row' }, save), message)),
     result);
 }

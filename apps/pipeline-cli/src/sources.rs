@@ -255,9 +255,16 @@ pub fn test(source: &Source, secrets: &PlatformSecrets) -> Value {
             crate::event_streams::resolve(&source.config, secrets)
                 .and_then(|config| probe_stream(&source.connector, &config)),
         ),
-        "csv" | "json" | "parquet" => run(
+        "csv" | "json" | "parquet" | "delta" => run(
             "read",
             config_text(&source.config, "path", secrets).and_then(|path| {
+                // An object-store URL is read by the worker with its own credentials; this test
+                // cannot list a bucket, so it says so instead of failing.
+                if let Some((scheme, _)) = path.split_once("://") {
+                    return Ok(format!(
+                        "a {scheme}:// path is not read by this test; run the pipeline with --dry-run to check it"
+                    ));
+                }
                 std::fs::metadata(&path)
                     .map(|m| format!("{} bytes", m.len()))
                     .map_err(|e| {

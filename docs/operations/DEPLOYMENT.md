@@ -197,4 +197,9 @@ All customers share one worker pool. To stop one customer from filling it, give 
 
 Before `CDP_CUSTOMER_ACCOUNTS=required`, a workspace needed no account. To turn the setting on without losing access to existing workspaces, ask the platform what it holds: `POST /v1/accounts/adopt` (admin) is a dry run and lists each workspace that has data but no account, with the tables it appears in. Check the list, then `POST /v1/accounts/adopt?dry_run=false` creates an active account for each; its name is its id, so give it a proper name afterwards. A workspace whose name is not a valid account id is listed under `skipped` and has to be dealt with by hand. Then set `CDP_CUSTOMER_ACCOUNTS=required`.
 
+
+### Connecting REST API, Delta, S3 and ODBC sources from the console
+
+The connect page now has forms for a REST API (endpoint, where the records sit, and a key or token that must be a `secret://` reference), a Delta table (a path), S3 object files (a path and csv, json or parquet) and ODBC (a table). Anything else a connector accepts, such as `max_pages`, pagination or a `query`, goes into the extra-settings JSON box. A key typed in plainly is refused. A `s3://` path is saved but the test does not read the bucket; check it with a dry run.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.
