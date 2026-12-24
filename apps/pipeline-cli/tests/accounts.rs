@@ -205,6 +205,29 @@ fn accounts_own_their_workspaces() {
     // Without the setting, any workspace name works, as before.
     let (mut open, b) = serve(&url, &schema, false);
     assert_eq!(call(&b, "GET", "/v1/sources?workspace=ghost", None).0, 200);
+
+    // An install that used workspaces before accounts existed adopts them (E36-9): a dry run lists
+    // them and writes nothing, then the real run creates the accounts.
+    let source = json!({"connector": "postgresql", "config": {"url": "secret://env/X"}});
+    assert!(call(&b, "PUT", "/v1/sources/crm?workspace=legacy", Some(&source)).0 < 300);
+    let (status, dry) = call(&b, "POST", "/v1/accounts/adopt", None);
+    assert_eq!(status, 200, "{dry}");
+    assert_eq!(dry["dry_run"], true);
+    let listed: Vec<&str> = dry["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["workspace"].as_str())
+        .collect();
+    assert!(listed.contains(&"legacy"), "{dry}");
+    assert_eq!(call(&b, "GET", "/v1/accounts/legacy", None).0, 404);
+    let (status, done) = call(&b, "POST", "/v1/accounts/adopt?dry_run=false", None);
+    assert_eq!(status, 200, "{done}");
+    let (status, account) = call(&b, "GET", "/v1/accounts/legacy", None);
+    assert_eq!(status, 200, "{account}");
+    assert_eq!(account["status"], "active");
+    let (_, again) = call(&b, "POST", "/v1/accounts/adopt", None);
+    assert!(!again["accounts"].to_string().contains("legacy"), "{again}");
     let _ = open.kill();
     let _ = open.wait();
     let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();

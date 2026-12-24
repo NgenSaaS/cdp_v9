@@ -124,6 +124,7 @@ GET /v1/vector-writer
 GET /v1/write-keys
 POST /console/oidc/token
 POST /v1/accounts
+POST /v1/accounts/adopt
 POST /v1/accounts/{id}/archive
 POST /v1/accounts/{id}/resume
 POST /v1/accounts/{id}/suspend

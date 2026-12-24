@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 225] = [
+pub const ROUTES: [Route; 226] = [
     // A customer's secrets in OpenBao or Vault; a value is written, never returned.
     route("get", "/v1/secrets", Permission::Secrets, None),
     route(
@@ -81,6 +81,12 @@ pub const ROUTES: [Route; 225] = [
         "/v1/accounts",
         Permission::Accounts,
         Some("account.create"),
+    ),
+    route(
+        "post",
+        "/v1/accounts/adopt",
+        Permission::Accounts,
+        Some("account.adopt"),
     ),
     route("get", "/v1/accounts/{id}", Permission::Accounts, None),
     route(
@@ -1435,6 +1441,7 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/secrets", get(list_secrets))
         .route("/v1/secrets/{name}", put(put_secret).delete(delete_secret))
         .route("/v1/accounts", get(list_accounts).post(create_account))
+        .route("/v1/accounts/adopt", post(adopt_accounts))
         .route("/v1/accounts/{id}", get(get_account))
         .route("/v1/accounts/{id}/suspend", post(suspend_account))
         .route("/v1/accounts/{id}/resume", post(resume_account))
@@ -2160,6 +2167,38 @@ async fn change_account(
         ok(changed.view()),
         format!("{id} is now {}", status.as_str()),
     ))
+}
+
+/// Accounts for the workspaces an install used before accounts existed (E36-9). A dry run by
+/// default: `?dry_run=false` creates them.
+async fn adopt_accounts(
+    State(state): State<Shared>,
+    Query(params): Query<AdoptParams>,
+) -> ApiResult {
+    let dry_run = params.dry_run.as_deref() != Some("false");
+    let (found, skipped) = with_control(&state, move |c| {
+        let listed = c.unclaimed_workspaces()?;
+        let (created, skipped) = c.adopt_workspaces("adopt", dry_run)?;
+        Ok((
+            listed
+                .into_iter()
+                .filter(|(w, _)| created.contains(w))
+                .map(|(w, tables)| json!({"workspace": w, "tables": tables}))
+                .collect::<Vec<_>>(),
+            skipped,
+        ))
+    })
+    .await?;
+    Ok(ok(json!({
+        "dry_run": dry_run,
+        "accounts": found,
+        "skipped": skipped,
+    })))
+}
+
+#[derive(serde::Deserialize)]
+struct AdoptParams {
+    dry_run: Option<String>,
 }
 
 /// `{"max_concurrent_runs": n}` or `null` for no limit (E36-8).

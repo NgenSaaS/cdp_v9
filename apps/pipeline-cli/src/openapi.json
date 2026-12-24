@@ -7750,6 +7750,16 @@
         }
       }
     },
+    "/v1/accounts/adopt": {
+      "post": {
+        "summary": "Create accounts for workspaces that hold data but have none; a dry run unless dry_run=false",
+        "responses": {
+          "200": {
+            "description": "The workspaces found, and those skipped for an invalid name"
+          }
+        }
+      }
+    },
     "/v1/accounts/{id}/limits": {
       "put": {
         "summary": "Set how many runs the customer may have going at once (max_concurrent_runs; null is no limit)",
