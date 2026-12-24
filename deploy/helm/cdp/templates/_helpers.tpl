@@ -53,6 +53,14 @@ app.kubernetes.io/component: {{ .component }}
 {{- end }}
 - name: CDP_EVIDENCE_DIR
   value: /work/evidence
+{{- with .Values.fileRoots.source }}
+- name: CDP_SOURCE_FILE_ROOT
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.fileRoots.audience }}
+- name: CDP_AUDIENCE_FILE_ROOT
+  value: {{ . | quote }}
+{{- end }}
 - name: CDP_LOG_FORMAT
   value: {{ .Values.log.format | quote }}
 {{- with .Values.log.level }}

@@ -59,6 +59,13 @@ scheduler:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { memory: 256Mi }
 
+# Folders file sources are read from and audience files are written to. Leave empty to keep
+# file sources off; set them to a path that a volume is mounted at (worker.extraVolumes and
+# extraVolumeMounts for workers; the API needs the same mount to discover a file's columns).
+fileRoots:
+  source: ""
+  audience: ""
+
 worker:
   replicas: 2
   concurrency: 2
