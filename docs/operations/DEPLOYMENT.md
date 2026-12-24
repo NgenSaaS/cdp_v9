@@ -193,4 +193,8 @@ Work in a customer (the switcher at the top), then open **Build a pipeline** und
 
 All customers share one worker pool. To stop one customer from filling it, give its account a limit on runs going at once (`PUT /v1/accounts/{id}/limits` with `{"max_concurrent_runs": 2}`; `null` removes the limit). Runs over the limit stay queued and start as its running ones finish; other customers' runs are not held back. Runs of a suspended or archived customer are never started; they wait in the queue and run after the customer is resumed. A customer with no limit can still use every worker.
 
+## Moving an install that already uses workspaces
+
+Before `CDP_CUSTOMER_ACCOUNTS=required`, a workspace needed no account. To turn the setting on without losing access to existing workspaces, ask the platform what it holds: `POST /v1/accounts/adopt` (admin) is a dry run and lists each workspace that has data but no account, with the tables it appears in. Check the list, then `POST /v1/accounts/adopt?dry_run=false` creates an active account for each; its name is its id, so give it a proper name afterwards. A workspace whose name is not a valid account id is listed under `skipped` and has to be dealt with by hand. Then set `CDP_CUSTOMER_ACCOUNTS=required`.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

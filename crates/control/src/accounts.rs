@@ -164,6 +164,77 @@ impl Control {
         Ok(rows.iter().map(row).collect())
     }
 
+    /// The workspaces that hold data but have no account, with the tables each one appears in
+    /// (E36-9). Read from every table that has a `workspace` column, so an install that used
+    /// workspaces before accounts existed shows what it would lose when accounts become required.
+    ///
+    /// # Errors
+    /// A database diagnostic.
+    pub fn unclaimed_workspaces(&mut self) -> Result<Vec<(String, Vec<String>)>, Diagnostic> {
+        let s = self.s().to_owned();
+        let mut tx = self
+            .client
+            .transaction()
+            .map_err(|e| db_error("find workspaces", &e))?;
+        // Row-level policies let the scheduler read every workspace.
+        tx.execute("SELECT set_config('cdp.scheduler', 'on', true)", &[])
+            .map_err(|e| db_error("find workspaces", &e))?;
+        let tables: Vec<String> = tx
+            .query(
+                "SELECT table_name FROM information_schema.columns
+                 WHERE table_schema = $1 AND column_name = 'workspace' AND data_type = 'text'
+                   AND table_name <> 'customer_accounts' ORDER BY table_name",
+                &[&s],
+            )
+            .map_err(|e| db_error("find workspaces", &e))?
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let mut found: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for table in tables {
+            let rows = tx
+                .query(
+                    &format!(
+                        "SELECT DISTINCT workspace FROM {s}.\"{table}\"
+                         WHERE workspace NOT IN (SELECT id FROM {s}.customer_accounts)"
+                    ),
+                    &[],
+                )
+                .map_err(|e| db_error("find workspaces", &e))?;
+            for r in rows {
+                found.entry(r.get(0)).or_default().push(table.clone());
+            }
+        }
+        tx.commit().map_err(|e| db_error("find workspaces", &e))?;
+        Ok(found.into_iter().collect())
+    }
+
+    /// Creates an account for every workspace that holds data and has none (E36-9). The name is
+    /// the workspace id; rename it later. Returns `(created, skipped)`: a workspace whose name
+    /// is not a valid account id is skipped and reported. With `dry_run` nothing is written.
+    ///
+    /// # Errors
+    /// A database diagnostic.
+    pub fn adopt_workspaces(
+        &mut self,
+        created_by: &str,
+        dry_run: bool,
+    ) -> Result<(Vec<String>, Vec<String>), Diagnostic> {
+        let (mut created, mut skipped) = (Vec::new(), Vec::new());
+        for (workspace, _) in self.unclaimed_workspaces()? {
+            if !valid_workspace(&workspace) {
+                skipped.push(workspace);
+                continue;
+            }
+            if !dry_run {
+                self.create_account(&workspace, &workspace, created_by)?;
+            }
+            created.push(workspace);
+        }
+        Ok((created, skipped))
+    }
+
     /// Sets how many runs a customer may have going at once; `None` removes the limit. The
     /// workers leave a customer's queued runs waiting while it is at its limit.
     ///
