@@ -215,3 +215,106 @@ fn a_customers_pipelines_are_its_own() {
     let _ = server.kill();
     let _ = server.wait();
 }
+
+fn with_refs(name: &str, source: &str, config: &str) -> String {
+    format!(
+        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: {name} }}\nspec:\n  lifecycle: one_time\n  source: {{ ref: {source}, config: {config} }}\n  sink: {{ connector: parquet, config: {{ path: '/nonexistent/out.parquet' }} }}\n"
+    )
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story: register a source, use it by name
+fn a_pipeline_uses_the_customers_registered_source() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_pref_{}", std::process::id());
+    let (mut server, a) = serve(&url, &schema);
+
+    // acme registers a source; globex has none.
+    let source = json!({
+        "connector": "postgresql",
+        "config": {"url": "secret://vault/cdp/acme/db#url"}
+    })
+    .to_string();
+    let (status, body) = call(
+        &a,
+        "PUT",
+        "/v1/sources/warehouse?workspace=acme",
+        Some(&source),
+    );
+    assert!(status == 200 || status == 201, "{status} {body}");
+
+    // A pipeline names it and adds its own table. It is stored as written, with the ref.
+    let doc = with_refs("orders", "warehouse", "{ table: orders }");
+    let (status, body) = call(&a, "POST", "/v1/pipelines?workspace=acme", Some(&doc));
+    assert_eq!(status, 201, "{body}");
+    let (_, version) = call(
+        &a,
+        "GET",
+        "/v1/pipelines/orders/versions/1?workspace=acme",
+        None,
+    );
+    let yaml = version["yaml"].as_str().unwrap();
+    assert!(
+        yaml.contains("ref: warehouse") && !yaml.contains("secret://"),
+        "{yaml}"
+    );
+    // It can be queued (the document is read through the registry).
+    let (status, queued) = call(
+        &a,
+        "POST",
+        "/v1/pipelines/orders/runs?workspace=acme",
+        Some(r#"{"parameters": {}}"#),
+    );
+    assert_eq!(status, 202, "{queued}");
+
+    // Another customer cannot use it; an unknown name is refused the same way.
+    for (ws, name) in [("globex", "warehouse"), ("acme", "nothere")] {
+        let (status, body) = call(
+            &a,
+            "POST",
+            &format!("/v1/pipelines?workspace={ws}"),
+            Some(&with_refs("orders2", name, "{ table: t }")),
+        );
+        assert_eq!(status, 422, "{ws}/{name}: {body}");
+        assert_eq!(body["diagnostics"][0]["code"], "PLAT-DSRC-020", "{body}");
+    }
+    // ref and connector together are refused.
+    let both = "apiVersion: platform/v2\nkind: Pipeline\nmetadata: { name: both }\nspec:\n  lifecycle: one_time\n  source: { ref: warehouse, connector: csv }\n  sink: { connector: parquet, config: { path: '/x.parquet' } }\n";
+    let (status, body) = call(&a, "POST", "/v1/pipelines?workspace=acme", Some(both));
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["diagnostics"][0]["code"], "PLAT-DSRC-022", "{body}");
+
+    // A registered source that holds another customer's secret is refused when used.
+    let foreign = json!({
+        "connector": "postgresql",
+        "config": {"url": "secret://vault/cdp/globex/db#url"}
+    })
+    .to_string();
+    let (status, body) = call(
+        &a,
+        "PUT",
+        "/v1/sources/stolen?workspace=acme",
+        Some(&foreign),
+    );
+    assert!(status == 200 || status == 201, "{status} {body}");
+    let (status, body) = call(
+        &a,
+        "POST",
+        "/v1/pipelines?workspace=acme",
+        Some(&with_refs("orders3", "stolen", "{ table: t }")),
+    );
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["diagnostics"][0]["code"], "PLAT-SECRET-020", "{body}");
+
+    let _ = server.kill();
+    let _ = server.wait();
+}

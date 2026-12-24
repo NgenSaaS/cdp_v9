@@ -165,6 +165,7 @@ pub mod metrics;
 pub mod notify;
 pub mod openlineage;
 pub mod product;
+pub mod refs;
 mod run;
 pub mod secret_scope;
 pub mod sources;
