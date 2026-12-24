@@ -527,6 +527,12 @@ def main():
         page.get_by_text("Connection test · failed").wait_for(timeout=15000)
         check("wizard-csv" in source_names(), "connect: a CSV source is saved without a secret, and its path is tested")
 
+        # A route this platform does not have is explained, not shown as a bare 404.
+        page.evaluate("fetch('/v1/not-a-route-yet')")
+        text = page.evaluate("""async () => { try { const r = await fetch('/v1/not-a-route-yet'); const j = await r.json();
+            return j.diagnostics[0].code; } catch (e) { return String(e); } }""")
+        check(text == "PLAT-API-404", "a missing route answers PLAT-API-404, which the console turns into an upgrade message")
+
         # A REST API source is set up from its own fields: the endpoint, where the records sit and a
         # key kept as a secret reference; extra settings are merged in; an inline key is refused.
         page.select_option("select[aria-label='Connector']", "api")

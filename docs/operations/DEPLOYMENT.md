@@ -207,4 +207,9 @@ The connect page now has forms for a REST API (endpoint, where the records sit, 
 
 The compose file sets `CDP_SOURCE_FILE_ROOT=/data`, so a CSV placed in the data folder next to the compose file (or `CDP_DATA_DIR`) is read with `"path": "/data/people.csv"` and no other setting. Audience files are written under `/work/audience-files`. A database running on the same machine as compose is reached at `host.docker.internal` (for example `mysql://...@host.docker.internal:3306/db` in a secret). In Helm, set `fileRoots.source` and `fileRoots.audience` and mount a volume at that path (`worker.extraVolumes` and `extraVolumeMounts`); they are empty by default.
 
+
+### Demo data on an installed platform
+
+`CDP_URL=http://localhost:8080 CDP_API_TOKEN=<the admin token from .env> python3 scripts/seed_demo.py` fills every console page with made-up data. It first checks that the platform answers and the token is accepted, and says which if not. Use the copy of the script from the same release as the platform: against an older platform it skips what the platform refuses and lists it at the end (a 404 or 405 means the platform is older than the script). The console shows the same cause when a page needs a route the platform does not have.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

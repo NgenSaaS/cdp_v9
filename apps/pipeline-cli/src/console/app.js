@@ -116,6 +116,11 @@ async function call(method, path, body, raw) {
   if (!response.ok) {
     let diagnostics = [{ message: response.status + ' ' + response.statusText }];
     try { const j = await response.json(); if (j.diagnostics) diagnostics = j.diagnostics; } catch (e) { /* not JSON */ }
+    // PLAT-API-404 means no such route (a missing record has its own code), so the console is
+    // newer than the platform it is talking to.
+    if (diagnostics.some((d) => d.code === 'PLAT-API-404') && path.startsWith('/v1/')) {
+      diagnostics = [{ message: 'This platform version does not have this feature (' + method + ' ' + path.split('?')[0] + '). Upgrade the platform to the version this console was built with.' }];
+    }
     throw new ApiError(response.status, diagnostics);
   }
   return raw ? response : response.json();
