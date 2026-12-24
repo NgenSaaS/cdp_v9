@@ -2,8 +2,9 @@
 #   docker compose -f docker-compose.yml -f compose.openbao.yml up -d
 # NOT YET RUN by the project's CI: the first start is also the first test. See docs/operations/SECRETS.md.
 #
-# Before the first start, make the unseal key (32 random bytes, base64) and keep a copy off this host:
-#   mkdir -p secrets && head -c 32 /dev/urandom | base64 > secrets/openbao_unseal_key
+# Before the first start, make the unseal key (32 random bytes written as 64 hex characters, with no
+# trailing newline, which would become part of the key) and keep a copy off this host:
+#   mkdir -p secrets && printf '%s' "$(openssl rand -hex 32)" > secrets/openbao_unseal_key
 services:
   openbao:
     image: ${OPENBAO_IMAGE:-openbao/openbao:2.6.6}

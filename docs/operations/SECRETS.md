@@ -95,10 +95,16 @@ All three need the engineer role and are audited (`secret.put`, `secret.delete`)
 
 ```
 cd deploy/compose
-mkdir -p secrets && head -c 32 /dev/urandom | base64 > secrets/openbao_unseal_key   # keep a copy off this host
+mkdir -p secrets && printf '%s' "$(openssl rand -hex 32)" > secrets/openbao_unseal_key   # 64 hex characters, no newline; keep a copy off this host
 docker compose -f docker-compose.yml -f compose.openbao.yml up -d
 ```
 
 **What is tested and what is not.** The write path, the policies and the two-token split are tested in CI against a real OpenBao in dev mode (`apps/pipeline-cli/tests/secret_store.rs`). The compose file, the production `config.hcl` (static seal, Raft storage, file audit device) and `bootstrap.sh` were not run by the project's CI or by the author: the first start is the first test. The unseal key sits on the same host as the data, which protects about as much as a master key in an environment variable; for a hosted service use a cloud key service to unseal instead. Back up OpenBao's volume together with the unseal key and recovery key, kept apart.
+
+**Rotating the unseal key (static seal).** OpenBao's static seal takes a current and a previous key, each with an id that must stay the same for as long as that key exists. To rotate: make a new key file (`printf '%s' "$(openssl rand -hex 32)" > secrets/openbao_unseal_key_2`), mount it next to the old one, and change `seal "static"` in `config.hcl` to `current_key_id = "2"`, `current_key = "file:///run/secrets/openbao_unseal_key_2"`, `previous_key_id = "1"`, `previous_key = "file:///run/secrets/openbao_unseal_key"`; then restart OpenBao and check that it unseals (`bao status`). Keep the old key file until you have confirmed that, and keep both copies off the host as well. The OpenBao documentation says when the previous key can be dropped; read it before removing it. Rotating OpenBao's own internal encryption key (`bao operator rotate`) is a separate, online operation that needs no re-encryption, because older keys stay in its keyring.
+
+**Unsealing with a cloud key service.** `deploy/openbao/config.hcl` carries commented `awskms` and `gcpckms` stanzas. With one of them the key never sits on the host, and revoking the cloud key revokes the unseal. Moving an install that already runs on the static seal is an OpenBao seal migration, not an edit; follow OpenBao's seal-migration documentation. None of this has been run by the project.
+
+**What the platform does when OpenBao is sealed or unreachable.** The platform holds no master key of its own: the secret values and their encryption stay in OpenBao. A sealed or unreachable store makes secret writes and reads fail with the store's error; the platform has no separate refuse-to-start check for it, and that has not been tested against a sealed OpenBao.
 
 **Not done yet (epic E36-3).** A pipeline still names its secret path itself. Nothing yet stops a pipeline of one customer from naming another customer's path, because the runner does not know which customer a pipeline belongs to until pipelines carry an account (E36-2). Until then, give each customer's deployment its own read token limited to that customer's path.
