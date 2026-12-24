@@ -249,11 +249,10 @@ path "cdp/metadata/*" { capabilities = ["read", "list", "delete"] }"#,
     );
     let (_, text) = call(&a, "GET", "/v1/secrets?workspace=acme", None);
     assert!(!text.contains("orders-db"), "{text}");
-    assert!(
-        provider
-            .resolve(&reference("cdp/acme/orders-db#url"))
-            .is_err()
-    );
+    // A provider caches what it read (one per run); a fresh one, as the next run has, sees the delete.
+    let fresh =
+        VaultSecretProvider::new(&vault, SecretValue::resolved(read_token), None, None).unwrap();
+    assert!(fresh.resolve(&reference("cdp/acme/orders-db#url")).is_err());
     // Every change is audited, without values.
     let (_, audit) = call(&a, "GET", "/v1/audit?limit=200", None);
     assert!(
