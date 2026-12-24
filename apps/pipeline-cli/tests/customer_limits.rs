@@ -68,3 +68,49 @@ fn the_queue_respects_a_customers_status_and_limit() {
         None
     );
 }
+
+#[test]
+fn the_scheduler_leaves_a_suspended_customers_schedules_alone() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_sched_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    c.create_account("acme", "acme", "test").unwrap();
+    let start = Utc::now() - chrono::Duration::hours(3);
+    let yaml = |name: &str| {
+        format!(
+            "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: {name} }}\nspec:\n  lifecycle: scheduled\n  schedule: {{ cron: '0 * * * *' }}\n  source: {{ connector: csv, config: {{ path: '/tmp/in.csv' }} }}\n  sink: {{ connector: parquet, config: {{ path: '/tmp/out.parquet' }} }}\n"
+        )
+    };
+    for (ws, name) in [("acme", "nightly"), ("default", "plain")] {
+        let text = yaml(name);
+        let pipeline = validate_yaml(&text).unwrap_or_else(|e| panic!("{e:?}"));
+        c.register_in(ws, &pipeline, &text, start, None).unwrap();
+    }
+    c.set_account_status("acme", Status::Suspended).unwrap();
+    let tick = c.tick(Utc::now()).unwrap();
+    let names: Vec<&str> = tick.queued.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(names.contains(&"plain"), "{names:?}");
+    assert!(!names.iter().any(|n| n.starts_with("acme/")), "{names:?}");
+
+    // Active again: the missed fire times are handled by the misfire policy (run once by default).
+    c.set_account_status("acme", Status::Active).unwrap();
+    let tick = c.tick(Utc::now()).unwrap();
+    assert_eq!(
+        tick.queued
+            .iter()
+            .filter(|(n, _)| n.starts_with("acme/"))
+            .count(),
+        1,
+        "{:?}",
+        tick.queued
+    );
+}

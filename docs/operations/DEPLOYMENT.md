@@ -212,4 +212,9 @@ The compose file sets `CDP_SOURCE_FILE_ROOT=/data`, so a CSV placed in the data 
 
 `CDP_URL=http://localhost:8080 CDP_API_TOKEN=<the admin token from .env> python3 scripts/seed_demo.py` fills every console page with made-up data. It first checks that the platform answers and the token is accepted, and says which if not. Use the copy of the script from the same release as the platform: against an older platform it skips what the platform refuses and lists it at the end (a 404 or 405 means the platform is older than the script). The console shows the same cause when a page needs a route the platform does not have.
 
+
+### Suspending a customer and its schedules
+
+While a customer is suspended its scheduled pipelines are not queued at all, and runs already queued wait. When the customer is made active again, each schedule follows its misfire policy for the fire times it missed: `run_once` (the default) queues one run, `catch_up` queues every missed one, `skip` queues none.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.
