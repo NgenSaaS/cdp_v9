@@ -3170,9 +3170,17 @@ async function accountsView() {
   const act = (acct, verb, label) => h('button', { type: 'button', onclick: async () => {
     try { await post('/v1/accounts/' + encodeURIComponent(acct.id) + '/' + verb); await buildSwitcher(null); route(); } catch (e) { showError(e); }
   } }, label);
+  const limitBox = (a) => {
+    const input = h('input', { type: 'number', min: '1', step: '1', style: 'width:5em', placeholder: 'no limit', value: a.max_concurrent_runs == null ? '' : String(a.max_concurrent_runs), 'aria-label': 'Run limit of ' + a.id });
+    const set = h('button', { type: 'button', 'aria-label': 'Set run limit of ' + a.id, onclick: async () => {
+      const text = input.value.trim();
+      try { await call('PUT', '/v1/accounts/' + encodeURIComponent(a.id) + '/limits', JSON.stringify({ max_concurrent_runs: text === '' ? null : Number(text) })); route(); } catch (e) { showError(e); }
+    } }, 'Set');
+    return h('span', { class: 'row' }, input, set);
+  };
   const rows = accounts.map((a) => ({
     id: a.id,
-    cells: [a.id, a.name, h('span', { class: 'badge ' + (a.status === 'active' ? 'succeeded' : a.status === 'suspended' ? 'queued' : 'failed') }, a.status), when(a.created_at),
+    cells: [a.id, a.name, h('span', { class: 'badge ' + (a.status === 'active' ? 'succeeded' : a.status === 'suspended' ? 'queued' : 'failed') }, a.status === 'suspended' ? 'suspended · schedules paused' : a.status), when(a.created_at), limitBox(a),
       h('span', { class: 'row' },
         a.status === 'active' ? h('button', { type: 'button', onclick: () => setWorkspace(a.id) }, a.id === WORKSPACE ? 'Working here' : 'Work in this customer') : null,
         a.status === 'active' && a.id !== 'default' ? act(a, 'suspend', 'Suspend') : null,
@@ -3182,7 +3190,8 @@ async function accountsView() {
   view.replaceChildren(
     h('h1', {}, 'Customers'),
     h('p', { class: 'mute' }, 'A customer is an organisation whose data is moved. Its workspace holds its secrets, sources and pipelines; nothing is shared between customers.'),
-    table(['Customer', 'Name', 'Status', 'Created', ''], rows),
+    table(['Customer', 'Name', 'Status', 'Created', 'Runs at once', ''], rows),
+    h('p', { class: 'mute' }, 'Runs at once is the most runs of this customer the workers run together; empty means no limit. A suspended customer\'s schedules are paused and its queued runs wait.'),
     h('div', { class: 'pn', style: 'margin-top:12px' }, h('h3', {}, 'New customer'), h('div', { class: 'pb row' }, id, name, create)),
     await secretsPanel());
 }

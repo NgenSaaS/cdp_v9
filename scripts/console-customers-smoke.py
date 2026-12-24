@@ -66,6 +66,31 @@ def main():
         page.wait_for_selector("tbody tr:has-text('smokeco'):has-text('active')")
         check(True, "suspend and resume show in the list")
 
+        # The run limit is set from the list, kept, and cleared again; zero is refused.
+        page.fill("input[aria-label='Run limit of smokeco']", "2")
+        with page.expect_response(lambda r: "/limits" in r.url and r.request.method == "PUT"):
+            page.click("button[aria-label='Set run limit of smokeco']")
+        page.wait_for_selector("input[aria-label='Run limit of smokeco'][value='2']")
+        check(page.input_value("input[aria-label='Run limit of smokeco']") == "2", "a run limit is set and shown after a reload of the list")
+        page.fill("input[aria-label='Run limit of smokeco']", "")
+        with page.expect_response(lambda r: "/limits" in r.url and r.request.method == "PUT"):
+            page.click("button[aria-label='Set run limit of smokeco']")
+        page.wait_for_load_state("networkidle")
+        page.wait_for_selector("input[aria-label='Run limit of smokeco'][value='']")
+        check(True, "an empty limit clears it")
+        page.fill("input[aria-label='Run limit of smokeco']", "0")
+        with page.expect_response(lambda r: "/limits" in r.url and r.request.method == "PUT"):
+            page.click("button[aria-label='Set run limit of smokeco']")
+        page.wait_for_selector(".error")
+        check(True, "a limit of zero is refused with the platform's message")
+        page.reload()
+        page.wait_for_selector("tbody tr:has-text('smokeco')")
+        page.click("tbody tr:has-text('smokeco') button:has-text('Suspend')")
+        page.wait_for_selector("tbody tr:has-text('smokeco'):has-text('schedules paused')")
+        check(True, "a suspended customer says its schedules are paused")
+        page.click("tbody tr:has-text('smokeco') button:has-text('Resume')")
+        page.wait_for_selector("tbody tr:has-text('smokeco'):has-text('active')")
+
         # With no secret store configured the panel says so, and holds no value field's content.
         page.wait_for_selector("h3:has-text('Secrets of')")
         check(not errors, f"no script error on any page ({errors})")
