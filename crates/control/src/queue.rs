@@ -158,7 +158,9 @@ impl Control {
 
     /// Claims the next runnable job: queued, due, no run of the same
     /// pipeline in progress, and every dependency succeeded for the same
-    /// fire time or a later one.
+    /// fire time or a later one. Among the runnable jobs, a customer with fewer
+    /// runs going right now goes first, so one customer with many queued runs
+    /// cannot take every worker; within a customer the oldest fire time goes first.
     ///
     /// # Errors
     /// Returns a database diagnostic.
@@ -202,7 +204,11 @@ impl Control {
                                    SELECT 1 FROM {s}.jobs u
                                    WHERE u.pipeline = d.name AND u.state = 'succeeded'
                                      AND u.scheduled_for >= q.scheduled_for))
-                         ORDER BY q.scheduled_for, q.id
+                         ORDER BY (SELECT count(*) FROM {s}.jobs r3
+                                   JOIN {s}.pipelines p3 ON p3.name = r3.pipeline
+                                   JOIN {s}.pipelines pq ON pq.name = q.pipeline
+                                   WHERE r3.state = 'running' AND p3.workspace = pq.workspace),
+                                  q.scheduled_for, q.id
                          FOR UPDATE SKIP LOCKED
                          LIMIT 1)
                      RETURNING j.id, j.pipeline, j.version, j.scheduled_for, j.attempts, j.max_attempts,
