@@ -1024,7 +1024,9 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
         Some("PLAT-SECRET-012") => StatusCode::BAD_GATEWAY,
         Some("PLAT-API-401") => StatusCode::UNAUTHORIZED,
         Some("PLAT-API-429") => StatusCode::TOO_MANY_REQUESTS,
-        Some("PLAT-API-403" | "PLAT-ACCT-002" | "PLAT-SECRET-020") => StatusCode::FORBIDDEN,
+        Some("PLAT-API-403" | "PLAT-ACCT-002" | "PLAT-ACCT-005" | "PLAT-SECRET-020") => {
+            StatusCode::FORBIDDEN
+        }
         _ => match crate::exit::code(diagnostics) {
             crate::exit::INVALID | crate::exit::DATA_REJECTED => StatusCode::UNPROCESSABLE_ENTITY,
             crate::exit::UNAVAILABLE => StatusCode::SERVICE_UNAVAILABLE,
@@ -1105,7 +1107,7 @@ pub fn router_with_docs(options: &ApiOptions, docs: bool) -> Router {
 
 /// Whether `CDP_CUSTOMER_ACCOUNTS=required` is set. Without it a workspace name needs no account
 /// (the behaviour before E36-1); the compose file and the Helm chart switch it on.
-fn accounts_required_by_env() -> bool {
+pub fn accounts_required_by_env() -> bool {
     std::env::var("CDP_CUSTOMER_ACCOUNTS").is_ok_and(|v| v.trim() == "required")
 }
 
@@ -1585,6 +1587,7 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
             role: Role::Admin,
             workspace: None,
             kinds: Vec::new(),
+            customers: None,
         });
     }
     let presented = headers
@@ -1606,6 +1609,7 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
             role: Role::Admin,
             workspace: None,
             kinds: Vec::new(),
+            customers: None,
         });
     }
     if let Some(token) = &state.metrics_token
@@ -1616,6 +1620,7 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
             role: Role::Scraper,
             workspace: None,
             kinds: Vec::new(),
+            customers: None,
         });
     }
     if presented.starts_with(WRITE_KEY_PREFIX) {
@@ -1698,6 +1703,7 @@ async fn write_key_principal(state: &Shared, presented: &str) -> Result<Principa
         role: Role::Collector,
         workspace: Some(key.workspace),
         kinds: key.kinds,
+        customers: None,
     })
 }
 
@@ -1797,6 +1803,17 @@ async fn guard(
     };
     let ws = named_workspace(Some(&principal), request.uri().query())
         .unwrap_or_else(|| "default".to_owned());
+    // A caller limited to some customers works only in those (E36-5); account management is for
+    // platform admins, who are not limited.
+    let platform_route = matched.as_str().starts_with("/v1/accounts");
+    if !(principal.may_use(&ws) && !(platform_route && principal.customers.is_some())) {
+        let refusal = Diagnostic::invalid(
+            "workspace",
+            format!("{} may not work in the workspace {ws}", principal.subject),
+        )
+        .with_code("PLAT-ACCT-005");
+        return refuse(&state, &ws, Some(&principal), action, &resource, refusal).await;
+    }
     if state.require_accounts
         && !matched.as_str().starts_with("/v1/accounts")
         && let Some(refusal) = workspace_refusal(&state, &principal, request.uri().query()).await
@@ -7319,11 +7336,20 @@ struct AuditParams {
     limit: Option<i64>,
 }
 
-async fn audit_log(State(state): State<Shared>, Query(params): Query<AuditParams>) -> ApiResult {
+async fn audit_log(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<AuditParams>,
+) -> ApiResult {
+    // A caller limited to some customers reads their own log, never every customer's.
+    let scoped = principal
+        .customers
+        .is_some()
+        .then(|| workspace(params.workspace.clone()));
     let query = AuditQuery {
         actor: params.actor,
         action: params.action,
-        workspace: params.workspace,
+        workspace: scoped.or(params.workspace),
         limit: params.limit.unwrap_or(100).clamp(1, MAX_LIMIT),
     };
     let entries = with_control(&state, move |c| c.audit_log(&query)).await?;

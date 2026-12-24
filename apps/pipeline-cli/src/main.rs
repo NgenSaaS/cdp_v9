@@ -431,7 +431,25 @@ impl DbArgs {
             .db()
             .connect()
             .unwrap_or_else(|error| fail(vec![error], json));
-        control.for_workspace(&self.workspace());
+        let workspace = self.workspace();
+        control.for_workspace(&workspace);
+        // With customer accounts required (E36-1), a command works only for an active customer.
+        if pipeline_cli::api::accounts_required_by_env() {
+            match control.account(&workspace) {
+                Ok(Some(account)) if account.status == control::accounts::Status::Active => {}
+                Ok(_) => fail(
+                    vec![
+                        platform_core::Diagnostic::invalid(
+                            "workspace",
+                            format!("no active customer account owns the workspace {workspace}"),
+                        )
+                        .with_code("PLAT-ACCT-002"),
+                    ],
+                    json,
+                ),
+                Err(error) => fail(vec![error], json),
+            }
+        }
         control
     }
 }

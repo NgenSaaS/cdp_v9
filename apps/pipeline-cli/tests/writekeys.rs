@@ -123,6 +123,10 @@ fn a_write_key_sends_events_into_its_workspace_and_nothing_else() {
     // It cannot name another workspace, read anything or manage keys.
     let (status, _, refused) = send("?workspace=other", &events(10..11));
     assert_eq!(status, 403, "{refused}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "PLAT-ACCT-005",
+        "{refused}"
+    );
     for (method, path) in [
         ("GET", "/v1/customers?workspace=acme"),
         ("GET", "/v1/write-keys?workspace=acme"),

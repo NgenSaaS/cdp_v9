@@ -131,6 +131,22 @@ fn accounts_own_their_workspaces() {
     assert_eq!(call(&a, "POST", "/v1/accounts/acme/resume", None).0, 200);
     assert_eq!(call(&a, "GET", "/v1/sources?workspace=acme", None).0, 200);
 
+    // The CLI's control commands obey the same rule (E36-5): an active customer works, an unknown
+    // one is refused.
+    let cli = |workspace: &str| {
+        Command::new(CLI)
+            .args(["jobs", "--workspace", workspace, "--json"])
+            .env("CDP_CONTROL_URL", &url)
+            .env("CDP_CONTROL_SCHEMA", &schema)
+            .env("CDP_CUSTOMER_ACCOUNTS", "required")
+            .output()
+            .unwrap()
+    };
+    assert!(cli("acme").status.success());
+    let refused = cli("ghost");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("PLAT-ACCT-002"));
+
     // Archiving is for good.
     assert_eq!(call(&a, "POST", "/v1/accounts/acme/archive", None).0, 200);
     assert_eq!(call(&a, "GET", "/v1/sources?workspace=acme", None).0, 403);
