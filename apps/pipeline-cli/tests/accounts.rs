@@ -147,6 +147,30 @@ fn accounts_own_their_workspaces() {
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stdout).contains("PLAT-ACCT-002"));
 
+    // A customer's share of the workers is set here and shown in its account (E36-8).
+    let (status, limited) = call(
+        &a,
+        "PUT",
+        "/v1/accounts/acme/limits",
+        Some(&json!({"max_concurrent_runs": 2})),
+    );
+    assert_eq!(status, 200, "{limited}");
+    assert_eq!(limited["max_concurrent_runs"], 2, "{limited}");
+    let (status, _) = call(
+        &a,
+        "PUT",
+        "/v1/accounts/acme/limits",
+        Some(&json!({"max_concurrent_runs": 0})),
+    );
+    assert_eq!(status, 422);
+    let (_, cleared) = call(
+        &a,
+        "PUT",
+        "/v1/accounts/acme/limits",
+        Some(&json!({"max_concurrent_runs": null})),
+    );
+    assert!(cleared["max_concurrent_runs"].is_null(), "{cleared}");
+
     // Archiving is for good.
     assert_eq!(call(&a, "POST", "/v1/accounts/acme/archive", None).0, 200);
     assert_eq!(call(&a, "GET", "/v1/sources?workspace=acme", None).0, 403);

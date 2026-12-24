@@ -1629,6 +1629,11 @@ CREATE INDEX pipelines_workspace ON {s}.pipelines (workspace, name);
 ALTER TABLE {s}.audit_log ADD COLUMN workspace text NOT NULL DEFAULT 'default';
 CREATE INDEX audit_log_workspace ON {s}.audit_log (workspace, id);
 ",
+    // A customer's share of the workers (E36-8): the most runs it may have going at once; empty is
+    // no limit.
+    "
+ALTER TABLE {s}.customer_accounts ADD COLUMN max_concurrent_runs integer CHECK (max_concurrent_runs > 0);
+",
 ];
 
 impl Control {
