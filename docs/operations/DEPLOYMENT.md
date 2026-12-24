@@ -169,4 +169,8 @@ A platform admin manages accounts through `GET` and `POST /v1/accounts`, `GET /v
 
 Upgrading an install that already uses other workspace names: create an account for each one (`POST /v1/accounts` with the workspace name as `id`) before you set `required`, or the API refuses them. The server does not find them for you.
 
-This is the first step of epic E36. Not done yet: the scheduler still works on a suspended customer's data, pipelines, runs and logs are not yet tied to an account, the console has no Customers page, and a request that names no workspace uses the default account without a check.
+### A customer's pipelines
+
+Pipelines, their versions, runs, logs and audit entries belong to a customer's workspace (E36-2). Give `?workspace=<customer>` on the pipeline, run and audit routes, or `--workspace <customer>` (or `CDP_WORKSPACE`) on the CLI commands `register`, `trigger`, `jobs`, `cancel`, `pause`, `resume` and `audit`. Without it the `default` workspace is used, and existing pipelines stay there. Two customers can each have a pipeline of the same name: they are separate pipelines with separate versions, schedules, run history and checkpoints. A run that belongs to another customer is answered as not found, and the audit log can be read per customer. Upgrade note: migration 69 adds the workspace column; every existing pipeline and audit entry becomes `default`.
+
+Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

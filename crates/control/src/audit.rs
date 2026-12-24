@@ -70,6 +70,8 @@ pub struct AuditRecord {
 pub struct AuditQuery {
     pub actor: Option<String>,
     pub action: Option<String>,
+    /// Only this customer's entries; `None` shows every customer's (a platform admin).
+    pub workspace: Option<String>,
     pub limit: i64,
 }
 
@@ -127,6 +129,15 @@ impl Control {
     /// Returns a database diagnostic: the caller must not go ahead with an
     /// action it could not audit.
     pub fn audit(&mut self, entry: &AuditEntry) -> Result<i64, Diagnostic> {
+        let workspace = self.audit_workspace.clone();
+        self.audit_in(&workspace, entry)
+    }
+
+    /// [`Self::audit`] for an action in a customer's workspace (E36-2).
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn audit_in(&mut self, workspace: &str, entry: &AuditEntry) -> Result<i64, Diagnostic> {
         let s = self.s().to_owned();
         let mut tx = self
             .client
@@ -165,8 +176,8 @@ impl Control {
             .query_one(
                 &format!(
                     "INSERT INTO {s}.audit_log
-                         (at, actor, role, action, resource, outcome, detail, source, hash)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id"
+                         (at, actor, role, action, resource, outcome, detail, source, hash, workspace)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id"
                 ),
                 &[
                     &at,
@@ -178,6 +189,7 @@ impl Control {
                     &detail,
                     &entry.source,
                     &hash,
+                    &workspace,
                 ],
             )
             .map_err(|e| db_error("audit", &e))?
@@ -198,9 +210,15 @@ impl Control {
                 &format!(
                     "SELECT {COLUMNS} FROM {s}.audit_log
                      WHERE ($1::text IS NULL OR actor = $1) AND ($2::text IS NULL OR action = $2)
+                       AND ($4::text IS NULL OR workspace = $4)
                      ORDER BY id DESC LIMIT $3"
                 ),
-                &[&query.actor, &query.action, &query.limit.max(1)],
+                &[
+                    &query.actor,
+                    &query.action,
+                    &query.limit.max(1),
+                    &query.workspace,
+                ],
             )
             .map_err(|e| db_error("audit", &e))?;
         Ok(rows.iter().map(record).collect())

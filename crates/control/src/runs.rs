@@ -7,6 +7,9 @@ use platform_core::Diagnostic;
 /// A registered pipeline, with its schedule if it has one.
 #[derive(Clone, Debug)]
 pub struct PipelineRow {
+    /// The customer's workspace.
+    pub workspace: String,
+    /// The name the customer gave it (without the workspace).
     pub name: String,
     pub version: i32,
     pub hash: String,
@@ -50,8 +53,10 @@ const PIPELINE_SELECT: &str = "SELECT p.name, p.version, p.hash, p.registered_at
     FROM {s}.pipelines p LEFT JOIN {s}.schedules sc ON sc.pipeline = p.name";
 
 fn pipeline_row(row: &postgres::Row) -> PipelineRow {
+    let key: String = row.get(0);
     PipelineRow {
-        name: row.get(0),
+        workspace: crate::key_workspace(&key).to_owned(),
+        name: crate::key_name(&key).to_owned(),
         version: row.get(1),
         hash: row.get(2),
         registered_at: row.get(3),
@@ -59,7 +64,11 @@ fn pipeline_row(row: &postgres::Row) -> PipelineRow {
             cron,
             timezone: row.get(5),
             misfire: row.get(6),
-            depends_on: row.get(7),
+            depends_on: row
+                .get::<_, Vec<String>>(7)
+                .iter()
+                .map(|d| crate::key_name(d).to_owned())
+                .collect(),
             enabled: row.get(8),
             next_fire_at: row.get(9),
         }),
@@ -83,10 +92,19 @@ impl Control {
     /// # Errors
     /// Returns a database diagnostic.
     pub fn pipelines(&mut self) -> Result<Vec<PipelineRow>, Diagnostic> {
-        let sql = format!("{PIPELINE_SELECT} ORDER BY p.name").replace("{s}", self.s());
+        self.pipelines_in("default")
+    }
+
+    /// The pipelines of one customer's workspace, by name.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn pipelines_in(&mut self, workspace: &str) -> Result<Vec<PipelineRow>, Diagnostic> {
+        let sql = format!("{PIPELINE_SELECT} WHERE p.workspace = $1 ORDER BY p.name")
+            .replace("{s}", self.s());
         let rows = self
             .client
-            .query(&sql, &[])
+            .query(&sql, &[&workspace])
             .map_err(|e| db_error("pipelines", &e))?;
         Ok(rows.iter().map(pipeline_row).collect())
     }
@@ -140,7 +158,21 @@ impl Control {
             .collect())
     }
 
-    /// One job.
+    /// One job of a customer's workspace.
+    ///
+    /// # Errors
+    /// Returns `PLAT-CTL-005` when there is no such job in the workspace.
+    pub fn job_in(&mut self, workspace: &str, id: i64) -> Result<JobRow, Diagnostic> {
+        let job = self.job(id)?;
+        if job.workspace == workspace {
+            Ok(job)
+        } else {
+            // Another customer's run looks the same as one that does not exist.
+            Err(not_found("job", format!("there is no job {id}")))
+        }
+    }
+
+    /// One job, whatever its customer. The API uses [`Self::job_in`].
     ///
     /// # Errors
     /// Returns `PLAT-CTL-005` when there is no such job.

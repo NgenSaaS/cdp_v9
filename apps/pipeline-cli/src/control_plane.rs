@@ -256,6 +256,7 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
         job_id: Some(job.id),
         backfill,
         log,
+        workspace: Some(control::key_workspace(&job.pipeline).to_owned()),
         // The fire time, not the clock: a retry renders the same values.
         parameters: crate::RunParameters {
             values,

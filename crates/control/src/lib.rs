@@ -103,10 +103,36 @@ pub(crate) fn db_error(what: &str, error: &postgres::Error) -> Diagnostic {
     .with_code("PLAT-CTL-001")
 }
 
+/// The key a pipeline is stored under. A customer's pipelines are `<workspace>/<name>`; those of the
+/// `default` workspace keep their plain name, so existing installs and their documents do not change
+/// (E36-2). Names are identifiers (no `/`), so no two customers' keys can collide.
+#[must_use]
+pub fn pipeline_key(workspace: &str, name: &str) -> String {
+    if workspace == "default" {
+        name.to_owned()
+    } else {
+        format!("{workspace}/{name}")
+    }
+}
+
+/// The workspace a pipeline key belongs to.
+#[must_use]
+pub fn key_workspace(key: &str) -> &str {
+    key.split_once('/').map_or("default", |(w, _)| w)
+}
+
+/// The name a pipeline key shows to its customer.
+#[must_use]
+pub fn key_name(key: &str) -> &str {
+    key.split_once('/').map_or(key, |(_, n)| n)
+}
+
 /// The control database.
 pub struct Control {
     client: Client,
     schema: String,
+    /// The customer the audit entries of [`Control::audit`] belong to (E36-2).
+    audit_workspace: String,
 }
 
 /// Every migration, in order. Never edit one that has shipped.
@@ -1595,6 +1621,14 @@ CREATE TABLE {s}.customer_accounts (
 );
 INSERT INTO {s}.customer_accounts (id, name, created_by) VALUES ('default', 'Default', 'platform');
 ",
+    // Customer scope on the pipeline side (E36-2): the pipeline's workspace, and the workspace of
+    // each audit entry. The audit hash chain does not cover the new column.
+    "
+ALTER TABLE {s}.pipelines ADD COLUMN workspace text NOT NULL DEFAULT 'default';
+CREATE INDEX pipelines_workspace ON {s}.pipelines (workspace, name);
+ALTER TABLE {s}.audit_log ADD COLUMN workspace text NOT NULL DEFAULT 'default';
+CREATE INDEX audit_log_workspace ON {s}.audit_log (workspace, id);
+",
 ];
 
 impl Control {
@@ -1613,6 +1647,7 @@ impl Control {
         let mut control = Self {
             client,
             schema: schema.to_owned(),
+            audit_workspace: "default".to_owned(),
         };
         control.migrate()?;
         Ok(control)
@@ -1654,6 +1689,11 @@ impl Control {
             .map_err(|e| db_error("migrate", &e))?;
         }
         tx.commit().map_err(|e| db_error("migrate", &e))
+    }
+
+    /// Records later [`Control::audit`] entries under this customer's workspace.
+    pub fn for_workspace(&mut self, workspace: &str) {
+        workspace.clone_into(&mut self.audit_workspace);
     }
 
     /// The schema's name, for SQL.

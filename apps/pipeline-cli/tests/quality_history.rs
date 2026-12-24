@@ -93,6 +93,7 @@ fn scores_are_kept_over_time_once_a_day_per_source() {
         .audit_log(&control::audit::AuditQuery {
             actor: None,
             action: Some("quality.drop".to_owned()),
+            workspace: None,
             limit: 10,
         })
         .unwrap();

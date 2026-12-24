@@ -1745,8 +1745,9 @@ fn audit_entry(
 }
 
 /// Writes an entry; reports (but does not fail on) an outcome that cannot be written.
-async fn record(state: &Shared, entry: AuditEntry) -> Result<(), ApiError> {
-    with_control(state, move |c| c.audit(&entry))
+async fn record(state: &Shared, workspace: &str, entry: AuditEntry) -> Result<(), ApiError> {
+    let workspace = workspace.to_owned();
+    with_control(state, move |c| c.audit_in(&workspace, &entry))
         .await
         .map(|_| ())
 }
@@ -1774,6 +1775,7 @@ async fn guard(
     }
     let resource = request.uri().path().to_owned();
     let action = route.action.unwrap_or("request");
+    let ws = named_workspace(None, request.uri().query()).unwrap_or_else(|| "default".to_owned());
     let principal = match principal(&state, request.headers()).await {
         Ok(principal) if principal.role.allows(route.permission) => principal,
         Ok(principal) => {
@@ -1789,15 +1791,17 @@ async fn guard(
                 ),
             )
             .with_code("PLAT-API-403");
-            return refuse(&state, Some(&principal), action, &resource, refusal).await;
+            return refuse(&state, &ws, Some(&principal), action, &resource, refusal).await;
         }
-        Err(refusal) => return refuse(&state, None, action, &resource, refusal).await,
+        Err(refusal) => return refuse(&state, &ws, None, action, &resource, refusal).await,
     };
+    let ws = named_workspace(Some(&principal), request.uri().query())
+        .unwrap_or_else(|| "default".to_owned());
     if state.require_accounts
         && !matched.as_str().starts_with("/v1/accounts")
         && let Some(refusal) = workspace_refusal(&state, &principal, request.uri().query()).await
     {
-        return refuse(&state, Some(&principal), action, &resource, refusal).await;
+        return refuse(&state, &ws, Some(&principal), action, &resource, refusal).await;
     }
     if route.action.is_some() {
         let intent = audit_entry(
@@ -1807,7 +1811,7 @@ async fn guard(
             AuditOutcome::Allowed,
             None,
         );
-        if let Err(error) = record(&state, intent).await {
+        if let Err(error) = record(&state, &ws, intent).await {
             // Never act without a record of it.
             return error.into_response();
         }
@@ -1825,7 +1829,7 @@ async fn guard(
             .get::<AuditDetail>()
             .map_or_else(|| response.status().as_str().to_owned(), |d| d.0.clone());
         let entry = audit_entry(Some(&principal), action, &resource, outcome, Some(detail));
-        if let Err(error) = record(&state, entry).await {
+        if let Err(error) = record(&state, &ws, entry).await {
             eprintln!(
                 "warning: {action} on {resource} ran but its outcome was not audited: {}",
                 error.0.first().map(ToString::to_string).unwrap_or_default()
@@ -1838,6 +1842,7 @@ async fn guard(
 /// Audits a refused request and answers it.
 async fn refuse(
     state: &Shared,
+    workspace: &str,
     principal: Option<&Principal>,
     action: &str,
     resource: &str,
@@ -1850,7 +1855,7 @@ async fn refuse(
         AuditOutcome::Denied,
         Some(refusal.code.clone()),
     );
-    if let Err(error) = record(state, entry).await {
+    if let Err(error) = record(state, workspace, entry).await {
         eprintln!(
             "warning: a refused request to {resource} was not audited: {}",
             error.0.first().map(ToString::to_string).unwrap_or_default()
@@ -1903,13 +1908,19 @@ async fn lineage(
 }
 
 /// The datasets a pipeline reads and writes (E13-2).
-async fn pipeline_lineage(State(state): State<Shared>, Path(name): Path<String>) -> ApiResult {
+async fn pipeline_lineage(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let name = control::pipeline_key(&workspace(scope.workspace), &name);
     let graph = with_control(&state, move |c| c.pipeline_lineage(&name)).await?;
     Ok(ok(views::graph(&graph)))
 }
 
 #[derive(serde::Deserialize)]
 struct DiffParams {
+    workspace: Option<String>,
     from: i32,
     to: i32,
 }
@@ -1958,6 +1969,7 @@ async fn pipeline_diff(
     Query(params): Query<DiffParams>,
 ) -> ApiResult {
     let (from, to) = (params.from, params.to);
+    let name = control::pipeline_key(&workspace(params.workspace), &name);
     let (a, b) = with_control(&state, move |c| {
         Ok((c.version(&name, from)?, c.version(&name, to)?))
     })
@@ -2032,13 +2044,13 @@ async fn account_status(
 }
 
 /// The workspace a request names: its `workspace` query parameter, or a write key's own.
-fn named_workspace(principal: &Principal, query: Option<&str>) -> Option<String> {
+fn named_workspace(principal: Option<&Principal>, query: Option<&str>) -> Option<String> {
     let from_query = query.and_then(|q| {
         q.split('&')
             .find_map(|pair| pair.strip_prefix("workspace="))
             .map(str::to_owned)
     });
-    from_query.or_else(|| principal.workspace.clone())
+    from_query.or_else(|| principal.and_then(|p| p.workspace.clone()))
 }
 
 /// A refusal when the request names a workspace that no active customer account owns.
@@ -2048,7 +2060,7 @@ async fn workspace_refusal(
     principal: &Principal,
     query: Option<&str>,
 ) -> Option<Diagnostic> {
-    let name = named_workspace(principal, query)?;
+    let name = named_workspace(Some(principal), query)?;
     let refusal = |message: String| {
         Some(Diagnostic::invalid("workspace", message).with_code("PLAT-ACCT-002"))
     };
@@ -2378,6 +2390,7 @@ async fn reveal_for_search(
     if !principal.role.allows(Permission::RevealPii) {
         record(
             state,
+            &workspace(params.workspace.clone()),
             audit_entry(
                 Some(principal),
                 "customer.search.reveal",
@@ -2411,6 +2424,7 @@ async fn reveal_for_search(
     let reason: String = reason.chars().take(150).collect();
     record(
         state,
+        &workspace(params.workspace.clone()),
         audit_entry(
             Some(principal),
             "customer.search.reveal",
@@ -2770,6 +2784,7 @@ async fn customer(
     if reveal.is_some() && !principal.role.allows(Permission::RevealPii) {
         record(
             &state,
+            &workspace,
             audit_entry(
                 Some(&principal),
                 "customer.reveal",
@@ -2813,6 +2828,7 @@ async fn customer(
         let detail: String = reason.chars().take(200).collect();
         record(
             &state,
+            resource.split('/').next().unwrap_or("default"),
             audit_entry(
                 Some(&principal),
                 "customer.reveal",
@@ -7296,6 +7312,8 @@ async fn me(Extension(principal): Extension<Principal>) -> Response {
 
 #[derive(serde::Deserialize)]
 struct AuditParams {
+    /// Only this customer's entries.
+    workspace: Option<String>,
     actor: Option<String>,
     action: Option<String>,
     limit: Option<i64>,
@@ -7305,6 +7323,7 @@ async fn audit_log(State(state): State<Shared>, Query(params): Query<AuditParams
     let query = AuditQuery {
         actor: params.actor,
         action: params.action,
+        workspace: params.workspace,
         limit: params.limit.unwrap_or(100).clamp(1, MAX_LIMIT),
     };
     let entries = with_control(&state, move |c| c.audit_log(&query)).await?;
@@ -7356,14 +7375,25 @@ async fn plan(body: String) -> ApiResult {
     Ok(ok(value))
 }
 
-async fn register(State(state): State<Shared>, body: String) -> ApiResult {
+/// The customer a pipeline request is for (`?workspace=`, default `default`).
+#[derive(serde::Deserialize)]
+struct Scope {
+    workspace: Option<String>,
+}
+
+async fn register(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    body: String,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
     let pipeline = blocking({
         let body = body.clone();
         move || crate::validate_yaml(&body).map_err(ApiError::from)
     })
     .await?;
     let registered = with_control(&state, move |c| {
-        c.register(&pipeline, &body, chrono::Utc::now())
+        c.register_in(&ws, &pipeline, &body, chrono::Utc::now(), None)
     })
     .await?;
     let status = if registered.changed {
@@ -7387,15 +7417,21 @@ async fn register(State(state): State<Shared>, body: String) -> ApiResult {
     ))
 }
 
-async fn list_pipelines(State(state): State<Shared>) -> ApiResult {
-    let pipelines = with_control(&state, Control::pipelines).await?;
+async fn list_pipelines(State(state): State<Shared>, Query(scope): Query<Scope>) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let pipelines = with_control(&state, move |c| c.pipelines_in(&ws)).await?;
     Ok(ok(pipelines
         .iter()
         .map(|p| views::pipeline(p, None))
         .collect()))
 }
 
-async fn pipeline(State(state): State<Shared>, Path(name): Path<String>) -> ApiResult {
+async fn pipeline(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let name = control::pipeline_key(&workspace(scope.workspace), &name);
     let (row, versions) = with_control(&state, move |c| {
         Ok((c.pipeline(&name)?, c.versions(&name)?))
     })
@@ -7405,11 +7441,14 @@ async fn pipeline(State(state): State<Shared>, Path(name): Path<String>) -> ApiR
 
 async fn version(
     State(state): State<Shared>,
+    Query(scope): Query<Scope>,
     Path((name, version)): Path<(String, i32)>,
 ) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let name = control::pipeline_key(&ws, &name);
     let v = with_control(&state, move |c| c.version(&name, version)).await?;
     Ok(ok(
-        json!({ "name": v.name, "version": v.version, "yaml": v.yaml }),
+        json!({ "name": control::key_name(&v.name), "version": v.version, "yaml": v.yaml }),
     ))
 }
 
@@ -7435,6 +7474,7 @@ struct BackfillBody {
 async fn trigger(
     State(state): State<Shared>,
     Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
     Path(name): Path<String>,
     body: axum::body::Bytes,
 ) -> ApiResult {
@@ -7476,6 +7516,7 @@ async fn trigger(
         }
         .put_into(&mut values);
     }
+    let name = control::pipeline_key(&workspace(scope.workspace), &name);
     let checked = with_control(&state, move |c| {
         if let Err(diagnostics) = crate::control_plane::check_trigger(c, &name, &values) {
             return Ok(Err(diagnostics));
@@ -7500,34 +7541,60 @@ async fn set_enabled(state: &Shared, name: String, enabled: bool) -> ApiResult {
     Ok(ok(views::pipeline(&row, None)))
 }
 
-async fn pause(State(state): State<Shared>, Path(name): Path<String>) -> ApiResult {
+async fn pause(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let name = control::pipeline_key(&workspace(scope.workspace), &name);
     set_enabled(&state, name, false).await
 }
 
-async fn resume(State(state): State<Shared>, Path(name): Path<String>) -> ApiResult {
+async fn resume(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let name = control::pipeline_key(&workspace(scope.workspace), &name);
     set_enabled(&state, name, true).await
 }
 
 #[derive(serde::Deserialize)]
 struct RunsQuery {
+    workspace: Option<String>,
     pipeline: Option<String>,
     limit: Option<i64>,
 }
 
 async fn runs(State(state): State<Shared>, Query(query): Query<RunsQuery>) -> ApiResult {
     let limit = query.limit.unwrap_or(20).clamp(1, MAX_LIMIT);
-    let jobs = with_control(&state, move |c| c.jobs(query.pipeline.as_deref(), limit)).await?;
+    let ws = workspace(query.workspace);
+    let jobs = with_control(&state, move |c| {
+        c.jobs_in(&ws, query.pipeline.as_deref(), limit)
+    })
+    .await?;
     Ok(ok(jobs.iter().map(|j| views::job(j, None)).collect()))
 }
 
-async fn run(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+async fn run(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
     let (job, artifacts) =
-        with_control(&state, move |c| Ok((c.job(id)?, c.artifacts(id)?))).await?;
+        with_control(&state, move |c| Ok((c.job_in(&ws, id)?, c.artifacts(id)?))).await?;
     Ok(ok(views::job(&job, Some(&artifacts))))
 }
 
-async fn cancel(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+async fn cancel(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
     let job = with_control(&state, move |c| {
+        c.job_in(&ws, id)?;
         c.cancel(id)?;
         c.job(id)
     })
@@ -7535,8 +7602,17 @@ async fn cancel(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult {
     Ok(ok(views::job(&job, None)))
 }
 
-async fn artifact(State(state): State<Shared>, Path((id, name)): Path<(i64, String)>) -> ApiResult {
-    let artifact = with_control(&state, move |c| c.artifact(id, &name)).await?;
+async fn artifact(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path((id, name)): Path<(i64, String)>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let artifact = with_control(&state, move |c| {
+        c.job_in(&ws, id)?;
+        c.artifact(id, &name)
+    })
+    .await?;
     Ok((
         [
             (header::CONTENT_TYPE, artifact.media_type),
@@ -7554,6 +7630,7 @@ async fn artifact(State(state): State<Shared>, Path((id, name)): Path<(i64, Stri
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LogQuery {
+    workspace: Option<String>,
     /// Return lines after this line id (0 or absent: from the start).
     #[serde(default)]
     after: i64,
@@ -7568,8 +7645,9 @@ async fn run_logs(
     Path(id): Path<i64>,
     axum::extract::Query(query): axum::extract::Query<LogQuery>,
 ) -> ApiResult {
+    let ws = workspace(query.workspace.clone());
     let (job, lines, limit) = with_control(&state, move |c| {
-        let job = c.job(id)?;
+        let job = c.job_in(&ws, id)?;
         let limit = query.limit.unwrap_or(500).clamp(1, 1000);
         let lines = c.logs(id, query.after, limit)?;
         Ok((job, lines, limit))
