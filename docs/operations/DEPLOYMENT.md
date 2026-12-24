@@ -175,7 +175,7 @@ Pipelines, their versions, runs, logs and audit entries belong to a customer's w
 
 ### A customer's secrets
 
-A pipeline of a customer workspace may only use that customer's `secret://` references (E36-3): `secret://vault/<mount>/<customer>/...`, or `secret://file|aws|gcp|azure/<customer>/...`. `secret://env/<NAME>` is refused unless you list the name (or `PREFIX*`) in `CDP_CUSTOMER_ENV_ALLOW`. Anything else is refused with `PLAT-SECRET-020` when the pipeline is registered and again before a worker runs it. The `default` workspace is not limited. Secrets are added with `PUT /v1/secrets/<name>?workspace=<customer>`.
+A pipeline of a customer workspace may only use that customer's `secret://` references (E36-3): `secret://vault/<mount>/<customer>/...`, `secret://aws|gcp|azure/<customer>/...`, or a file secret named `<customer>.<name>` (`secret://file/<customer>.<name>`; a file secret's name may hold no slash). The short form `secret://name` is `secret://env/CDP_SECRET_NAME`. `secret://env/<NAME>` is refused unless you list the name (or `PREFIX*`) in `CDP_CUSTOMER_ENV_ALLOW`. Anything else is refused with `PLAT-SECRET-020` when the pipeline is registered and again before a worker runs it. The `default` workspace is not limited. Secrets are added with `PUT /v1/secrets/<name>?workspace=<customer>`.
 
 ### Naming a registered source
 

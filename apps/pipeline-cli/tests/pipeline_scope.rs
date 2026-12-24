@@ -325,6 +325,14 @@ fn a_pipeline_uses_the_customers_registered_source() {
     );
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["diagnostics"][0]["code"], "PLAT-SECRET-020", "{body}");
+    // The same source is not read for a connection test or a schema either (E36-11).
+    let (status, tested) = call(&a, "POST", "/v1/sources/stolen/test?workspace=acme", None);
+    assert_eq!(status, 200, "{tested}");
+    assert_eq!(tested["ok"], false, "{tested}");
+    assert_eq!(tested["checks"][0]["code"], "PLAT-SECRET-020", "{tested}");
+    let (status, body) = call(&a, "GET", "/v1/sources/stolen/schema?workspace=acme", None);
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["diagnostics"][0]["code"], "PLAT-SECRET-020", "{body}");
 
     let _ = server.kill();
     let _ = server.wait();

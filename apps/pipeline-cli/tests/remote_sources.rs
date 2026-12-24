@@ -28,6 +28,7 @@ fn serve(schema: &str) -> Option<(Child, String)> {
         .env("CDP_CONTROL_URL", control)
         .env("CDP_CONTROL_SCHEMA", schema)
         .env("CDP_API_TOKEN", "t0ken")
+        .env("CDP_CUSTOMER_ENV_ALLOW", "CDP_SECRET_*,CDP_IT_*")
         .env("CDP_SECRET_DEAD", "mysql://nobody:nothing@127.0.0.1:1/none")
         .stderr(Stdio::piped())
         .spawn()

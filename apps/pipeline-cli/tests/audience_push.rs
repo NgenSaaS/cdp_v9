@@ -102,7 +102,7 @@ fn n(v: &Value, key: &str) -> i64 {
 fn secrets_in(dir: &std::path::Path, files: &[(&str, &str)]) -> PlatformSecrets {
     std::fs::create_dir_all(dir).unwrap();
     for (name, value) in files {
-        std::fs::write(dir.join(name), value).unwrap();
+        std::fs::write(dir.join(format!("acme.{name}")), value).unwrap();
     }
     PlatformSecrets::with_file_directory(dir)
 }
@@ -157,11 +157,11 @@ fn a_push_audience_delivers_each_sync_with_evidence_and_checks_again_when_sendin
 
     let dir = format!("push-{tag}/files");
     let file_dest = json!({"kind": "file", "directory": dir});
-    let rest_dest = json!({"kind": "rest", "url": "secret://file/hook-url",
-        "headers": {"Authorization": "secret://file/hook-token"}, "batch_size": 4});
+    let rest_dest = json!({"kind": "rest", "url": "secret://file/acme.hook-url",
+        "headers": {"Authorization": "secret://file/acme.hook-token"}, "batch_size": 4});
     // Refused: an inline token, a folder that leaves the root, an unknown setting.
     for bad in [
-        json!({"kind": "rest", "url": "secret://file/hook-url", "headers": {"Authorization": "Bearer abc"}}),
+        json!({"kind": "rest", "url": "secret://file/acme.hook-url", "headers": {"Authorization": "Bearer abc"}}),
         json!({"kind": "file", "directory": "../outside"}),
         json!({"kind": "file", "directory": "x", "owner": "me"}),
     ] {
@@ -377,7 +377,7 @@ fn a_push_audience_delivers_each_sync_with_evidence_and_checks_again_when_sendin
         None,
         "pune",
         "ads",
-        &json!({"kind": "rest", "url": "secret://file/dead-url", "max_attempts": 1}),
+        &json!({"kind": "rest", "url": "secret://file/acme.dead-url", "max_attempts": 1}),
     )
     .unwrap();
     let dead_secrets = secrets_in(&secrets_dir, &[("dead-url", "http://127.0.0.1:1/none")]);
@@ -442,7 +442,7 @@ fn a_postgresql_destination_is_changed_by_adds_and_removes_and_repeats_are_harml
     c.publish_segment("acme", "pune", "eve", None).unwrap();
     // Refused: a table name that is not a name.
     assert!(c.put_audience("acme", "pg", "ana", None, "pune", "ads",
-        &json!({"kind": "postgresql", "url": "secret://file/dest-url", "table": "a; drop table b"})).is_err());
+        &json!({"kind": "postgresql", "url": "secret://file/acme.dest-url", "table": "a; drop table b"})).is_err());
     c.put_audience(
         "acme",
         "pg",
@@ -450,7 +450,7 @@ fn a_postgresql_destination_is_changed_by_adds_and_removes_and_repeats_are_harml
         None,
         "pune",
         "ads",
-        &json!({"kind": "postgresql", "url": "secret://file/dest-url",
+        &json!({"kind": "postgresql", "url": "secret://file/acme.dest-url",
                 "table": format!("{schema}.members_out"), "audience_column": "audience"}),
     )
     .unwrap();
@@ -538,7 +538,7 @@ fn table_story(kind: &str, url: &str, table: &str, mut rows: impl FnMut() -> Vec
             None,
             "pune",
             "ads",
-            &json!({"kind": kind, "url": "secret://file/dest-url", "table": "a; drop table b"})
+            &json!({"kind": kind, "url": "secret://file/acme.dest-url", "table": "a; drop table b"})
         )
         .is_err(),
         "a table name that is not a name is refused"
@@ -550,7 +550,7 @@ fn table_story(kind: &str, url: &str, table: &str, mut rows: impl FnMut() -> Vec
         None,
         "pune",
         "ads",
-        &json!({"kind": kind, "url": "secret://file/dest-url", "table": table,
+        &json!({"kind": kind, "url": "secret://file/acme.dest-url", "table": table,
                 "audience_column": "audience"}),
     )
     .unwrap();
@@ -678,7 +678,7 @@ fn a_destination_sets_its_retry_wait_and_the_pace_of_its_batches() {
         None,
         "pune",
         "ads",
-        &json!({"kind": "rest", "url": "secret://file/ok-url", "batch_size": 1, "max_batches_per_minute": 600}),
+        &json!({"kind": "rest", "url": "secret://file/acme.ok-url", "batch_size": 1, "max_batches_per_minute": 600}),
     )
     .unwrap();
     let sync = n(
@@ -704,7 +704,7 @@ fn a_destination_sets_its_retry_wait_and_the_pace_of_its_batches() {
         None,
         "pune",
         "ads",
-        &json!({"kind": "rest", "url": "secret://file/dead-url", "max_attempts": 3,
+        &json!({"kind": "rest", "url": "secret://file/acme.dead-url", "max_attempts": 3,
             "retry_base_seconds": 5, "retry_max_seconds": 8}),
     )
     .unwrap();
@@ -765,7 +765,7 @@ fn a_destination_holds_back_suppressed_members_and_caps_how_often_one_is_added()
     let (hook_url, seen) = hook(0);
     let secrets = secrets_in(&dir, &[("ok-url", &hook_url)]);
     let dest = |extra: Value| {
-        let mut d = json!({"kind": "rest", "url": "secret://file/ok-url"});
+        let mut d = json!({"kind": "rest", "url": "secret://file/acme.ok-url"});
         for (k, v) in extra.as_object().unwrap() {
             d[k] = v.clone();
         }
@@ -915,7 +915,7 @@ fn an_audience_set_to_follow_its_segment_is_synced_when_a_scheduled_evaluation_m
     c.publish_segment("acme", "pune", "eve", None).unwrap();
     c.evaluate_segment("acme", "pune").unwrap();
     let hook_dest = |follow: bool| {
-        let mut d = json!({"kind": "rest", "url": "secret://file/ok-url"});
+        let mut d = json!({"kind": "rest", "url": "secret://file/acme.ok-url"});
         if follow {
             d["sync_after_segment"] = json!(true);
         }

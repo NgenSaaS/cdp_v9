@@ -13,6 +13,7 @@ fn serve(url: &str, schema: &str) -> (Child, String) {
         .env("CDP_CONTROL_URL", url)
         .env("CDP_CONTROL_SCHEMA", schema)
         .env("CDP_API_TOKEN", "t0ken")
+        .env("CDP_CUSTOMER_ENV_ALLOW", "CDP_SECRET_*,CDP_IT_*")
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();

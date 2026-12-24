@@ -191,14 +191,16 @@ fn snowflake_and_databricks_destinations_send_checked_statements_and_wait_for_th
         let mut c = Control::connect(&pg, &schema).unwrap();
         let dir = std::env::temp_dir().join(format!("cdp-wh-{kind}-{tag}"));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("wh-url"), &address).unwrap();
-        std::fs::write(dir.join("wh-token"), "tok-very-secret-123").unwrap();
+
+        std::fs::write(dir.join("acme.wh-url"), &address).unwrap();
+
+        std::fs::write(dir.join("acme.wh-token"), "tok-very-secret-123").unwrap();
         let secrets = PlatformSecrets::with_file_directory(&dir);
         set_up(&mut c);
 
         // Refused: a token that is not a secret reference, a table that is not three names.
         let base = |extra: Value| {
-            let mut d = json!({"kind": kind, "url": "secret://file/wh-url", "token": "secret://file/wh-token",
+            let mut d = json!({"kind": kind, "url": "secret://file/acme.wh-url", "token": "secret://file/acme.wh-token",
                 "table": "DB.PUBLIC.MEMBERS", "audience_column": "audience"});
             if databricks {
                 d["warehouse_id"] = json!("abc-123");
@@ -363,13 +365,15 @@ fn a_statement_the_warehouse_refuses_fails_the_delivery_with_the_warehouse_reaso
     let mut c = Control::connect(&pg, &schema).unwrap();
     let dir = std::env::temp_dir().join(format!("cdp-whfail-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("wh-url"), &address).unwrap();
-    std::fs::write(dir.join("wh-token"), "tok-very-secret-123").unwrap();
+
+    std::fs::write(dir.join("acme.wh-url"), &address).unwrap();
+
+    std::fs::write(dir.join("acme.wh-token"), "tok-very-secret-123").unwrap();
     let secrets = PlatformSecrets::with_file_directory(&dir);
     set_up(&mut c);
     c.put_audience(
         "acme", "w", "ana", None, "pune", "ads",
-        &json!({"kind": "databricks", "url": "secret://file/wh-url", "token": "secret://file/wh-token",
+        &json!({"kind": "databricks", "url": "secret://file/acme.wh-url", "token": "secret://file/acme.wh-token",
                 "table": "main.crm.members", "warehouse_id": "abc-123"}),
     )
     .unwrap();
@@ -402,15 +406,17 @@ fn a_bigquery_destination_sends_named_parameters_waits_and_shows_the_refusal() {
         let mut c = Control::connect(&pg, &schema).unwrap();
         let dir = std::env::temp_dir().join(format!("cdp-bq{}-{tag}", u8::from(refuse)));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("wh-url"), &address).unwrap();
-        std::fs::write(dir.join("wh-token"), "ya29.very-secret-token").unwrap();
+
+        std::fs::write(dir.join("acme.wh-url"), &address).unwrap();
+
+        std::fs::write(dir.join("acme.wh-token"), "ya29.very-secret-token").unwrap();
         let secrets = PlatformSecrets::with_file_directory(&dir);
         set_up(&mut c);
-        let dest = json!({"kind": "bigquery", "url": "secret://file/wh-url", "token": "secret://file/wh-token",
+        let dest = json!({"kind": "bigquery", "url": "secret://file/acme.wh-url", "token": "secret://file/acme.wh-token",
             "table": "my-proj.crm.members", "audience_column": "audience", "location": "EU"});
         assert!(
             c.put_audience("acme", "w", "ana", None, "pune", "ads",
-                &json!({"kind": "bigquery", "url": "secret://file/wh-url", "token": "plain", "table": "my-proj.crm.members"}))
+                &json!({"kind": "bigquery", "url": "secret://file/acme.wh-url", "token": "plain", "table": "my-proj.crm.members"}))
                 .is_err(),
             "the token must be a secret reference"
         );

@@ -99,7 +99,7 @@ pub fn poll(
     secrets: &PlatformSecrets,
 ) -> Result<PollOutcome, Vec<Diagnostic>> {
     let stream = control.load_stream(workspace, name).map_err(|d| vec![d])?;
-    match read(&stream, secrets) {
+    match read(workspace, &stream, secrets) {
         Ok(batch) => {
             let before = stream
                 .checkpoint
@@ -121,9 +121,16 @@ pub fn poll(
 }
 
 fn read(
+    workspace: &str,
     stream: &control::streams::EventStream,
     secrets: &PlatformSecrets,
 ) -> Result<Batch, Diagnostic> {
+    // A customer's stream may only name that customer's secrets (E36-3).
+    crate::secret_scope::check(
+        workspace,
+        &stream.config.to_string(),
+        &std::collections::BTreeMap::new(),
+    )?;
     let mut config = resolve(&stream.config, secrets)?;
     let object = config
         .as_object_mut()
