@@ -7395,13 +7395,34 @@ async fn openapi() -> Response {
     ([(header::CONTENT_TYPE, "application/json")], OPENAPI).into_response()
 }
 
-async fn validate(body: String) -> ApiResult {
+/// A document as the customer's workspace reads it: a `ref` replaced by the registered source (E36-4,
+/// E36-7), and its secrets checked against the customer (E36-3). A document without a `ref` needs
+/// no database.
+async fn customer_document(state: &Shared, ws: &str, body: String) -> Result<String, ApiError> {
+    let expanded = if body.contains("ref:") {
+        let (ws, text) = (ws.to_owned(), body);
+        with_control_many(state, move |c| crate::refs::expand(c, &ws, &text)).await?
+    } else {
+        body
+    };
+    crate::secret_scope::check(ws, &expanded, &std::collections::BTreeMap::new())
+        .map_err(ApiError::from)?;
+    Ok(expanded)
+}
+
+async fn validate(
+    Query(scope): Query<Scope>,
+    State(state): State<Shared>,
+    body: String,
+) -> ApiResult {
+    let body = customer_document(&state, &workspace(scope.workspace), body).await?;
     let (pipeline, warnings) =
         blocking(move || crate::validate_yaml_with_warnings(&body).map_err(ApiError::from)).await?;
     Ok(ok(views::validated(&pipeline, &warnings)))
 }
 
-async fn plan(body: String) -> ApiResult {
+async fn plan(Query(scope): Query<Scope>, State(state): State<Shared>, body: String) -> ApiResult {
+    let body = customer_document(&state, &workspace(scope.workspace), body).await?;
     let text = blocking(move || crate::explain_yaml(&body).map_err(ApiError::from)).await?;
     let value: Value = serde_json::from_str(&text).map_err(|e| {
         ApiError::from(Diagnostic::invalid("explain", e.to_string()).with_code("PLAT-API-500"))
@@ -7422,13 +7443,7 @@ async fn register(
 ) -> ApiResult {
     let ws = workspace(scope.workspace);
     // A `ref` is read from the customer's registered sources; the document is stored as written.
-    let expanded = with_control_many(&state, {
-        let (ws, body) = (ws.clone(), body.clone());
-        move |c| crate::refs::expand(c, &ws, &body)
-    })
-    .await?;
-    crate::secret_scope::check(&ws, &expanded, &std::collections::BTreeMap::new())
-        .map_err(ApiError::from)?;
+    let expanded = customer_document(&state, &ws, body.clone()).await?;
     let pipeline =
         blocking(move || crate::validate_yaml(&expanded).map_err(ApiError::from)).await?;
     let registered = with_control(&state, move |c| {

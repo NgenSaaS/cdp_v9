@@ -252,6 +252,17 @@ fn a_pipeline_uses_the_customers_registered_source() {
     );
     assert!(status == 200 || status == 201, "{status} {body}");
 
+    // The builder checks a document before it is registered: a ref reads the customer's sources.
+    let doc = with_refs("orders", "warehouse", "{ table: orders }");
+    let (status, body) = call(&a, "POST", "/v1/validate?workspace=acme", Some(&doc));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "valid", "{body}");
+    let (status, body) = call(&a, "POST", "/v1/validate?workspace=globex", Some(&doc));
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["diagnostics"][0]["code"], "PLAT-DSRC-020", "{body}");
+    let (status, body) = call(&a, "POST", "/v1/plan?workspace=acme", Some(&doc));
+    assert_eq!(status, 200, "{body}");
+
     // A pipeline names it and adds its own table. It is stored as written, with the ref.
     let doc = with_refs("orders", "warehouse", "{ table: orders }");
     let (status, body) = call(&a, "POST", "/v1/pipelines?workspace=acme", Some(&doc));

@@ -618,7 +618,7 @@ const REVEAL_SECONDS = 60;
 const NAV = [
   ['WORKSPACE', [['Customers', '#/accounts', 'sources', 'admin'], ['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
   ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Data Contracts', '#/contracts', 'quality', 'viewer'], ['Groups', '#/groups', 'data', 'viewer'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
-  ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
+  ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Build a pipeline', '#/builder', 'pipes', 'engineer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
 function buildNav() {
@@ -1977,6 +1977,71 @@ async function connectView() {
     result);
 }
 
+// The pipeline builder (E36-7): a pipeline made from the customer's registered sources, no YAML typed.
+// It writes `ref:` for the source and the target, so the connection stays in the registry.
+async function builderView() {
+  const list = await get(ws('/v1/sources'));
+  const f = {
+    name: h('input', { 'aria-label': 'Pipeline name', placeholder: 'orders-copy' }),
+    source: h('select', { 'aria-label': 'Source' }, list.map((s) => h('option', { value: s.name }, s.name + ' (' + s.connector + ')'))),
+    from: h('input', { 'aria-label': 'Source table', placeholder: 'public.orders' }),
+    target: h('select', { 'aria-label': 'Target' }, list.map((s) => h('option', { value: s.name }, s.name + ' (' + s.connector + ')'))),
+    to: h('input', { 'aria-label': 'Target table', placeholder: 'public.orders_copy' }),
+    mode: h('select', { 'aria-label': 'Write mode' }, ['append', 'upsert', 'replace'].map((m) => h('option', { value: m }, m))),
+    keys: h('input', { 'aria-label': 'Key columns', placeholder: 'id, tenant_id' }),
+    cron: h('input', { 'aria-label': 'Schedule', placeholder: 'leave empty to run once, or */15 * * * *' }),
+  };
+  if (list.length > 1) f.target.selectedIndex = 1;
+  const yamlBox = h('pre', { id: 'builder-yaml', class: 'code' });
+  const message = h('div', { id: 'builder-msg' });
+  const quote = (v) => "'" + v.replace(/'/g, "''") + "'";
+  const compose = () => {
+    const name = f.name.value.trim();
+    const keys = f.keys.value.split(',').map((k) => k.trim()).filter(Boolean);
+    const cron = f.cron.value.trim();
+    const lines = ['apiVersion: platform/v2', 'kind: Pipeline', 'metadata: { name: ' + name + ' }', 'spec:',
+      '  lifecycle: ' + (cron ? 'scheduled' : 'one_time')];
+    if (cron) lines.push('  schedule: { cron: ' + quote(cron) + ' }');
+    lines.push('  source:', '    ref: ' + f.source.value, '    config: { table: ' + quote(f.from.value.trim()) + ' }',
+      '  sink:', '    ref: ' + f.target.value,
+      '    config: { table: ' + quote(f.to.value.trim()) + ', mode: ' + f.mode.value + (f.mode.value === 'upsert' ? ', keys: [' + keys.join(', ') + ']' : '') + ' }');
+    return lines.join('\n') + '\n';
+  };
+  const problem = () => {
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(f.name.value.trim())) return 'Name: lower-case letters, digits, - or _.';
+    if (!f.from.value.trim() || !f.to.value.trim()) return 'Name the source table and the target table.';
+    if (f.mode.value === 'upsert' && !f.keys.value.trim()) return 'Upsert needs the key columns.';
+    return null;
+  };
+  const refresh = () => { yamlBox.textContent = compose(); };
+  Object.values(f).forEach((el) => { el.addEventListener('input', refresh); el.addEventListener('change', refresh); });
+  const say = (cls, text) => message.replaceChildren(h('div', { class: cls }, text));
+  const validate = h('button', { id: 'builder-validate', onclick: async () => {
+    const bad = problem(); if (bad) { say('error', bad); return; }
+    try {
+      const r = await post(ws('/v1/validate'), compose());
+      say('ok', 'Valid · ' + r.lifecycle + (r.warnings.length ? ' · ' + r.warnings.map((w) => w.message).join('; ') : ''));
+    } catch (e) { say('error', e.message); }
+  } }, 'Validate');
+  const register = h('button', { id: 'builder-register', class: 'primary', onclick: async () => {
+    const bad = problem(); if (bad) { say('error', bad); return; }
+    try {
+      await post(ws('/v1/pipelines'), compose());
+      location.hash = '#/pipelines/' + encodeURIComponent(WORKSPACE === 'default' ? f.name.value.trim() : WORKSPACE + '/' + f.name.value.trim());
+    } catch (e) { say('error', e.message); }
+  } }, 'Register pipeline');
+  const row = (label, el, hint) => h('div', { class: 'row' }, h('b', {}, label), el, hint ? h('span', { class: 'mute' }, hint) : null);
+  refresh();
+  view.replaceChildren(h('h1', {}, 'Build a pipeline'),
+    h('p', { class: 'lead' }, 'Working in customer ' + WORKSPACE + '. Pick the registered source and target and name the tables; the connection stays in the source registry.'),
+    list.length ? h('div', {},
+      h('div', { class: 'pn' }, h('h3', {}, '1 · Name'), h('div', { class: 'pb' }, row('Pipeline', f.name), row('Schedule', f.cron, 'cron; empty runs once'))),
+      h('div', { class: 'pn' }, h('h3', {}, '2 · From'), h('div', { class: 'pb' }, row('Source', f.source), row('Table', f.from))),
+      h('div', { class: 'pn' }, h('h3', {}, '3 · To'), h('div', { class: 'pb' }, row('Target', f.target), row('Table', f.to), row('Mode', f.mode), row('Keys', f.keys, 'for upsert'))),
+      h('div', { class: 'pn' }, h('h3', {}, 'The pipeline'), h('div', { class: 'pb' }, yamlBox, h('div', { class: 'row' }, validate, register), message)))
+      : h('div', { class: 'empty' }, 'This customer has no data sources yet. ', h('a', { href: '#/connect' }, 'Connect one first.')));
+}
+
 async function sourcesView() {
   const [list, health] = await Promise.all([get(ws('/v1/sources')), get(ws('/v1/sources/health'))]);
   const byName = {};
@@ -3115,7 +3180,7 @@ async function route() {
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('?')[0].split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'contracts' ? '#/contracts' : parts[0] === 'groups' ? '#/groups' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'accounts' ? '#/accounts' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' || parts[0] === 'builder' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'contracts' ? '#/contracts' : parts[0] === 'groups' ? '#/groups' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'accounts' ? '#/accounts' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   approvalsBadge();
   loading();
@@ -3135,6 +3200,7 @@ async function route() {
     else if (parts[0] === 'customers') { crumbs(['Workspace', '#/'], ['Customer Explorer']); await customersView(); }
     else if (parts[0] === 'accounts') { crumbs(['Workspace', '#/'], ['Customers']); await accountsView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
+    else if (parts[0] === 'builder') { crumbs(['Data', '#/pipelines'], ['Pipelines', '#/pipelines'], ['Build']); await builderView(); }
     else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
     else if (parts[0] === 'ingestion') { crumbs(['Data management', '#/sources'], ['Data Ingestion']); await ingestionView(parts[1]); }
