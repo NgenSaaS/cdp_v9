@@ -14,6 +14,7 @@ fn serve(url: &str, schema: &str, strict: bool) -> (Child, String) {
         .env("CDP_CONTROL_URL", url)
         .env("CDP_CONTROL_SCHEMA", schema)
         .env("CDP_API_TOKEN", "t0ken")
+        .env("CDP_CUSTOMER_ENV_ALLOW", "CDP_SECRET_*,CDP_IT_*")
         .stderr(Stdio::piped());
     if strict {
         command.env("CDP_REQUIRE_SECOND_APPROVER", "1");

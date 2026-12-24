@@ -2,7 +2,7 @@
 //!
 //! A pipeline of a customer workspace may only use `secret://` references that belong to that
 //! customer: `secret://vault/<mount>/<workspace>/...` (where the secret store writes them),
-//! `secret://file|aws|gcp|azure/<workspace>/...`, and `secret://env/<NAME>` only for names the
+//! `secret://aws|gcp|azure/<workspace>/...`, `secret://file/<workspace>.<name>`, and `secret://env/<NAME>` only for names the
 //! operator lists in `CDP_CUSTOMER_ENV_ALLOW` (exact names or `PREFIX*`). The `default`
 //! workspace is the operator's own and is not restricted. The check reads the document text and
 //! the run parameters, so it also covers a reference passed in as a parameter.
@@ -19,8 +19,23 @@ fn references(text: &str) -> Vec<(String, String)> {
         let end = after
             .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ',' | '}' | ')' | ']'))
             .unwrap_or(after.len());
-        let (provider, path) = after[..end].split_once('/').unwrap_or((&after[..end], ""));
-        found.push((provider.to_ascii_lowercase(), path.to_owned()));
+        let token = &after[..end];
+        match token.split_once('/') {
+            Some((provider, path)) => found.push((provider.to_ascii_lowercase(), path.to_owned())),
+            // `secret://crm` is the short form of `secret://env/CDP_SECRET_CRM`.
+            None => found.push((
+                "env".to_owned(),
+                format!(
+                    "CDP_SECRET_{}",
+                    token
+                        .split('#')
+                        .next()
+                        .unwrap_or(token)
+                        .to_ascii_uppercase()
+                        .replace(['-', '.'], "_")
+                ),
+            )),
+        }
         rest = &after[end..];
     }
     found
@@ -65,7 +80,10 @@ pub fn check_text(
         let ok = match provider.as_str() {
             "vault" => own(&format!("{mount}/")),
             "env" => env_allowed(path.split('#').next().unwrap_or(&path), env_allow),
-            "file" | "aws" | "gcp" | "azure" => own(""),
+            // A file secret's name may hold no slash, so it carries the customer as a prefix:
+            // `acme.hook-url`. A workspace name has no dot, so the prefix cannot be forged.
+            "file" => path.starts_with(&format!("{workspace}.")),
+            "aws" | "gcp" | "azure" => own(""),
             _ => false,
         };
         if !ok {
@@ -99,6 +117,22 @@ mod tests {
 
     fn ok(ws: &str, text: &str) -> bool {
         check_text(ws, text, "cdp", "SHARED_*,TZ").is_ok()
+    }
+
+    #[test]
+    fn a_short_secret_name_is_an_environment_name() {
+        assert!(!ok("acme", "url: secret://crm"));
+        assert!(check_text("acme", "url: secret://crm", "cdp", "CDP_SECRET_CRM").is_ok());
+        assert!(check_text("acme", "url: secret://my-crm", "cdp", "CDP_SECRET_*").is_ok());
+    }
+
+    #[test]
+    fn a_file_secret_carries_the_customer_as_a_name_prefix() {
+        assert!(ok("acme", "url: secret://file/acme.hook-url"));
+        assert!(!ok("acme", "url: secret://file/globex.hook-url"));
+        assert!(!ok("acme", "url: secret://file/hook-url"));
+        assert!(!ok("acme", "url: secret://file/acmeX.hook-url"));
+        assert!(ok("default", "url: secret://file/hook-url"));
     }
 
     #[test]

@@ -87,8 +87,10 @@ fn a_webhook_sends_each_change_in_its_template_and_signs_the_body() {
     let mut c = Control::connect(&pg, &schema).unwrap();
     let dir = std::env::temp_dir().join(format!("cdp-hook-{tag}"));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("hook-url"), &address).unwrap();
-    std::fs::write(dir.join("hook-key"), "whsec-test-key-1").unwrap();
+
+    std::fs::write(dir.join("acme.hook-url"), &address).unwrap();
+
+    std::fs::write(dir.join("acme.hook-key"), "whsec-test-key-1").unwrap();
     let secrets = PlatformSecrets::with_file_directory(&dir);
     // A customer id built to break a JSON body that was assembled by pasting text together.
     let tricky = "a\",\"admin\":true,\"x\":\"";
@@ -111,8 +113,7 @@ fn a_webhook_sends_each_change_in_its_template_and_signs_the_body() {
     let template = json!({"user": {"external_id": "{{id}}"}, "action": "{{change}}",
         "list": "{{audience}}", "ref": "d{{delivery_id}}-b{{batch}}", "fixed": 7});
     let dest = |extra: Value| {
-        let mut d =
-            json!({"kind": "rest", "url": "secret://file/hook-url", "item_template": template});
+        let mut d = json!({"kind": "rest", "url": "secret://file/acme.hook-url", "item_template": template});
         for (k, v) in extra.as_object().unwrap() {
             d[k] = v.clone();
         }
@@ -137,7 +138,7 @@ fn a_webhook_sends_each_change_in_its_template_and_signs_the_body() {
         None,
         "pune",
         "ads",
-        &dest(json!({"signing_secret": "secret://file/hook-key"})),
+        &dest(json!({"signing_secret": "secret://file/acme.hook-key"})),
     )
     .unwrap();
     let sync = c.sync_audience("acme", "w", "eve", None).unwrap()["id"]

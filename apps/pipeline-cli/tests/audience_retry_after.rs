@@ -82,7 +82,7 @@ fn a_retry_after_is_waited_for_and_without_one_the_backoff_applies() {
         ("down", server(500, None)),
         ("odd", server(503, Some("Retry-After: soon"))),
     ] {
-        std::fs::write(dir.join(name), value).unwrap();
+        std::fs::write(dir.join(format!("acme.{name}")), value).unwrap();
     }
     let secrets = PlatformSecrets::with_file_directory(&dir);
 
@@ -95,7 +95,7 @@ fn a_retry_after_is_waited_for_and_without_one_the_backoff_applies() {
             None,
             "pune",
             "ads",
-            &json!({"kind": "rest", "url": format!("secret://file/{name}"), "max_attempts": 3,
+            &json!({"kind": "rest", "url": format!("secret://file/acme.{name}"), "max_attempts": 3,
                 "retry_base_seconds": 5, "retry_max_seconds": 8}),
         )
         .unwrap();

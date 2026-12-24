@@ -27,6 +27,7 @@ fn serve(url: &str, schema: &str) -> (Child, String) {
         .env("CDP_CONTROL_URL", url)
         .env("CDP_CONTROL_SCHEMA", schema)
         .env("CDP_API_TOKEN", "t0ken")
+        .env("CDP_CUSTOMER_ENV_ALLOW", "CDP_SECRET_*,CDP_IT_*")
         .env("CDP_SOURCE_FILE_ROOT", std::env::temp_dir())
         .env("CDP_SECRET_CRM", url)
         .env("CDP_SECRET_DEAD", "postgres://nobody@127.0.0.1:1/none")
