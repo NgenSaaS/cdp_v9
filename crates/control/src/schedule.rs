@@ -75,7 +75,10 @@ fn misfire(text: &str) -> Misfire {
 
 impl Control {
     /// Queues every fire time due by `now`. Only one scheduler acts at a
-    /// time; the others return with `leader: false`.
+    /// time; the others return with `leader: false`. A suspended customer's
+    /// schedules are left alone, so nothing piles up while it is suspended;
+    /// when it is active again the schedule's misfire policy decides what
+    /// the missed fire times become.
     ///
     /// # Errors
     /// Returns a database or schedule diagnostic; nothing is half-applied.
@@ -106,6 +109,8 @@ impl Control {
                             s.max_attempts, s.next_fire_at, p.version
                      FROM {s}.schedules s JOIN {s}.pipelines p ON p.name = s.pipeline
                      WHERE s.enabled AND s.next_fire_at <= $1
+                       AND NOT EXISTS (SELECT 1 FROM {s}.customer_accounts a
+                                       WHERE a.id = p.workspace AND a.status <> 'active')
                      ORDER BY s.pipeline FOR UPDATE OF s"
                 ),
                 &[&now],
