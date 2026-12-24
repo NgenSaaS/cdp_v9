@@ -7750,6 +7750,19 @@
         }
       }
     },
+    "/v1/accounts/{id}/limits": {
+      "put": {
+        "summary": "Set how many runs the customer may have going at once (max_concurrent_runs; null is no limit)",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
     "/v1/accounts/{id}/suspend": {
       "post": {
         "summary": "Suspend an account: requests naming its workspace are refused until it is resumed",
