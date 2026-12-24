@@ -202,4 +202,9 @@ Before `CDP_CUSTOMER_ACCOUNTS=required`, a workspace needed no account. To turn 
 
 The connect page now has forms for a REST API (endpoint, where the records sit, and a key or token that must be a `secret://` reference), a Delta table (a path), S3 object files (a path and csv, json or parquet) and ODBC (a table). Anything else a connector accepts, such as `max_pages`, pagination or a `query`, goes into the extra-settings JSON box. A key typed in plainly is refused. A `s3://` path is saved but the test does not read the bucket; check it with a dry run.
 
+
+### File folders and a database on the host (compose and Helm)
+
+The compose file sets `CDP_SOURCE_FILE_ROOT=/data`, so a CSV placed in the data folder next to the compose file (or `CDP_DATA_DIR`) is read with `"path": "/data/people.csv"` and no other setting. Audience files are written under `/work/audience-files`. A database running on the same machine as compose is reached at `host.docker.internal` (for example `mysql://...@host.docker.internal:3306/db` in a secret). In Helm, set `fileRoots.source` and `fileRoots.audience` and mount a volume at that path (`worker.extraVolumes` and `extraVolumeMounts`); they are empty by default.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

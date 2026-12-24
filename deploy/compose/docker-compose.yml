@@ -21,9 +21,16 @@ x-platform: &platform
     # TLS to the database is verified against the CA made by `certificates`.
     CDP_PG_CA_FILE: /certs/ca.crt
     CDP_EVIDENCE_DIR: /work/evidence
+    # CSV, JSON and Parquet sources are read from the mounted data folder (./data, or
+    # CDP_DATA_DIR) as /data/<file>; audience file deliveries are written under /work.
+    CDP_SOURCE_FILE_ROOT: /data
+    CDP_AUDIENCE_FILE_ROOT: /work/audience-files
     CDP_LOG_FORMAT: ${CDP_LOG_FORMAT:-json}
     CDP_OPENLINEAGE_URL: ${CDP_OPENLINEAGE_URL:-}
     OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  # A database on the machine that runs compose is reached as host.docker.internal.
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   volumes:
     - certificates:/certs:ro
     - work:/work
