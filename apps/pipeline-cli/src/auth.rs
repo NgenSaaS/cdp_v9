@@ -148,6 +148,46 @@ pub struct Principal {
     pub workspace: Option<String>,
     /// Set for a write key limited to some event types; empty means any.
     pub kinds: Vec<String>,
+    /// The customers this caller may work in (E36-5); `None` means every customer (a platform
+    /// admin, or a deployment that does not limit users by customer).
+    pub customers: Option<Vec<String>>,
+}
+
+impl Principal {
+    /// Whether the caller may work in this customer's workspace.
+    #[must_use]
+    pub fn may_use(&self, workspace: &str) -> bool {
+        if let Some(own) = &self.workspace
+            && own != workspace
+        {
+            return false;
+        }
+        self.customers
+            .as_ref()
+            .is_none_or(|list| list.iter().any(|c| c == workspace))
+    }
+}
+
+/// The customers a token's claim grants: `*` (or no setting) is every customer.
+fn customers_from(claims: &Value, name: Option<&str>) -> Option<Vec<String>> {
+    let name = name.filter(|n| !n.is_empty())?;
+    let claim = name
+        .split('.')
+        .try_fold(claims, |value, key| value.get(key));
+    let values: Vec<String> = match claim {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        Some(Value::String(text)) => text.split_whitespace().map(str::to_owned).collect(),
+        _ => Vec::new(),
+    };
+    if values.iter().any(|v| v == "*") {
+        None
+    } else {
+        Some(values)
+    }
 }
 
 /// How OIDC access tokens are checked.
@@ -472,6 +512,10 @@ impl Oidc {
             role,
             workspace: None,
             kinds: Vec::new(),
+            customers: customers_from(
+                &claims,
+                std::env::var("CDP_OIDC_CUSTOMERS_CLAIM").ok().as_deref(),
+            ),
         })
     }
 
@@ -603,5 +647,47 @@ mod tests {
         assert!(check_url("http://localhost/realms/x").is_ok());
         assert!(check_url("http://localhost.evil.com").is_err());
         assert!(check_url("http://idp.example.com").is_err());
+    }
+}
+
+#[cfg(test)]
+mod customer_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn caller(workspace: Option<&str>, customers: Option<&[&str]>) -> Principal {
+        Principal {
+            subject: "u".into(),
+            role: Role::Engineer,
+            workspace: workspace.map(str::to_owned),
+            kinds: Vec::new(),
+            customers: customers.map(|c| c.iter().map(|s| (*s).to_owned()).collect()),
+        }
+    }
+
+    #[test]
+    fn a_caller_works_only_in_its_customers() {
+        assert!(caller(None, None).may_use("anything"));
+        assert!(caller(None, Some(&["acme", "globex"])).may_use("acme"));
+        assert!(!caller(None, Some(&["acme"])).may_use("globex"));
+        assert!(!caller(None, Some(&[])).may_use("default"));
+        // A write key's own workspace is the only one it may name.
+        assert!(caller(Some("acme"), None).may_use("acme"));
+        assert!(!caller(Some("acme"), None).may_use("globex"));
+    }
+
+    #[test]
+    fn the_customers_claim_is_read_as_a_list_or_a_string() {
+        let claims = json!({"cdp": {"customers": ["acme", "globex"]}, "one": "acme", "all": ["*"]});
+        let get = |name| customers_from(&claims, Some(name));
+        assert_eq!(
+            get("cdp.customers"),
+            Some(vec!["acme".into(), "globex".into()])
+        );
+        assert_eq!(get("one"), Some(vec!["acme".into()]));
+        assert_eq!(get("all"), None);
+        // A claim that is missing grants nothing; no setting does not limit.
+        assert_eq!(get("missing"), Some(Vec::<String>::new()));
+        assert_eq!(customers_from(&claims, None), None);
     }
 }
