@@ -1897,14 +1897,14 @@ const CONNECT_KINDS = [
   { id: 'mysql', label: 'MySQL', key: 'table', target: 'Table', placeholder: 'customers', hint: 'in the database the secret names' },
   { id: 'sqlserver', label: 'SQL Server', key: 'table', target: 'Table', placeholder: 'dbo.customers', hint: 'schema.table' },
   { id: 'sftp', label: 'SFTP files', key: 'path', target: 'Path', placeholder: '/drop/customers_*.csv', hint: 'a file or a pattern on the server', file: true },
-  // These are saved and shown, but the platform has no connection test for them yet: check one
-  // with a dry run of its pipeline.
-  { id: 'kafka', label: 'Kafka topic', key: 'topic', target: 'Topic', placeholder: 'customer-events', hint: 'the topic to read', untested: true },
-  { id: 'nats', label: 'NATS JetStream', key: 'stream', target: 'Stream', placeholder: 'CUSTOMERS', hint: 'the stream to read', untested: true },
+  // The REST API wizard has no form for its settings yet, so it is saved without a test: register
+  // one through the API (PUT /v1/sources/{name}), which can be tested.
+  { id: 'kafka', label: 'Kafka topic', key: 'topic', target: 'Topic', placeholder: 'customer-events', hint: 'the topic to read' },
+  { id: 'nats', label: 'NATS JetStream', key: 'stream', target: 'Stream', placeholder: 'CUSTOMERS', hint: 'the stream to read' },
   { id: 'api', label: 'REST API (JSON)', key: null, target: null, hint: '', untested: true },
-  { id: 'csv', label: 'CSV files', key: 'path', target: 'Path', placeholder: '/data/customers.csv or s3://bucket/customers/*.csv', hint: 'a path the worker can read, or an object-store URL', untested: true, noSecret: true },
-  { id: 'json', label: 'JSON files', key: 'path', target: 'Path', placeholder: '/data/customers.json or s3://bucket/customers/*.json', hint: 'a path the worker can read, or an object-store URL', untested: true, noSecret: true },
-  { id: 'parquet', label: 'Parquet files', key: 'path', target: 'Path', placeholder: '/data/customers.parquet or s3://bucket/customers/', hint: 'a path the worker can read, or an object-store URL', untested: true, noSecret: true },
+  { id: 'csv', label: 'CSV files', key: 'path', target: 'Path', placeholder: '/data/customers.csv or s3://bucket/customers/*.csv', hint: 'a path the worker can read, or an object-store URL', noSecret: true },
+  { id: 'json', label: 'JSON files', key: 'path', target: 'Path', placeholder: '/data/customers.json or s3://bucket/customers/*.json', hint: 'a path the worker can read, or an object-store URL', noSecret: true },
+  { id: 'parquet', label: 'Parquet files', key: 'path', target: 'Path', placeholder: '/data/customers.parquet or s3://bucket/customers/', hint: 'a path the worker can read, or an object-store URL', noSecret: true },
 ];
 
 // The connection wizard (E18-5): details, then the connection (secret
@@ -1970,7 +1970,7 @@ async function connectView() {
   } }, 'Connect and test');
   const row = (label, el, hint) => h('div', { class: 'row' }, h('b', {}, label), el, hint ? h('span', { class: 'mute' }, hint) : null);
   view.replaceChildren(h('h1', {}, 'Connect a data source'),
-    h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. PostgreSQL, MySQL, SQL Server and SFTP files can be tested here; Kafka, NATS, REST API and CSV, JSON or Parquet files are saved without a test. Other connectors are registered through the API (PUT /v1/sources/{name}).'),
+    h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. PostgreSQL, MySQL, SQL Server, SFTP, Kafka, NATS and CSV, JSON or Parquet files can be tested here; a REST API source is saved without a test from this page (register it with PUT /v1/sources/{name}, which can be tested). Other connectors are registered through the API (PUT /v1/sources/{name}).'),
     h('div', { class: 'pn' }, h('h3', {}, '1 · Details'), h('div', { class: 'pb' }, row('Name', f.name, 'lower-case, no spaces'), row('Description', f.description), row('Owner', f.owner))),
     h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Connector', connector), secretRow, tableRow, formatRow, hostRow)),
     h('div', { class: 'pn' }, h('h3', {}, '3 · Test'), h('div', { class: 'pb' }, h('div', { class: 'row' }, save), message)),

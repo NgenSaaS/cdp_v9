@@ -8,7 +8,7 @@
 //!
 //! `PostgreSQL`, `MySQL`, SQL Server and SFTP sources are tested and discovered (SFTP
 //! lists the files and reads the first one's header); local file sources are checked
-//! for their path. Other connectors answer `PLAT-DSRC-100` until theirs is
+//! for their path; Kafka, NATS and REST sources are read once (E35-3). Other connectors answer `PLAT-DSRC-100` until theirs is
 //! written.
 use connectors::secrets::PlatformSecrets;
 use control::sources::Source;
@@ -151,6 +151,65 @@ fn sftp_checks(source: &Source, secrets: &PlatformSecrets, run: Run<'_>) {
     );
 }
 
+/// Reads the least a Kafka topic, a NATS stream or a REST endpoint can be asked for, to show that
+/// it is reachable, the credentials are accepted and the data can be read (E35-3).
+fn probe_stream(connector: &str, config: &Value) -> Result<String, Diagnostic> {
+    let mut config = config.clone();
+    let Some(object) = config.as_object_mut() else {
+        return Err(failure(
+            "PLAT-DSRC-101",
+            "the source's config is not an object",
+            "register it again as a JSON object",
+        ));
+    };
+    match connector {
+        #[cfg(feature = "kafka")]
+        "kafka" => {
+            object.insert("start".into(), json!("new"));
+            object.insert("max_messages".into(), json!(1));
+            let fetched = connectors::kafka_io::fetch_rows(&config)?;
+            Ok(format!(
+                "topic readable; the newest offset is {}",
+                fetched.end - 1
+            ))
+        }
+        #[cfg(feature = "nats")]
+        "nats" => {
+            object.insert("start".into(), json!("new"));
+            object.insert("max_messages".into(), json!(1));
+            let fetched = connectors::nats_io::fetch_rows(&config)?;
+            Ok(format!(
+                "stream readable; its last sequence is {}",
+                fetched.end
+            ))
+        }
+        "api" => {
+            // One page is enough: a second one is not asked for.
+            object.insert("max_pages".into(), json!(1));
+            match connectors::api_io::fetch(&config) {
+                Ok(staged) => {
+                    let note = format!(
+                        "{} record(s) in {} request(s)",
+                        staged.rows, staged.requests
+                    );
+                    let _ = std::fs::remove_file(&staged.path);
+                    Ok(note)
+                }
+                // More pages exist than the one asked for: the endpoint answered.
+                Err(e) if e.code == "PLAT-API-005" => {
+                    Ok("the first page was read; more pages follow".into())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        other => Err(failure(
+            "PLAT-DSRC-100",
+            format!("this build has no {other} support for a connection test"),
+            "build pipeline-cli with the kafka and nats features (the container image has them)",
+        )),
+    }
+}
+
 /// Runs the connection test for `source`.
 #[must_use]
 pub fn test(source: &Source, secrets: &PlatformSecrets) -> Value {
@@ -191,6 +250,11 @@ pub fn test(source: &Source, secrets: &PlatformSecrets) -> Value {
         "mysql" => mysql_checks(source, secrets, &mut run),
         "sqlserver" => sqlserver_checks(source, secrets, &mut run),
         "sftp" => sftp_checks(source, secrets, &mut run),
+        "kafka" | "nats" | "api" => run(
+            "read",
+            crate::event_streams::resolve(&source.config, secrets)
+                .and_then(|config| probe_stream(&source.connector, &config)),
+        ),
         "csv" | "json" | "parquet" => run(
             "read",
             config_text(&source.config, "path", secrets).and_then(|path| {
