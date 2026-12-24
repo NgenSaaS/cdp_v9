@@ -192,6 +192,7 @@ fn keep_quarantined_rows(
 }
 
 /// Runs one job with a heartbeat thread keeping its lease.
+#[allow(clippy::too_many_lines)] // claim, run, heartbeat and report in one place
 fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOptions) -> Outcome {
     let version = match control.version(&job.pipeline, job.version) {
         Ok(version) => version,
@@ -201,6 +202,16 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
             };
         }
     };
+    // A customer's job may only use that customer's secrets, whatever was registered.
+    if let Err(error) = crate::secret_scope::check(
+        control::key_workspace(&job.pipeline),
+        &version.yaml,
+        &job.parameters,
+    ) {
+        return Outcome::Failed {
+            error: error.to_string(),
+        };
+    }
     let done = Arc::new(AtomicBool::new(false));
     let heartbeat = {
         let (db, done, id, job_id, lease) = (

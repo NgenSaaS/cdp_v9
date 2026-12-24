@@ -615,6 +615,9 @@ fn register(file: &std::path::Path, overlay: Option<&std::path::Path>, db: &DbAr
     let pipeline = checked_with_overlay(&input, overlay, json);
     let name = pipeline.metadata.name.as_str().to_owned();
     let workspace = db.workspace();
+    if let Err(error) = pipeline_cli::secret_scope::check(&workspace, &input, &Default::default()) {
+        fail(vec![error], json);
+    }
     match audited(
         &mut db.connect_or_fail(json),
         "pipeline.register",

@@ -166,6 +166,7 @@ pub mod notify;
 pub mod openlineage;
 pub mod product;
 mod run;
+pub mod secret_scope;
 pub mod sources;
 pub mod streaming;
 pub mod telemetry;
