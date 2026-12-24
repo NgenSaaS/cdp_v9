@@ -217,4 +217,9 @@ The compose file sets `CDP_SOURCE_FILE_ROOT=/data`, so a CSV placed in the data 
 
 While a customer is suspended its scheduled pipelines are not queued at all, and runs already queued wait. When the customer is made active again, each schedule follows its misfire policy for the fire times it missed: `run_once` (the default) queues one run, `catch_up` queues every missed one, `skip` queues none.
 
+
+### Fair use of the workers between customers
+
+When several customers have runs waiting, a free worker takes the next run of the customer with the fewest runs going now; inside one customer the oldest fire time goes first. The run limit (above) is still the way to cap a customer. This ordering is not weighted and not measured on large queues.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

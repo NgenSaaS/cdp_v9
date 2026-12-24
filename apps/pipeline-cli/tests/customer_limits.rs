@@ -114,3 +114,49 @@ fn the_scheduler_leaves_a_suspended_customers_schedules_alone() {
         tick.queued
     );
 }
+
+#[test]
+fn a_customer_with_many_queued_runs_does_not_take_every_worker() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_fair_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    for id in ["acme", "globex"] {
+        c.create_account(id, id, "test").unwrap();
+    }
+    let start = Utc::now() - chrono::Duration::minutes(10);
+    // acme queued four runs first; globex queued one later.
+    for (i, (ws, name)) in [
+        ("acme", "a1"),
+        ("acme", "a2"),
+        ("acme", "a3"),
+        ("acme", "a4"),
+        ("globex", "g1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let yaml = doc(name);
+        let pipeline = validate_yaml(&yaml).unwrap_or_else(|e| panic!("{e:?}"));
+        let at = start + chrono::Duration::seconds(i64::try_from(i).unwrap());
+        c.register_in(ws, &pipeline, &yaml, at, None).unwrap();
+        c.trigger(&control::pipeline_key(ws, name), at).unwrap();
+    }
+    let first = c.claim("w1", 60).unwrap().expect("a run");
+    assert_eq!(first.pipeline, "acme/a1", "the oldest run goes first");
+    let second = c.claim("w2", 60).unwrap().expect("a run");
+    assert_eq!(
+        second.pipeline, "globex/g1",
+        "globex has nothing running, so it goes before acme's second run"
+    );
+    let third = c.claim("w3", 60).unwrap().expect("a run");
+    assert_eq!(third.pipeline, "acme/a2");
+}
