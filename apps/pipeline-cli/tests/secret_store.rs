@@ -144,9 +144,9 @@ path "cdp/metadata/*" { capabilities = ["read", "list", "delete"] }"#,
     assert_eq!(status, 200, "{text}");
     assert!(!text.contains("Zx9-not-a-real-secret"), "{text}");
     let answer: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(answer["data"]["version"], 1, "{text}");
+    assert_eq!(answer["version"], 1, "{text}");
     assert_eq!(
-        answer["data"]["references"]["url"], "secret://vault/cdp/acme/orders-db#url",
+        answer["references"]["url"], "secret://vault/cdp/acme/orders-db#url",
         "{text}"
     );
     // A second write is a new version.
