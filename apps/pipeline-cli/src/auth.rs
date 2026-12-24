@@ -109,6 +109,8 @@ pub enum Permission {
     Tune,
     /// Create, list, suspend, resume and archive customer accounts (E36-1). Platform level.
     Accounts,
+    /// Set, list and delete a customer's secrets in the secret store; a value is never read back.
+    Secrets,
 }
 
 impl Permission {
@@ -121,9 +123,11 @@ impl Permission {
             Self::Metrics => Some(Role::Scraper),
             Self::Read => Some(Role::Viewer),
             Self::Operate => Some(Role::Operator),
-            Self::Register | Self::CustomerWrite | Self::SourceManage | Self::SegmentPublish => {
-                Some(Role::Engineer)
-            }
+            Self::Register
+            | Self::CustomerWrite
+            | Self::SourceManage
+            | Self::SegmentPublish
+            | Self::Secrets => Some(Role::Engineer),
             Self::Audit
             | Self::RevealPii
             | Self::Export
@@ -509,6 +513,7 @@ mod tests {
         // The customer-data matrix (E17-3): who may do what.
         for (permission, least) in [
             (Permission::CustomerWrite, Role::Engineer),
+            (Permission::Secrets, Role::Engineer),
             (Permission::SegmentPublish, Role::Engineer),
             (Permission::RevealPii, Role::Admin),
             (Permission::Export, Role::Admin),

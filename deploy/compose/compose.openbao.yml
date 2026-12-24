@@ -1,0 +1,76 @@
+# The platform's secret store: OpenBao (E35-1, E36-3). Add it to the stack with
+#   docker compose -f docker-compose.yml -f compose.openbao.yml up -d
+# NOT YET RUN by the project's CI: the first start is also the first test. See docs/operations/SECRETS.md.
+#
+# Before the first start, make the unseal key (32 random bytes, base64) and keep a copy off this host:
+#   mkdir -p secrets && head -c 32 /dev/urandom | base64 > secrets/openbao_unseal_key
+services:
+  openbao:
+    image: ${OPENBAO_IMAGE:-openbao/openbao:2.6.6}
+    restart: unless-stopped
+    command: ["server", "-config=/openbao/config/config.hcl"]
+    cap_add: [IPC_LOCK]
+    volumes:
+      - ../openbao/config.hcl:/openbao/config/config.hcl:ro
+      - ./secrets/openbao_unseal_key:/run/secrets/openbao_unseal_key:ro
+      - openbao-data:/openbao/data
+      - openbao-logs:/openbao/logs
+    healthcheck:
+      test: ["CMD-SHELL", "bao status -address=http://127.0.0.1:8200 || [ $$? -eq 2 ]"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Runs once: initialises OpenBao, mounts KV v2 at "cdp", writes the policies and the two tokens.
+  openbao-bootstrap:
+    image: curlimages/curl:8.11.1
+    depends_on:
+      openbao: { condition: service_healthy }
+    user: "0"
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+    environment:
+      BAO_ADDR: http://openbao:8200
+      SECRETS_DIR: /secrets
+    volumes:
+      - ../openbao/bootstrap.sh:/bootstrap.sh:ro
+      - openbao-tokens:/secrets
+    restart: "no"
+
+  # The platform reads and writes through the two tokens the bootstrap made.
+  api:
+    environment:
+      VAULT_ADDR: http://openbao:8200
+      VAULT_TOKEN_FILE: /secrets/cdp_secrets_read_token
+      CDP_SECRETS_WRITE_TOKEN_FILE: /secrets/cdp_secrets_write_token
+      VAULT_ALLOW_HTTP: "1" # plain HTTP to the secret store, inside the compose network only
+    volumes:
+      - openbao-tokens:/secrets:ro
+    depends_on:
+      openbao-bootstrap: { condition: service_completed_successfully }
+
+  scheduler:
+    environment:
+      VAULT_ADDR: http://openbao:8200
+      VAULT_TOKEN_FILE: /secrets/cdp_secrets_read_token
+      CDP_SECRETS_WRITE_TOKEN_FILE: /secrets/cdp_secrets_write_token
+      VAULT_ALLOW_HTTP: "1" # plain HTTP to the secret store, inside the compose network only
+    volumes:
+      - openbao-tokens:/secrets:ro
+    depends_on:
+      openbao-bootstrap: { condition: service_completed_successfully }
+
+  worker:
+    environment:
+      VAULT_ADDR: http://openbao:8200
+      VAULT_TOKEN_FILE: /secrets/cdp_secrets_read_token
+      CDP_SECRETS_WRITE_TOKEN_FILE: /secrets/cdp_secrets_write_token
+      VAULT_ALLOW_HTTP: "1" # plain HTTP to the secret store, inside the compose network only
+    volumes:
+      - openbao-tokens:/secrets:ro
+    depends_on:
+      openbao-bootstrap: { condition: service_completed_successfully }
+
+volumes:
+  openbao-data:
+  openbao-logs:
+  openbao-tokens:

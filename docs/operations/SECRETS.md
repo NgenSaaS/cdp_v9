@@ -76,3 +76,29 @@ Error messages give the HTTP status only, never the cloud's response body, becau
 ## Rotation
 
 Credentials and tokens are cached for at most their lifetime, minus five minutes. A secret is read when a run connects, so a rotated database password takes effect from the next run.
+
+## A customer's secrets in OpenBao (or Vault)
+
+A platform admin or engineer can set a customer's secrets from the API (the console form follows in E36-6) without editing `.env` or restarting anything. The platform stores them in `OpenBao`, an open-source (MPL-2.0) fork of Vault that speaks the same API, and a pipeline reads them through the `secret://vault/...` references it already understands.
+
+| Call | What it does |
+|---|---|
+| `PUT /v1/secrets/{name}?workspace=acme` | Writes a new version. Body `{"value": "..."}` (stored as the field `value`) or `{"fields": {"url": "...", "user": "..."}}`. The answer holds the references to use, for example `secret://vault/cdp/acme/orders-db#url`, never the value. |
+| `GET /v1/secrets?workspace=acme` | The customer's secrets: name, version, time and reference. Never a value. |
+| `DELETE /v1/secrets/{name}?workspace=acme` | Deletes the secret and every version. |
+
+All three need the engineer role and are audited (`secret.put`, `secret.delete`) with the name and version only. A name is 1 to 64 lower-case letters, digits, `-`, `_` or `.`; a secret has up to 20 fields of up to 64 KB each.
+
+**Two tokens, so the API cannot read a value back.** The API writes with `CDP_SECRETS_WRITE_TOKEN` (or `CDP_SECRETS_WRITE_TOKEN_FILE`), whose policy may create, update, delete and list but not read. Pipelines and workers read with `VAULT_TOKEN` (or `VAULT_TOKEN_FILE`), whose policy may only read. Both use `VAULT_ADDR`, and optionally `VAULT_NAMESPACE` and `VAULT_CACERT`. `CDP_SECRETS_MOUNT` names the KV v2 mount (default `cdp`). Without `VAULT_ADDR` the routes answer 501 `PLAT-SECRET-011`. The store must be https unless it is on this machine, or `VAULT_ALLOW_HTTP=1` allows plain http to the secret store only (not to any other connector).
+
+**Start it.** `deploy/compose/compose.openbao.yml` adds OpenBao with Raft storage, a static unseal key file, and a one-shot bootstrap (`deploy/openbao/bootstrap.sh`) that mounts KV v2 at `cdp`, writes the two policies and creates the two token files:
+
+```
+cd deploy/compose
+mkdir -p secrets && head -c 32 /dev/urandom | base64 > secrets/openbao_unseal_key   # keep a copy off this host
+docker compose -f docker-compose.yml -f compose.openbao.yml up -d
+```
+
+**What is tested and what is not.** The write path, the policies and the two-token split are tested in CI against a real OpenBao in dev mode (`apps/pipeline-cli/tests/secret_store.rs`). The compose file, the production `config.hcl` (static seal, Raft storage, file audit device) and `bootstrap.sh` were not run by the project's CI or by the author: the first start is the first test. The unseal key sits on the same host as the data, which protects about as much as a master key in an environment variable; for a hosted service use a cloud key service to unseal instead. Back up OpenBao's volume together with the unseal key and recovery key, kept apart.
+
+**Not done yet (epic E36-3).** A pipeline still names its secret path itself. Nothing yet stops a pipeline of one customer from naming another customer's path, because the runner does not know which customer a pipeline belongs to until pipelines carry an account (E36-2). Until then, give each customer's deployment its own read token limited to that customer's path.
