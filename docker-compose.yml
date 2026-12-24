@@ -34,6 +34,19 @@ services:
       timeout: 2s
       retries: 30
 
+  # OpenBao in dev mode (in-memory, root token `root`), for the secret store (E35-1, E36-3).
+  # A disposable test server on this machine only.
+  openbao:
+    profiles: [it]
+    image: openbao/openbao:2.6.6
+    command: ["server", "-dev", "-dev-root-token-id=root", "-dev-listen-address=0.0.0.0:8200"]
+    ports: ["58200:8200"]
+    healthcheck:
+      test: ["CMD-SHELL", "bao status -address=http://127.0.0.1:8200"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
   # Qdrant, for the vector writer (E29-9).
   qdrant:
     profiles: [it]

@@ -5,6 +5,7 @@ DELETE /v1/event-streams/{name}
 DELETE /v1/quality/custom-rules/{name}
 DELETE /v1/refresh-schedules/{kind}/{name}
 DELETE /v1/searches/{name}
+DELETE /v1/secrets/{name}
 DELETE /v1/sources/{name}
 DELETE /v1/traits/{name}
 DELETE /v1/write-keys/{id}
@@ -94,6 +95,7 @@ GET /v1/runs/{id}/logs
 GET /v1/schema-changes
 GET /v1/searches
 GET /v1/searches/{name}
+GET /v1/secrets
 GET /v1/segments
 GET /v1/segments/{name}
 GET /v1/segments/{name}/history
@@ -210,6 +212,7 @@ PUT /v1/quality/custom-rules/{name}
 PUT /v1/refresh-schedules/{kind}/{name}
 PUT /v1/retention/{class}
 PUT /v1/searches/{name}
+PUT /v1/secrets/{name}
 PUT /v1/segments/{name}
 PUT /v1/sources/{name}
 PUT /v1/sources/{name}/freshness

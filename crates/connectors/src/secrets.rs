@@ -22,6 +22,51 @@ fn secret_error(code: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("secret", message).with_code(code)
 }
 
+/// The HTTPS agent for a Vault or `OpenBao` address: remote hosts must use https, an optional CA file
+/// is trusted. Shared by the reading provider and the write-only secret store.
+pub(crate) fn vault_agent(
+    address: &str,
+    ca_file: Option<String>,
+) -> Result<(String, ureq::Agent), Diagnostic> {
+    let address = address.trim_end_matches('/').to_owned();
+    let host = address
+        .split("://")
+        .nth(1)
+        .unwrap_or_default()
+        .split(['/', ':'])
+        .next()
+        .unwrap_or_default();
+    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    if address.starts_with("http://")
+        && !local
+        && std::env::var("CDP_ALLOW_INSECURE_TLS").as_deref() != Ok("1")
+        && std::env::var("VAULT_ALLOW_HTTP").as_deref() != Ok("1")
+    {
+        return Err(secret_error(
+            "PLAT-TLS-001",
+            "VAULT_ADDR must use https for a remote host (VAULT_ALLOW_HTTP=1 allows plain http to the secret store only)",
+        ));
+    }
+    let mut tls = native_tls::TlsConnector::builder();
+    if let Some(path) = ca_file {
+        let pem = std::fs::read(&path)
+            .map_err(|e| secret_error("PLAT-TLS-002", format!("cannot read VAULT_CACERT: {e}")))?;
+        tls.add_root_certificate(
+            native_tls::Certificate::from_pem(&pem).map_err(|e| {
+                secret_error("PLAT-TLS-002", format!("VAULT_CACERT is not PEM: {e}"))
+            })?,
+        );
+    }
+    let tls = tls
+        .build()
+        .map_err(|e| secret_error("PLAT-TLS-002", format!("cannot initialise TLS: {e}")))?;
+    let agent = ureq::AgentBuilder::new()
+        .tls_connector(std::sync::Arc::new(tls))
+        .timeout(Duration::from_secs(15))
+        .build();
+    Ok((address, agent))
+}
+
 /// Vault / `OpenBao` KV version 2.
 pub struct VaultSecretProvider {
     address: String,
@@ -76,40 +121,7 @@ impl VaultSecretProvider {
         namespace: Option<String>,
         ca_file: Option<String>,
     ) -> Result<Self, Diagnostic> {
-        let address = address.trim_end_matches('/').to_owned();
-        let host = address
-            .split("://")
-            .nth(1)
-            .unwrap_or_default()
-            .split(['/', ':'])
-            .next()
-            .unwrap_or_default();
-        let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
-        if address.starts_with("http://")
-            && !local
-            && std::env::var("CDP_ALLOW_INSECURE_TLS").as_deref() != Ok("1")
-        {
-            return Err(secret_error(
-                "PLAT-TLS-001",
-                "VAULT_ADDR must use https for a remote host",
-            ));
-        }
-        let mut tls = native_tls::TlsConnector::builder();
-        if let Some(path) = ca_file {
-            let pem = std::fs::read(&path).map_err(|e| {
-                secret_error("PLAT-TLS-002", format!("cannot read VAULT_CACERT: {e}"))
-            })?;
-            tls.add_root_certificate(native_tls::Certificate::from_pem(&pem).map_err(|e| {
-                secret_error("PLAT-TLS-002", format!("VAULT_CACERT is not PEM: {e}"))
-            })?);
-        }
-        let tls = tls
-            .build()
-            .map_err(|e| secret_error("PLAT-TLS-002", format!("cannot initialise TLS: {e}")))?;
-        let agent = ureq::AgentBuilder::new()
-            .tls_connector(std::sync::Arc::new(tls))
-            .timeout(Duration::from_secs(15))
-            .build();
+        let (address, agent) = vault_agent(address, ca_file)?;
         Ok(Self {
             address,
             token,

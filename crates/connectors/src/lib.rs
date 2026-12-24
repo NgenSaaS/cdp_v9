@@ -35,6 +35,7 @@ pub mod postgres;
 pub mod postgres_cdc;
 pub mod reference;
 pub mod registry;
+pub mod secret_store;
 pub mod secrets;
 pub mod sftp;
 pub mod sftp_io;

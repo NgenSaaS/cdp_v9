@@ -59,7 +59,21 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 221] = [
+pub const ROUTES: [Route; 224] = [
+    // A customer's secrets in OpenBao or Vault; a value is written, never returned.
+    route("get", "/v1/secrets", Permission::Secrets, None),
+    route(
+        "put",
+        "/v1/secrets/{name}",
+        Permission::Secrets,
+        Some("secret.put"),
+    ),
+    route(
+        "delete",
+        "/v1/secrets/{name}",
+        Permission::Secrets,
+        Some("secret.delete"),
+    ),
     // Customer accounts (E36-1): platform level, admin only.
     route("get", "/v1/accounts", Permission::Accounts, None),
     route(
@@ -973,6 +987,8 @@ struct ApiState {
     oidc: Option<Arc<Oidc>>,
     /// `CDP_RATE_LIMIT_SCOPE=process`: buckets are kept in this process only (E19-3).
     local_limits: bool,
+    /// The write path to customers' secrets (`OpenBao` or Vault KV v2); none when not configured.
+    secret_store: Option<Result<Arc<connectors::secret_store::SecretStore>, Diagnostic>>,
     /// Refuse a workspace that no active customer account owns (E36-1).
     require_accounts: bool,
     /// Account status by id, seen recently: a lookup per request would double the database work.
@@ -1004,6 +1020,8 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
         Some("PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404") => StatusCode::NOT_FOUND,
         Some("PLAT-CTL-004" | "PLAT-ACCT-003") => StatusCode::CONFLICT,
         Some("PLAT-CTL-001" | "PLAT-API-503") => StatusCode::SERVICE_UNAVAILABLE,
+        Some("PLAT-SECRET-011") => StatusCode::NOT_IMPLEMENTED,
+        Some("PLAT-SECRET-012") => StatusCode::BAD_GATEWAY,
         Some("PLAT-API-401") => StatusCode::UNAUTHORIZED,
         Some("PLAT-API-429") => StatusCode::TOO_MANY_REQUESTS,
         Some("PLAT-API-403" | "PLAT-ACCT-002") => StatusCode::FORBIDDEN,
@@ -1095,6 +1113,7 @@ fn accounts_required_by_env() -> bool {
 #[allow(clippy::too_many_lines)] // one route table, read top to bottom
 pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: bool) -> Router {
     let state: Shared = Arc::new(ApiState {
+        secret_store: connectors::secret_store::SecretStore::from_env().map(|r| r.map(Arc::new)),
         require_accounts,
         accounts: Mutex::new(HashMap::new()),
         keys: Mutex::new(HashMap::new()),
@@ -1405,6 +1424,8 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/identity/labels", post(put_labels))
         .route("/v1/identity/match/quality", get(match_quality))
         .route("/v1/identity/match/fit", post(fit_match))
+        .route("/v1/secrets", get(list_secrets))
+        .route("/v1/secrets/{name}", put(put_secret).delete(delete_secret))
         .route("/v1/accounts", get(list_accounts).post(create_account))
         .route("/v1/accounts/{id}", get(get_account))
         .route("/v1/accounts/{id}/suspend", post(suspend_account))
@@ -2112,6 +2133,131 @@ async fn resume_account(State(state): State<Shared>, Path(id): Path<String>) -> 
 
 async fn archive_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
     change_account(&state, id, control::accounts::Status::Archived).await
+}
+
+/// The secret store, or the reason there is none.
+fn secret_store(state: &Shared) -> Result<Arc<connectors::secret_store::SecretStore>, ApiError> {
+    match &state.secret_store {
+        Some(Ok(store)) => Ok(store.clone()),
+        Some(Err(error)) => Err(error.clone().into()),
+        None => Err(Diagnostic::invalid(
+            "secret",
+            "no secret store is configured: set VAULT_ADDR and CDP_SECRETS_WRITE_TOKEN (OpenBao or Vault KV v2)",
+        )
+        .with_code("PLAT-SECRET-011")
+        .into()),
+    }
+}
+
+async fn list_secrets(
+    State(state): State<Shared>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let store = secret_store(&state)?;
+    let customer = workspace(params.workspace);
+    let found = blocking({
+        let customer = customer.clone();
+        let store = store.clone();
+        move || store.list(&customer).map_err(ApiError::from)
+    })
+    .await?;
+    let rows: Vec<Value> = found
+        .iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "version": s.version,
+                "updated_at": s.updated_at,
+                "reference": store.reference(&customer, &s.name, "<field>"),
+            })
+        })
+        .collect();
+    Ok(ok(json!({ "workspace": customer, "secrets": rows })))
+}
+
+/// Writes a new version. The body is `{"value": "..."}` (stored as the field `value`) or
+/// `{"fields": {"url": "...", "user": "..."}}`. The answer names the versions and references only.
+async fn put_secret(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let store = secret_store(&state)?;
+    let bad = |message: &str| {
+        ApiError::from(Diagnostic::invalid("secret", message).with_code("PLAT-SECRET-010"))
+    };
+    // The parse error is not shown: serde's text can quote part of the value.
+    let document: Value = serde_json::from_str(&body).map_err(|_| {
+        bad("the body is not JSON: send {\"value\": \"...\"} or {\"fields\": {...}}")
+    })?;
+    let mut fields = std::collections::BTreeMap::new();
+    match (document.get("value"), document.get("fields")) {
+        (Some(Value::String(v)), None) => {
+            fields.insert("value".to_owned(), v.clone());
+        }
+        (None, Some(Value::Object(map))) => {
+            for (key, value) in map {
+                let Value::String(v) = value else {
+                    return Err(bad("every field value must be a string"));
+                };
+                fields.insert(key.clone(), v.clone());
+            }
+        }
+        _ => {
+            return Err(bad(
+                "send either \"value\" (a string) or \"fields\" (an object of strings)",
+            ));
+        }
+    }
+    let customer = workspace(params.workspace);
+    let names: Vec<String> = fields.keys().cloned().collect();
+    let (version, store2) = blocking({
+        let (customer, name, store) = (customer.clone(), name.clone(), store.clone());
+        move || {
+            store
+                .put(&customer, &name, &fields)
+                .map(|v| (v, store))
+                .map_err(ApiError::from)
+        }
+    })
+    .await?;
+    let references: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|f| {
+            (
+                f.clone(),
+                Value::String(store2.reference(&customer, &name, f)),
+            )
+        })
+        .collect();
+    Ok(with_detail(
+        ok(json!({
+            "name": name,
+            "workspace": customer,
+            "version": version,
+            "references": references,
+        })),
+        format!("{customer}/{name} v{version}"),
+    ))
+}
+
+async fn delete_secret(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let store = secret_store(&state)?;
+    let customer = workspace(params.workspace);
+    blocking({
+        let (customer, name) = (customer.clone(), name.clone());
+        move || store.delete(&customer, &name).map_err(ApiError::from)
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({ "deleted": name })),
+        format!("{customer}/{name}"),
+    ))
 }
 
 async fn customer_model(

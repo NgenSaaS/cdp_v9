@@ -7789,6 +7789,49 @@
         }
       }
     },
+    "/v1/secrets": {
+      "get": {
+        "summary": "A customer's secrets: names, versions and the references to use, never values",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "501": {
+            "description": "No secret store is configured"
+          }
+        }
+      }
+    },
+    "/v1/secrets/{name}": {
+      "put": {
+        "summary": "Write a new version of a secret: {value} or {fields}; the answer holds references only",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          },
+          "501": {
+            "description": "No secret store is configured"
+          },
+          "502": {
+            "description": "The secret store refused"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a secret and every version of it",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "501": {
+            "description": "No secret store is configured"
+          }
+        }
+      }
+    },
     "/v1/event-refresh": {
       "get": {
         "summary": "The segments that are re-evaluated soon after new events, with their minimum interval and last run",
