@@ -1024,7 +1024,7 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
         Some("PLAT-SECRET-012") => StatusCode::BAD_GATEWAY,
         Some("PLAT-API-401") => StatusCode::UNAUTHORIZED,
         Some("PLAT-API-429") => StatusCode::TOO_MANY_REQUESTS,
-        Some("PLAT-API-403" | "PLAT-ACCT-002") => StatusCode::FORBIDDEN,
+        Some("PLAT-API-403" | "PLAT-ACCT-002" | "PLAT-SECRET-020") => StatusCode::FORBIDDEN,
         _ => match crate::exit::code(diagnostics) {
             crate::exit::INVALID | crate::exit::DATA_REJECTED => StatusCode::UNPROCESSABLE_ENTITY,
             crate::exit::UNAVAILABLE => StatusCode::SERVICE_UNAVAILABLE,
@@ -7387,6 +7387,8 @@ async fn register(
     body: String,
 ) -> ApiResult {
     let ws = workspace(scope.workspace);
+    crate::secret_scope::check(&ws, &body, &std::collections::BTreeMap::new())
+        .map_err(ApiError::from)?;
     let pipeline = blocking({
         let body = body.clone();
         move || crate::validate_yaml(&body).map_err(ApiError::from)

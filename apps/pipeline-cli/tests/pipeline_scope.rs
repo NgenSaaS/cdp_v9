@@ -181,6 +181,37 @@ fn a_customers_pipelines_are_its_own() {
     assert!(has(&globex_audit, "schedule.pause"), "{globex_audit}");
     assert!(!has(&acme_audit, "schedule.pause"), "{acme_audit}");
 
+    // A customer's pipeline may use its own secrets only (E36-3).
+    let with_secret = |name: &str, reference: &str| {
+        format!(
+            "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: {name} }}\nspec:\n  lifecycle: one_time\n  source: {{ connector: postgresql, config: {{ url: '{reference}', table: t }} }}\n  sink: {{ connector: parquet, config: {{ path: '/nonexistent/out.parquet' }} }}\n"
+        )
+    };
+    for (reference, expected) in [
+        ("secret://vault/cdp/acme/db#url", 201),
+        ("secret://vault/cdp/globex/db#url", 403),
+        ("secret://env/DATABASE_URL", 403),
+    ] {
+        let (status, body) = call(
+            &a,
+            "POST",
+            "/v1/pipelines?workspace=acme",
+            Some(&with_secret("withsecret", reference)),
+        );
+        assert_eq!(status, expected, "{reference}: {body}");
+        if expected == 403 {
+            assert_eq!(body["diagnostics"][0]["code"], "PLAT-SECRET-020", "{body}");
+        }
+    }
+    // The default workspace is the operator's own.
+    let (status, body) = call(
+        &a,
+        "POST",
+        "/v1/pipelines",
+        Some(&with_secret("withsecret", "secret://env/DATABASE_URL")),
+    );
+    assert_eq!(status, 201, "{body}");
+
     let _ = server.kill();
     let _ = server.wait();
 }

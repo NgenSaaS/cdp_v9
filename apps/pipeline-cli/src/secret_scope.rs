@@ -1,0 +1,135 @@
+//! Which secrets a customer's pipeline may name (E36-3).
+//!
+//! A pipeline of a customer workspace may only use `secret://` references that belong to that
+//! customer: `secret://vault/<mount>/<workspace>/...` (where the secret store writes them),
+//! `secret://file|aws|gcp|azure/<workspace>/...`, and `secret://env/<NAME>` only for names the
+//! operator lists in `CDP_CUSTOMER_ENV_ALLOW` (exact names or `PREFIX*`). The `default`
+//! workspace is the operator's own and is not restricted. The check reads the document text and
+//! the run parameters, so it also covers a reference passed in as a parameter.
+use platform_core::Diagnostic;
+
+const PREFIX: &str = "secret://";
+
+/// The `secret://` references in a text, as (provider, rest).
+fn references(text: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(PREFIX) {
+        let after = &rest[at + PREFIX.len()..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ',' | '}' | ')' | ']'))
+            .unwrap_or(after.len());
+        let (provider, path) = after[..end].split_once('/').unwrap_or((&after[..end], ""));
+        found.push((provider.to_ascii_lowercase(), path.to_owned()));
+        rest = &after[end..];
+    }
+    found
+}
+
+fn env_allowed(name: &str, list: &str) -> bool {
+    list.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .any(|p| {
+            p.strip_suffix('*')
+                .map_or(p == name, |pre| name.starts_with(pre))
+        })
+}
+
+fn refusal(workspace: &str, provider: &str, path: &str) -> Diagnostic {
+    Diagnostic::invalid(
+        "secrets",
+        format!(
+            "secret://{provider}/{path} does not belong to the customer {workspace}: a customer's pipeline may only use its own secrets (add them with PUT /v1/secrets/<name>?workspace={workspace})"
+        ),
+    )
+    .with_code("PLAT-SECRET-020")
+}
+
+/// Refuses a reference that is not the customer's. `mount` is the secret store's mount and
+/// `env_allow` the `CDP_CUSTOMER_ENV_ALLOW` list.
+///
+/// # Errors
+/// Returns `PLAT-SECRET-020` naming the first reference outside the customer's scope.
+pub fn check_text(
+    workspace: &str,
+    text: &str,
+    mount: &str,
+    env_allow: &str,
+) -> Result<(), Diagnostic> {
+    if workspace == "default" {
+        return Ok(());
+    }
+    for (provider, path) in references(text) {
+        let own = |root: &str| path.starts_with(&format!("{root}{workspace}/"));
+        let ok = match provider.as_str() {
+            "vault" => own(&format!("{mount}/")),
+            "env" => env_allowed(path.split('#').next().unwrap_or(&path), env_allow),
+            "file" | "aws" | "gcp" | "azure" => own(""),
+            _ => false,
+        };
+        if !ok {
+            return Err(refusal(workspace, &provider, &path));
+        }
+    }
+    Ok(())
+}
+
+/// [`check_text`] for a pipeline document and the values of a run, with the deployment's settings.
+///
+/// # Errors
+/// As [`check_text`].
+pub fn check(
+    workspace: &str,
+    yaml: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<(), Diagnostic> {
+    let mount = std::env::var("CDP_SECRETS_MOUNT").unwrap_or_else(|_| "cdp".to_owned());
+    let allow = std::env::var("CDP_CUSTOMER_ENV_ALLOW").unwrap_or_default();
+    check_text(workspace, yaml, &mount, &allow)?;
+    for value in values.values() {
+        check_text(workspace, value, &mount, &allow)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok(ws: &str, text: &str) -> bool {
+        check_text(ws, text, "cdp", "SHARED_*,TZ").is_ok()
+    }
+
+    #[test]
+    fn a_customer_uses_only_its_own_secrets() {
+        assert!(ok("acme", "url: 'secret://vault/cdp/acme/db#url'"));
+        assert!(!ok("acme", "url: 'secret://vault/cdp/globex/db#url'"));
+        assert!(!ok("acme", "url: 'secret://vault/other/acme/db#url'"));
+        assert!(!ok("acme", "url: secret://vault/cdp/acmecorp/db#url"));
+        assert!(ok("acme", "p: secret://aws/acme/db"));
+        assert!(!ok("acme", "p: secret://aws/globex/db"));
+        assert!(!ok("acme", "p: secret://unknown/acme/db"));
+    }
+
+    #[test]
+    fn env_names_need_the_operators_allowance() {
+        assert!(!ok("acme", "p: secret://env/DATABASE_URL"));
+        assert!(ok("acme", "p: secret://env/SHARED_KEY"));
+        assert!(ok("acme", "p: secret://env/TZ"));
+        assert!(!ok("acme", "p: secret://env/TZZ"));
+    }
+
+    #[test]
+    fn the_default_workspace_is_the_operators_own() {
+        assert!(ok("default", "p: secret://env/DATABASE_URL"));
+        assert!(ok("default", "p: secret://vault/cdp/globex/db#x"));
+    }
+
+    #[test]
+    fn a_reference_in_a_parameter_is_checked_too() {
+        let values = [("url".to_owned(), "secret://env/DATABASE_URL".to_owned())].into();
+        assert!(check("acme", "metadata: {}", &values).is_err());
+        assert!(check("default", "metadata: {}", &values).is_ok());
+    }
+}
