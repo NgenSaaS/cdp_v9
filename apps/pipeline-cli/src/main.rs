@@ -403,9 +403,18 @@ struct DbArgs {
     /// Schema for the control tables.
     #[arg(long, env = "CDP_CONTROL_SCHEMA", default_value = "cdp_control")]
     schema: String,
+    /// The customer's workspace the command is for (default `default`).
+    #[arg(long, env = "CDP_WORKSPACE")]
+    workspace: Option<String>,
 }
 
 impl DbArgs {
+    fn workspace(&self) -> String {
+        self.workspace
+            .clone()
+            .unwrap_or_else(|| "default".to_owned())
+    }
+
     fn db(&self) -> pipeline_cli::control_plane::ControlDb {
         pipeline_cli::control_plane::ControlDb {
             url: self.database.clone(),
@@ -418,9 +427,12 @@ impl DbArgs {
     }
 
     fn connect_or_fail(&self, json: bool) -> control::Control {
-        self.db()
+        let mut control = self
+            .db()
             .connect()
-            .unwrap_or_else(|error| fail(vec![error], json))
+            .unwrap_or_else(|error| fail(vec![error], json));
+        control.for_workspace(&self.workspace());
+        control
     }
 }
 
@@ -602,11 +614,12 @@ fn register(file: &std::path::Path, overlay: Option<&std::path::Path>, db: &DbAr
     let input = read_input(file);
     let pipeline = checked_with_overlay(&input, overlay, json);
     let name = pipeline.metadata.name.as_str().to_owned();
+    let workspace = db.workspace();
     match audited(
         &mut db.connect_or_fail(json),
         "pipeline.register",
         &name,
-        |c| c.register(&pipeline, &input, chrono::Utc::now()),
+        |c| c.register_in(&workspace, &pipeline, &input, chrono::Utc::now(), None),
         |r| format!("{} v{}", r.name, r.version),
     ) {
         Ok(r) if json => print_json(&pipeline_cli::views::registered(&r)),
@@ -645,6 +658,8 @@ fn trigger(pipeline: &str, param: &[String], db: &DbArgs, json: bool) {
     let values = pipeline_cli::RunParameters::from_pairs(param.iter().map(String::as_str))
         .unwrap_or_else(|error| fail(vec![error], json));
     let mut control = db.connect_or_fail(json);
+    let key = control::pipeline_key(&db.workspace(), pipeline);
+    let pipeline = key.as_str();
     pipeline_cli::control_plane::check_trigger(&mut control, pipeline, &values)
         .unwrap_or_else(|diagnostics| fail(diagnostics, json));
     match audited(
@@ -663,6 +678,7 @@ fn trigger(pipeline: &str, param: &[String], db: &DbArgs, json: bool) {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one arm per control-plane command
 fn control_command(command: Command) {
     match command {
         Command::Register {
@@ -683,16 +699,18 @@ fn control_command(command: Command) {
             db,
             json,
         } => print_jobs(
-            db.connect_or_fail(json).jobs(pipeline.as_deref(), limit),
+            db.connect_or_fail(json)
+                .jobs_in(&db.workspace(), pipeline.as_deref(), limit),
             json,
         ),
         Command::Cancel { job, db, json } => {
+            let workspace = db.workspace();
             let mut control = db.connect_or_fail(json);
             match audited(
                 &mut control,
                 "run.cancel",
                 &format!("job {job}"),
-                |c| c.cancel(job),
+                |c| c.job_in(&workspace, job).and_then(|_| c.cancel(job)),
                 |()| String::new(),
             )
             .and_then(|()| control.job(job))
@@ -713,6 +731,7 @@ fn control_command(command: Command) {
             &mut db.connect_or_fail(json),
             actor,
             action,
+            db.workspace.clone(),
             limit,
             verify,
             json,
@@ -1138,6 +1157,7 @@ fn audit(
     control: &mut control::Control,
     actor: Option<String>,
     action: Option<String>,
+    workspace: Option<String>,
     limit: i64,
     verify: bool,
     json: bool,
@@ -1155,6 +1175,7 @@ fn audit(
     let query = control::audit::AuditQuery {
         actor,
         action,
+        workspace,
         limit,
     };
     match audited(
@@ -1186,6 +1207,7 @@ fn audit(
 }
 
 fn set_enabled(db: &DbArgs, pipeline: &str, enable: bool) {
+    let key = control::pipeline_key(&db.workspace(), pipeline);
     match audited(
         &mut db.connect(),
         if enable {
@@ -1194,7 +1216,7 @@ fn set_enabled(db: &DbArgs, pipeline: &str, enable: bool) {
             "schedule.pause"
         },
         pipeline,
-        |c| c.set_enabled(pipeline, enable, chrono::Utc::now()),
+        |c| c.set_enabled(&key, enable, chrono::Utc::now()),
         |()| String::new(),
     ) {
         Ok(()) => println!("pipeline={pipeline} enabled={enable}"),

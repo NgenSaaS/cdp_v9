@@ -651,7 +651,10 @@ fn run_inner(
         None,
     );
     evidence.lineage = Some(lineage);
-    let name = planned.pipeline.metadata.name.as_str().to_owned();
+    let name = match options.workspace.as_deref() {
+        Some(w) if w != "default" => format!("{w}@{}", planned.pipeline.metadata.name),
+        _ => planned.pipeline.metadata.name.as_str().to_owned(),
+    };
     let reconcile = planned
         .pipeline
         .spec

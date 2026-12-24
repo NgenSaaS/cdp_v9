@@ -139,8 +139,25 @@ impl Control {
         now: DateTime<Utc>,
         promoted_from: Option<&str>,
     ) -> Result<Registered, Diagnostic> {
+        self.register_in("default", pipeline, yaml, now, promoted_from)
+    }
+
+    /// [`Self::register_from`] for a customer's workspace (E36-2). The pipeline is stored under
+    /// `<workspace>/<name>` (the plain name for `default`), with its schedule and dependencies.
+    ///
+    /// # Errors
+    /// As [`Self::register`].
+    pub fn register_in(
+        &mut self,
+        workspace: &str,
+        pipeline: &Pipeline,
+        yaml: &str,
+        now: DateTime<Utc>,
+        promoted_from: Option<&str>,
+    ) -> Result<Registered, Diagnostic> {
         let s = self.s().to_owned();
-        let name = pipeline.metadata.name.as_str().to_owned();
+        let plain = pipeline.metadata.name.as_str().to_owned();
+        let name = crate::pipeline_key(workspace, &plain);
         let hash = document_hash(yaml);
         let mut tx = self
             .client
@@ -161,10 +178,10 @@ impl Control {
         if changed {
             tx.execute(
                 &format!(
-                    "INSERT INTO {s}.pipelines (name, version, hash) VALUES ($1, $2, $3)
+                    "INSERT INTO {s}.pipelines (name, version, hash, workspace) VALUES ($1, $2, $3, $4)
                      ON CONFLICT (name) DO UPDATE SET version = $2, hash = $3, registered_at = now()"
                 ),
-                &[&name, &version, &hash],
+                &[&name, &version, &hash, &workspace],
             )
             .map_err(|e| db_error("register", &e))?;
             tx.execute(
@@ -179,7 +196,9 @@ impl Control {
         let next_fire_at = if let (Lifecycle::Scheduled, Some(schedule)) =
             (&pipeline.spec.lifecycle, &pipeline.spec.schedule)
         {
-            Some(upsert_schedule(&mut tx, &s, &name, schedule, now)?)
+            Some(upsert_schedule(
+                &mut tx, &s, workspace, &name, schedule, now,
+            )?)
         } else {
             tx.execute(
                 &format!("DELETE FROM {s}.schedules WHERE pipeline = $1"),
@@ -190,7 +209,7 @@ impl Control {
         };
         tx.commit().map_err(|e| db_error("register", &e))?;
         Ok(Registered {
-            name,
+            name: plain,
             version,
             hash,
             changed,
@@ -281,6 +300,7 @@ impl Control {
 fn upsert_schedule(
     tx: &mut postgres::Transaction<'_>,
     s: &str,
+    workspace: &str,
     name: &str,
     schedule: &pipeline_model::Schedule,
     now: DateTime<Utc>,
@@ -300,6 +320,12 @@ fn upsert_schedule(
         }
         _ => next_fire(&schedule.cron, &schedule.timezone, now)?,
     };
+    // A dependency names a pipeline of the same customer.
+    let depends_on: Vec<String> = schedule
+        .depends_on
+        .iter()
+        .map(|d| crate::pipeline_key(workspace, d))
+        .collect();
     let attempts = schedule
         .retries
         .map_or(DEFAULT_ATTEMPTS, |r| i32::try_from(r).unwrap_or(10) + 1);
@@ -316,7 +342,7 @@ fn upsert_schedule(
             &schedule.cron,
             &schedule.timezone,
             &misfire_text(schedule.misfire),
-            &schedule.depends_on,
+            &depends_on,
             &attempts,
             &next,
         ],

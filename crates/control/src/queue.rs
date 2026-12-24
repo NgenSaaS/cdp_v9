@@ -23,6 +23,9 @@ pub struct Job {
 #[derive(Clone, Debug)]
 pub struct JobRow {
     pub id: i64,
+    /// The customer's workspace.
+    pub workspace: String,
+    /// The pipeline's name as the customer gave it (without the workspace).
     pub pipeline: String,
     pub version: i32,
     pub scheduled_for: DateTime<Utc>,
@@ -48,9 +51,11 @@ pub(crate) const JOB_COLUMNS: &str =
     bytes_written, parameters";
 
 pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
+    let key: String = row.get(1);
     JobRow {
         id: row.get(0),
-        pipeline: row.get(1),
+        workspace: crate::key_workspace(&key).to_owned(),
+        pipeline: crate::key_name(&key).to_owned(),
         version: row.get(2),
         scheduled_for: row.get(3),
         reason: row.get(4),
@@ -379,16 +384,34 @@ impl Control {
     /// # Errors
     /// Returns a database diagnostic.
     pub fn jobs(&mut self, pipeline: Option<&str>, limit: i64) -> Result<Vec<JobRow>, Diagnostic> {
+        self.jobs_in("default", pipeline, limit)
+    }
+
+    /// The most recent jobs of one customer's workspace, optionally for one pipeline (by the
+    /// customer's name for it).
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn jobs_in(
+        &mut self,
+        workspace: &str,
+        pipeline: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<JobRow>, Diagnostic> {
+        let key = pipeline.map(|p| crate::pipeline_key(workspace, p));
+        let pipeline = key.as_deref();
         let s = self.s().to_owned();
         let rows = self
             .client
             .query(
                 &format!(
                     "SELECT {JOB_COLUMNS}
-                     FROM {s}.jobs WHERE $1::text IS NULL OR pipeline = $1
+                     FROM {s}.jobs
+                     WHERE ($1::text IS NULL OR pipeline = $1)
+                       AND pipeline IN (SELECT name FROM {s}.pipelines WHERE workspace = $3)
                      ORDER BY id DESC LIMIT $2"
                 ),
-                &[&pipeline, &limit],
+                &[&pipeline, &limit, &workspace],
             )
             .map_err(|e| db_error("jobs", &e))?;
         Ok(rows.iter().map(job_row).collect())

@@ -411,6 +411,10 @@ pub struct RunOptions {
     pub parameters: RunParameters,
     /// Where the run writes its log lines (the worker keeps them with the job).
     pub log: Option<RunLog>,
+    /// The customer's workspace, for a run the control plane owns (E36-2). Its checkpoint and lease
+    /// are then kept under `<workspace>@<name>`, so two customers' pipelines of the same name never
+    /// share state. `None` (the CLI `run` command) keeps the plain name.
+    pub workspace: Option<String>,
 }
 
 /// A backfill range over the incremental cursor: `from` inclusive, `to`
@@ -501,6 +505,7 @@ impl Default for RunOptions {
             job_id: None,
             parameters: RunParameters::default(),
             log: None,
+            workspace: None,
         }
     }
 }
