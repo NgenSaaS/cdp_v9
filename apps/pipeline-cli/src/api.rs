@@ -1905,6 +1905,7 @@ struct DatasetParams {
     tag: Option<String>,
     classification: Option<String>,
     limit: Option<i64>,
+    workspace: Option<String>,
 }
 
 async fn datasets(State(state): State<Shared>, Query(params): Query<DatasetParams>) -> ApiResult {
@@ -1913,14 +1914,33 @@ async fn datasets(State(state): State<Shared>, Query(params): Query<DatasetParam
         owner: params.owner,
         tag: params.tag,
         classification: params.classification,
+        workspace: Some(workspace(params.workspace)),
         limit: params.limit.unwrap_or(100).clamp(1, MAX_LIMIT),
     };
     let list = with_control(&state, move |c| c.datasets(&query)).await?;
     Ok(ok(list.iter().map(views::dataset).collect()))
 }
 
-async fn dataset(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+/// A dataset of another customer's workspace is answered as if it did not exist.
+fn dataset_visible(c: &mut control::Control, id: i64, workspace: &str) -> Result<(), Diagnostic> {
+    if c.dataset_in_workspace(id, workspace)? {
+        Ok(())
+    } else {
+        Err(
+            Diagnostic::invalid("dataset", format!("there is no dataset {id}"))
+                .with_code("PLAT-CTL-005"),
+        )
+    }
+}
+
+async fn dataset(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+    Query(scope): Query<Scope>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
     Ok(ok(with_control(&state, move |c| {
+        dataset_visible(c, id, &ws)?;
         views::dataset_detail(c, id)
     })
     .await?))
@@ -1929,6 +1949,7 @@ async fn dataset(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult 
 #[derive(serde::Deserialize)]
 struct LineageParams {
     depth: Option<i32>,
+    workspace: Option<String>,
 }
 
 async fn lineage(
@@ -1937,7 +1958,12 @@ async fn lineage(
     Query(params): Query<LineageParams>,
 ) -> ApiResult {
     let depth = params.depth.unwrap_or(3);
-    let graph = with_control(&state, move |c| c.lineage(id, depth)).await?;
+    let ws = workspace(params.workspace);
+    let graph = with_control(&state, move |c| {
+        dataset_visible(c, id, &ws)?;
+        c.lineage(id, depth)
+    })
+    .await?;
     Ok(ok(views::graph(&graph)))
 }
 

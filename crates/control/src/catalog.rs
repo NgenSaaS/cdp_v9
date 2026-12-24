@@ -141,6 +141,8 @@ pub struct DatasetQuery {
     pub tag: Option<String>,
     /// Datasets with at least one column so classified.
     pub classification: Option<String>,
+    /// Only datasets that a run of a pipeline in this workspace read or wrote.
+    pub workspace: Option<String>,
     pub limit: i64,
 }
 
@@ -377,6 +379,10 @@ impl Control {
                        AND ($4::text IS NULL OR EXISTS (
                            SELECT 1 FROM jsonb_each(classification) c
                            WHERE c.value ? $4))
+                       AND ($6::text IS NULL OR EXISTS (
+                           SELECT 1 FROM {s}.dataset_runs dr
+                           JOIN {s}.pipelines p ON p.name = dr.pipeline
+                           WHERE dr.dataset_id = {s}.datasets.id AND p.workspace = $6))
                      ORDER BY last_seen DESC, id DESC LIMIT $5"
                 ),
                 &[
@@ -385,10 +391,30 @@ impl Control {
                     &query.tag,
                     &query.classification,
                     &query.limit.max(1),
+                    &query.workspace,
                 ],
             )
             .map_err(|e| db_error("catalog", &e))?;
         Ok(rows.iter().map(dataset).collect())
+    }
+
+    /// Whether a run of a pipeline in `workspace` read or wrote the dataset.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn dataset_in_workspace(&mut self, id: i64, workspace: &str) -> Result<bool, Diagnostic> {
+        let s = self.s().to_owned();
+        self.client
+            .query_one(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM {s}.dataset_runs dr
+                                    JOIN {s}.pipelines p ON p.name = dr.pipeline
+                                    WHERE dr.dataset_id = $1 AND p.workspace = $2)"
+                ),
+                &[&id, &workspace],
+            )
+            .map(|row| row.get(0))
+            .map_err(|e| db_error("catalog", &e))
     }
 
     /// One dataset.

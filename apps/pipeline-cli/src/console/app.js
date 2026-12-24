@@ -527,7 +527,7 @@ async function pipelineView(name) {
 // --- datasets and lineage ---------------------------------------------------
 
 async function datasetsView() {
-  const list = await get('/v1/datasets');
+  const list = await get(ws('/v1/datasets'));
   view.replaceChildren(h('h1', {}, 'Datasets'),
     list.length ? table(['Dataset', 'Connector', 'Owner', 'Tags', 'Last seen'],
       list.map((d) => ({ id: d.id, cells: [d.name, d.connector, d.owner || '', (d.tags || []).join(', '), when(d.last_seen)] })),
@@ -574,8 +574,8 @@ function lineageGraph(centre, graph) {
 }
 
 async function datasetView(id) {
-  const d = await get('/v1/datasets/' + id);
-  const graph = await get('/v1/datasets/' + id + '/lineage');
+  const d = await get(ws('/v1/datasets/' + id));
+  const graph = await get(ws('/v1/datasets/' + id + '/lineage'));
   const edges = graph.edges.map((e) => e.pipeline).filter((v, i, a) => a.indexOf(v) === i);
   view.replaceChildren(
     h('h1', {}, d.name),
@@ -762,7 +762,7 @@ function rowsChart(runs) {
 
 async function commandCenter() {
   const settle = (p) => p.then((v) => v, () => null);
-  const [runs, pipelines, datasets] = await Promise.all([settle(get(ws('/v1/runs?limit=200'))), settle(get(ws('/v1/pipelines'))), settle(get('/v1/datasets'))]);
+  const [runs, pipelines, datasets] = await Promise.all([settle(get(ws('/v1/runs?limit=200'))), settle(get(ws('/v1/pipelines'))), settle(get(ws('/v1/datasets')))]);
   if (!runs) throw new Error('The run list could not be loaded.');
   const count = (s) => runs.filter((r) => s.includes(r.state)).length;
   const failed = count(FAILED), active = count(ACTIVE), ok = count(['succeeded']);
