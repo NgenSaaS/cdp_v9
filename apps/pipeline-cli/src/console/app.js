@@ -2034,11 +2034,18 @@ async function builderView() {
     mode: h('select', { 'aria-label': 'Write mode' }, ['append', 'upsert', 'replace'].map((m) => h('option', { value: m }, m))),
     keys: h('input', { 'aria-label': 'Key columns', placeholder: 'id, tenant_id' }),
     cron: h('input', { 'aria-label': 'Schedule', placeholder: 'leave empty to run once, or */15 * * * *' }),
+    columns: h('textarea', { rows: '4', 'aria-label': 'Column mapping', style: 'width:100%;font-family:monospace', placeholder: 'one per line: source_column -> target_column\nleave empty to copy every column as it is' }),
+    filter: h('input', { 'aria-label': 'Row filter', placeholder: "optional, e.g. amount > 0" }),
   };
   if (list.length > 1) f.target.selectedIndex = 1;
   const yamlBox = h('pre', { id: 'builder-yaml', class: 'code' });
   const message = h('div', { id: 'builder-msg' });
   const quote = (v) => "'" + v.replace(/'/g, "''") + "'";
+  // 'a -> b' renames a to b; a line with only 'a' keeps the name. Returns [from, to] pairs.
+  const columnPairs = () => f.columns.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    const [from, to] = l.split('->').map((x) => x.trim());
+    return [from, to || from];
+  });
   const compose = () => {
     const name = f.name.value.trim();
     const keys = f.keys.value.split(',').map((k) => k.trim()).filter(Boolean);
@@ -2046,6 +2053,13 @@ async function builderView() {
     const lines = ['apiVersion: platform/v2', 'kind: Pipeline', 'metadata: { name: ' + name + ' }', 'spec:',
       '  lifecycle: ' + (cron ? 'scheduled' : 'one_time')];
     if (cron) lines.push('  schedule: { cron: ' + quote(cron) + ' }');
+    const pairs = columnPairs();
+    const filter = f.filter.value.trim();
+    if (pairs.length || filter) {
+      lines.push('  transformations:');
+      if (filter) lines.push('    - { type: filter, expression: ' + quote(filter) + ' }');
+      if (pairs.length) lines.push('    - { type: project, mapping: { ' + pairs.map(([from, to]) => quote(to) + ': ' + quote(from)).join(', ') + ' } }');
+    }
     lines.push('  source:', '    ref: ' + f.source.value, '    config: { table: ' + quote(f.from.value.trim()) + ' }',
       '  sink:', '    ref: ' + f.target.value,
       '    config: { table: ' + quote(f.to.value.trim()) + ', mode: ' + f.mode.value + (f.mode.value === 'upsert' ? ', keys: [' + keys.join(', ') + ']' : '') + ' }');
@@ -2055,6 +2069,9 @@ async function builderView() {
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(f.name.value.trim())) return 'Name: lower-case letters, digits, - or _.';
     if (!f.from.value.trim() || !f.to.value.trim()) return 'Name the source table and the target table.';
     if (f.mode.value === 'upsert' && !f.keys.value.trim()) return 'Upsert needs the key columns.';
+    const pairs = columnPairs();
+    if (pairs.some(([from, to]) => !from || !to)) return 'Column mapping: write each line as source_column -> target_column.';
+    if (new Set(pairs.map((p) => p[1])).size !== pairs.length) return 'Column mapping: two columns go to the same target name.';
     return null;
   };
   const refresh = () => { yamlBox.textContent = compose(); };
@@ -2080,8 +2097,8 @@ async function builderView() {
     h('p', { class: 'lead' }, 'Working in customer ' + WORKSPACE + '. Pick the registered source and target and name the tables; the connection stays in the source registry.'),
     list.length ? h('div', {},
       h('div', { class: 'pn' }, h('h3', {}, '1 · Name'), h('div', { class: 'pb' }, row('Pipeline', f.name), row('Schedule', f.cron, 'cron; empty runs once'))),
-      h('div', { class: 'pn' }, h('h3', {}, '2 · From'), h('div', { class: 'pb' }, row('Source', f.source), row('Table', f.from))),
-      h('div', { class: 'pn' }, h('h3', {}, '3 · To'), h('div', { class: 'pb' }, row('Target', f.target), row('Table', f.to), row('Mode', f.mode), row('Keys', f.keys, 'for upsert'))),
+      h('div', { class: 'pn' }, h('h3', {}, '2 · From'), h('div', { class: 'pb' }, row('Source', f.source), row('Table', f.from), row('Only rows where', f.filter, 'optional'))),
+      h('div', { class: 'pn' }, h('h3', {}, '3 · To'), h('div', { class: 'pb' }, row('Target', f.target), row('Table', f.to), row('Mode', f.mode), row('Keys', f.keys, 'for upsert'), row('Columns', f.columns, 'optional; without it every column is copied. Listing columns copies only those'))),
       h('div', { class: 'pn' }, h('h3', {}, 'The pipeline'), h('div', { class: 'pb' }, yamlBox, h('div', { class: 'row' }, validate, register), message)))
       : h('div', { class: 'empty' }, 'This customer has no data sources yet. ', h('a', { href: '#/connect' }, 'Connect one first.')));
 }

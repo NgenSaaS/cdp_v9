@@ -10,7 +10,7 @@ use serde_json::json;
 
 fn doc(name: &str, source: &str, out: &std::path::Path) -> String {
     format!(
-        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: {name} }}\nspec:\n  lifecycle: one_time\n  source: {{ ref: {source} }}\n  sink: {{ connector: parquet, config: {{ path: '{}' }} }}\n",
+        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: {name} }}\nspec:\n  lifecycle: one_time\n  transformations:\n    - {{ type: project, mapping: {{ 'order_id': 'id', 'amount': 'amount' }} }}\n  source: {{ ref: {source} }}\n  sink: {{ connector: parquet, config: {{ path: '{}' }} }}\n",
         out.display()
     )
 }
