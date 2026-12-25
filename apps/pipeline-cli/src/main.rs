@@ -9,6 +9,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Checks a pipeline document and prints what is wrong, without reading any data.
     Validate {
         file: std::path::PathBuf,
         /// Print the result as JSON, as the API's POST /v1/validate does.
@@ -26,12 +27,14 @@ enum Command {
         #[command(flatten)]
         params: ParamArgs,
     },
+    /// Reads the source and applies the transformations, but writes nothing and moves no cursor.
     #[command(name = "dry-run")]
     DryRun {
         file: std::path::PathBuf,
         #[command(flatten)]
         params: ParamArgs,
     },
+    /// Runs a pipeline once: reads the source, transforms, writes the sink and commits.
     Run {
         file: std::path::PathBuf,
         /// Print the outcome as one JSON object on stdout, for orchestrators.
