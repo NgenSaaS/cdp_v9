@@ -81,7 +81,7 @@ def main():
         text = page.inner_text("#builder-yaml")
         check("type: filter" in text and "'contact': 'email'" in text and "'id': 'id'" in text, "the mapping and filter appear as transformations")
         page.click("#builder-validate")
-        page.wait_for_selector("#builder-msg .ok:has-text('Valid'), #builder-msg .error")
+        page.wait_for_selector("#builder-msg .ok:has-text('Valid')")
         verdict = page.inner_text("#builder-msg")
         check(verdict.startswith("Valid"), f"the platform accepts the mapped document ({verdict})")
         page.fill("input[aria-label='Row filter']", "")
