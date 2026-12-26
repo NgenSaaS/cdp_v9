@@ -55,9 +55,14 @@ fn server(script: Vec<(u16, String)>) -> (String, Seen) {
             log.lock().unwrap().push((auth, body));
             let (code, text) = script[n.min(script.len() - 1)].clone();
             n += 1;
+            // A body written `RA<seconds>|text` is sent with that Retry-After header.
+            let (extra, text) = match text.strip_prefix("RA").and_then(|t| t.split_once('|')) {
+                Some((secs, rest)) => (format!("Retry-After: {secs}\r\n"), rest.to_owned()),
+                None => (String::new(), text),
+            };
             let _ = write!(
                 s,
-                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
                 text.len()
             );
         }
@@ -172,6 +177,24 @@ fn throttling_is_retried_a_refusal_is_not_and_errors_never_show_the_key() {
     let err = e.embed(&texts(1)).unwrap_err();
     assert!(matches!(err, EmbedError::Unavailable(_)), "{err}");
     assert_eq!(seen.lock().unwrap().len(), 3, "first try plus two retries");
+}
+
+#[test]
+fn a_retry_after_from_the_provider_is_waited_for() {
+    let (_d, dir) = secrets();
+    let (url, seen) = server(vec![
+        (429, "RA2|slow down".into()),
+        answer(&[(0, vec![0.5, 0.5])]),
+    ]);
+    let e = Embedder::new_in(openai(&url, "max_retries: 2"), Some(&dir)).unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(e.embed(&texts(1)).unwrap(), vec![vec![0.5, 0.5]]);
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(1900),
+        "waited only {:?}",
+        started.elapsed()
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[test]

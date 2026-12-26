@@ -5,7 +5,7 @@
 //! `export_config` writes the document. `apply_config` reads one: it checks the whole document
 //! first and changes nothing if any part is invalid, then creates what is new, updates what
 //! differs and leaves what is the same (a segment gets a new version only when its definition
-//! changed). It never deletes, and it never publishes a segment: going live stays a separate,
+//! changed). It deletes only with `"prune": true` (sources and planned events the document leaves out), and it never publishes a segment: going live stays a separate,
 //! reviewed step. With `dry_run` it reports what it would do and changes nothing.
 
 use crate::audiences::clean_destination;
@@ -16,6 +16,16 @@ use crate::{Control, segments};
 use platform_core::Diagnostic;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+
+/// True when a pipeline document names the source: `ref: name` as a whole word.
+fn refers_to(yaml: &str, name: &str) -> bool {
+    yaml.match_indices("ref:").any(|(at, _)| {
+        let rest = yaml[at + 4..].trim_start_matches([' ', '\'', '"']);
+        rest.strip_prefix(name).is_some_and(|after| {
+            !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+    })
+}
 
 /// The document version this build reads and writes.
 pub const CONFIG_VERSION: i64 = 1;
@@ -240,6 +250,67 @@ impl Control {
                 plan_events.push((kind, required));
             }
         }
+        // With `"prune": true`, a kind the document lists is made to match it: sources and
+        // planned events the document leaves out are deleted. Segments, audiences and mappings
+        // are never deleted (they carry history). A source that a mapping or a pipeline still
+        // uses is not pruned: the whole document is refused and nothing changes.
+        let prune = document.get("prune").and_then(Value::as_bool) == Some(true);
+        let mut prune_sources: Vec<String> = Vec::new();
+        let mut prune_events: Vec<String> = Vec::new();
+        if prune {
+            if document.get("sources").is_some() {
+                let pipelines = self.pipelines_in(workspace).map_err(|d| vec![d])?;
+                let mut texts = Vec::new();
+                for p in &pipelines {
+                    let key = crate::pipeline_key(workspace, &p.name);
+                    texts.push((
+                        p.name.clone(),
+                        self.version(&key, p.version).map_err(|d| vec![d])?.yaml,
+                    ));
+                }
+                for existing in self.sources(workspace).map_err(|d| vec![d])? {
+                    if sources.iter().any(|(n, _)| *n == existing.name) {
+                        continue;
+                    }
+                    if self
+                        .mapping(workspace, &existing.name, None)
+                        .map_err(|d| vec![d])?
+                        .is_some()
+                    {
+                        problems.push(bad(
+                            "prune",
+                            format!(
+                                "{}: it has a mapping, which is never deleted",
+                                existing.name
+                            ),
+                        ));
+                    } else if let Some((user, _)) = texts
+                        .iter()
+                        .find(|(_, yaml)| refers_to(yaml, &existing.name))
+                    {
+                        problems.push(bad(
+                            "prune",
+                            format!("{}: pipeline {user} still uses it", existing.name),
+                        ));
+                    } else {
+                        prune_sources.push(existing.name);
+                    }
+                }
+            }
+            if document
+                .get("tracking_plan")
+                .is_some_and(|p| p.get("events").is_some())
+            {
+                let current = self.tracking_plan(workspace).map_err(|d| vec![d])?;
+                for e in current["events"].as_array().into_iter().flatten() {
+                    if let Some(kind) = e["event"].as_str()
+                        && !plan_events.iter().any(|(k, _)| k == kind)
+                    {
+                        prune_events.push(kind.to_owned());
+                    }
+                }
+            }
+        }
         if !problems.is_empty() {
             return Err(problems);
         }
@@ -363,6 +434,24 @@ impl Control {
                 }
                 note("tracking_mode", m, if same { "unchanged" } else { "apply" });
             }
+        }
+        for name in &prune_sources {
+            if !dry_run {
+                self.delete_source(workspace, name).map_err(one)?;
+            }
+            report
+                .entry("sources")
+                .or_default()
+                .push(json!({ "name": name, "action": "delete" }));
+        }
+        for kind in &prune_events {
+            if !dry_run {
+                self.remove_tracked_event(workspace, kind).map_err(one)?;
+            }
+            report
+                .entry("tracking_events")
+                .or_default()
+                .push(json!({ "name": kind, "action": "delete" }));
         }
         Ok(json!({ "dry_run": dry_run, "applied": report }))
     }

@@ -376,7 +376,13 @@ impl Embedder {
             }
             match self.call_once(texts) {
                 Ok(v) => return Ok(v),
-                Err(Step::Retry(why)) => last = why,
+                Err(Step::Retry(why, hint)) => {
+                    last = why;
+                    // A provider that says how long to wait is believed, up to a minute.
+                    if let Some(hint) = hint {
+                        wait = wait.max(hint.min(Duration::from_secs(60)));
+                    }
+                }
                 Err(Step::Stop(e)) => return Err(e),
             }
         }
@@ -425,25 +431,30 @@ impl Embedder {
         let resp = match req.send_string(&body.to_string()) {
             Ok(r) => r,
             Err(ureq::Error::Status(code, r)) => {
+                // `Retry-After` in whole seconds; a date form is not read.
+                let hint = r
+                    .header("Retry-After")
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .map(Duration::from_secs);
                 let detail = r.into_string().unwrap_or_default();
                 let detail: String = detail.chars().take(200).collect();
                 let msg = format!("HTTP {code}: {detail}");
                 return Err(if code == 429 || code >= 500 {
-                    Step::Retry(msg)
+                    Step::Retry(msg, hint)
                 } else {
                     Step::Stop(EmbedError::Refused(msg))
                 });
             }
             Err(ureq::Error::Transport(t)) => {
-                return Err(Step::Retry(format!(
-                    "cannot reach the provider: {}",
-                    t.kind()
-                )));
+                return Err(Step::Retry(
+                    format!("cannot reach the provider: {}", t.kind()),
+                    None,
+                ));
             }
         };
         let text = resp
             .into_string()
-            .map_err(|_| Step::Retry("the answer was cut off".to_owned()))?;
+            .map_err(|_| Step::Retry("the answer was cut off".to_owned(), None))?;
         let value: Value = serde_json::from_str(&text)
             .map_err(|_| Step::Stop(EmbedError::Bad("the answer is not JSON".to_owned())))?;
         parse_answer(&self.config, &value).map_err(Step::Stop)
@@ -451,7 +462,8 @@ impl Embedder {
 }
 
 enum Step {
-    Retry(String),
+    /// Try again; the second part is how long the provider asked us to wait, if it did.
+    Retry(String, Option<Duration>),
     Stop(EmbedError),
 }
 
