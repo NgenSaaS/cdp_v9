@@ -31,7 +31,7 @@ def main():
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("request", lambda r: requests.append(r.url))
         page.goto(BASE + "#/accounts")
-        page.wait_for_selector("h1:has-text('Customers')")
+        page.wait_for_selector("h1:has-text('Clients')")
         check(page.locator("tbody tr:has-text('default')").count() == 1, "the default customer is listed")
 
         page.fill("input[aria-label='Customer id']", "smokeco")

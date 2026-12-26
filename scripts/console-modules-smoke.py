@@ -153,10 +153,16 @@ def main():
             page.reload()
             page.wait_for_selector(wait_for, timeout=15000)
 
+        # The menu is grouped by what people do. The customer-profile pages are an add-on, off until switched on.
+        page.goto(f"{BASE}/console#/overview")
+        page.wait_for_selector("#nav a[href='#/sources']", timeout=15000)
+        check(page.locator("#nav a[href='#/customers']").count() == 0, "Customer 360 pages are hidden by default")
+        page.locator("#nav button", has_text="Customer 360 pages").click()
+        check(page.locator("#nav a[href='#/customers']").count() == 1, "the add-on switch shows the Customer 360 pages")
         # Every page renders without an error box or a script error.
         for route, heading in [("overview", "Overview"), ("customers", "Customer Explorer"),
                                ("segments", "Segments"), ("audiences", "Audiences"),
-                               ("sources", "Data Sources"), ("ingestion", "Data Ingestion"),
+                               ("sources", "Connections"), ("ingestion", "Event intake"),
                                ("quality", "Data Quality"), ("identity", "Identity Resolution"),
                                ("model", "Customer Attributes"), ("exports", "Exports"),
                                ("erasures", "Erasures"), ("requests", "Requests"), ("contracts", "Data Contracts"), ("groups", "Groups"), ("privacy", "Privacy"), ("pipelines", "Pipelines"),
