@@ -3445,6 +3445,167 @@
         }
       }
     },
+    "/v1/sources/{name}/migration": {
+      "post": {
+        "operationId": "planMigration",
+        "summary": "Plan (and optionally register) one pipeline per table to move many tables from this source to a registered target (audited)",
+        "tags": [
+          "sources"
+        ],
+        "x-required-role": "engineer",
+        "description": "Requires the engineer role. One pipeline per table, each reading source { ref: this source, config: { table } } and writing sink { ref: target, config: { table, mode, keys } }. Without tables, every base table the source shows (of one schema when given) is planned, at most 2000. A table with keys is upserted (or updated with mode update); the others use mode append (default) or replace. create_table makes missing MySQL target tables. With register true each pipeline is registered and a failure on one table does not stop the others.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "default"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "target"
+                ],
+                "properties": {
+                  "target": {
+                    "type": "string",
+                    "description": "Registered source to write to."
+                  },
+                  "tables": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "table or schema.table; omit for every table."
+                  },
+                  "schema": {
+                    "type": "string",
+                    "description": "Only this schema when tables is omitted."
+                  },
+                  "keys": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "description": "Key columns by table name."
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "append",
+                      "replace",
+                      "update"
+                    ]
+                  },
+                  "create_table": {
+                    "type": "boolean"
+                  },
+                  "prefix": {
+                    "type": "string",
+                    "description": "Put before each target table name."
+                  },
+                  "schedule": {
+                    "type": "object",
+                    "description": "{cron, timezone}"
+                  },
+                  "register": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pipeline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "pipeline": {
+                      "type": "string"
+                    },
+                    "landing_table": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such source.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not loadable: each reason is listed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role is below engineer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The control database or the identity provider is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sources/{name}/ingestion/promote": {
       "post": {
         "operationId": "promoteIngestion",

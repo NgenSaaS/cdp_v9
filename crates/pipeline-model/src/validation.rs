@@ -428,13 +428,14 @@ fn validate_lean_runtime(p: &Pipeline, options: ValidationOptions, out: &mut Vec
             | "odbc"
             | "sftp"
             | "parquet"
+            | "csv"
             | "iceberg"
             | "nats"
             | "kafka"
     ) {
         out.push(Diagnostic::invalid(
             "spec.sink.connector",
-            "lean runtime supports postgresql, mysql, sqlserver, odbc, sftp, iceberg, nats, kafka and parquet sinks",
+            "lean runtime supports postgresql, mysql, sqlserver, odbc, sftp, iceberg, nats, kafka, csv and parquet sinks",
         ));
     }
     for (index, transformation) in p.spec.transformations.iter().enumerate() {

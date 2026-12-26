@@ -16,10 +16,10 @@ impl Connector for CsvConnector {
                 },
                 Capability {
                     name: "write".into(),
-                    supported: false,
+                    supported: true,
                     parameters: vec![],
-                    limitations: vec!["no CSV sink: write Parquet or a database".into()],
-                    evidence: vec![],
+                    limitations: vec!["one local file per run, moved into place at commit".into()],
+                    evidence: vec!["crates/connectors/src/csv_sink.rs tests".into()],
                 },
                 Capability {
                     name: "predicate_pushdown".into(),
@@ -42,6 +42,8 @@ impl Connector for CsvConnector {
             lifecycle: vec![
                 "validate".into(),
                 "read".into(),
+                "write".into(),
+                "commit".into(),
                 "close".into(),
             ],
             schema_discovery: true,

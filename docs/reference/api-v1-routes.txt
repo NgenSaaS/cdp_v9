@@ -189,6 +189,7 @@ POST /v1/sources/{name}/ingestion/promote
 POST /v1/sources/{name}/mapping/preview
 POST /v1/sources/{name}/mapping/rollback
 POST /v1/sources/{name}/mapping/suggest
+POST /v1/sources/{name}/migration
 POST /v1/sources/{name}/pause
 POST /v1/sources/{name}/quality/snapshot
 POST /v1/sources/{name}/resume

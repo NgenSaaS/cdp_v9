@@ -239,4 +239,28 @@ A customer's own scripts and people use a key instead of the platform admin toke
 
 A key only sees its own customer's workspace, even when a request names no workspace. It cannot name another customer or use the platform account routes, and it stops working while the customer is suspended. Tested against a local PostgreSQL only; there are no per-customer logins or console page for keys yet.
 
+
+### Moving many tables
+
+`POST /v1/sources/{name}/migration` plans one pipeline per table, from a registered source to a registered target:
+
+```bash
+curl -X POST -H "Authorization: Bearer $CDP_API_TOKEN" -H "Content-Type: application/json" \
+  "$CDP_URL/v1/sources/shop/migration?workspace=acme" -d '{
+    "target": "warehouse",
+    "schema": "shop",
+    "keys": { "orders": ["id"] },
+    "create_table": true,
+    "register": true
+  }'
+```
+
+- Leave out `tables` to take every base table the source shows (at most 2000 a request; use `schema` to split).
+- A table named in `keys` is upserted on those columns; the others use `mode` (`append` by default, or `replace`). `mode: update` changes only rows already in the target.
+- `create_table` (MySQL targets) makes a missing table from the first rows, with the keys as primary key. An empty source table makes no target table.
+- Without `register` the pipelines come back as YAML to read first. With it they are registered, and a failure on one table is reported without stopping the rest. Add a `schedule` to make them scheduled.
+- Primary keys are not read from the source: give `keys` for the tables that need them.
+
+The `csv` sink writes one file per run: `sink: { connector: csv, config: { path: /data/out-{run_id}.csv, delimiter: ",", header: true } }`.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.
