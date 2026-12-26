@@ -239,6 +239,11 @@ A customer's own scripts and people use a key instead of the platform admin toke
 
 A key only sees its own customer's workspace, even when a request names no workspace. It cannot name another customer or use the platform account routes, and it stops working while the customer is suspended. Tested against a local PostgreSQL only; there are no per-customer logins or console page for keys yet.
 
+### Connect forms for CDC and Iceberg, and column types in the builder
+
+The Connect page has two more connectors. **PostgreSQL changes (CDC)** asks for the connection reference, the table, a replication slot and a publication; the source database needs `wal_level=logical` and a role with `REPLICATION`, and an unread slot holds back WAL there. **Apache Iceberg** is a target only: it asks for the catalog address (a secret reference), the table as `namespace.table`, the catalog type, an optional warehouse and an optional token reference; it always writes in append mode, and the Iceberg writer exists only in images built with the `iceberg` feature. The platform has no connection test for either, so the page saves the source and tells you to check it with `--dry-run`.
+
+In **Build a pipeline**, a line in Column mapping can end with `: integer` (or `string`, `float`, `boolean`, `date`) to convert that column, for example `amount -> total : float`. The builder writes a `cast` step after the mapping, on the target column's name. An Iceberg target is refused any mode except append.
 ### Customer keys: expiry and the console
 
 `POST /v1/accounts/<customer>/keys` also takes `"expires_in_days"` (1 to 3650). Leave it out for a key that does not expire. An expired key answers 401 like a revoked one, and the list shows `expires_at`. The Customers page has an "API keys of <customer>" panel for the customer you are working in: it lists keys with their state, makes a key (the key is shown once, at the top of the page, and is gone after a reload) and revokes one.
