@@ -27,7 +27,7 @@ Each connector names its conformance tests. Every database connector runs the sh
 | Capability | Supported | Parameters | Limitations |
 | --- | --- | --- | --- |
 | read | yes | — | — |
-| write | no | — | no CSV sink: write Parquet or a database |
+| write | yes | — | one local file per run, moved into place at commit |
 | predicate_pushdown | no | — | evaluated by native executor |
 
 - **Configuration schema:** `csv/v1`; secret references: none.

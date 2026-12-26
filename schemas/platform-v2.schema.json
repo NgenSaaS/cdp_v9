@@ -171,6 +171,42 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "csv"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "delimiter": {
+                        "description": "One character (default a comma); \\t is a tab.",
+                        "type": "string"
+                      },
+                      "header": {
+                        "description": "Write the column names first (default true).",
+                        "type": "boolean"
+                      },
+                      "path": {
+                        "description": "Local file; may contain {run_id}. Written whole at the end of the run.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "iceberg"
                   }
                 },
@@ -337,6 +373,10 @@
                 "properties": {
                   "config": {
                     "properties": {
+                      "create_table": {
+                        "description": "Make the table from the first batch's columns when it is absent (keys become the primary key). Default false.",
+                        "type": "boolean"
+                      },
                       "keys": {
                         "description": "Key columns: rows upsert on them.",
                         "items": {
@@ -349,7 +389,8 @@
                         "enum": [
                           "append",
                           "upsert",
-                          "replace"
+                          "replace",
+                          "update"
                         ]
                       },
                       "schema_drift": {
@@ -870,6 +911,7 @@
             "connector": {
               "description": "sink connector.",
               "enum": [
+                "csv",
                 "iceberg",
                 "kafka",
                 "mysql",

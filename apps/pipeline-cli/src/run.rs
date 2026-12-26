@@ -37,6 +37,7 @@ pub(crate) struct Progress {
 enum Sink {
     Postgres(Box<connectors::pg::PostgresSink>),
     Parquet(Box<connectors::formats::ParquetSink>),
+    Csv(Box<connectors::csv_sink::CsvSink>),
     Sftp(Box<connectors::sftp_io::SftpSink>),
     #[cfg(feature = "object-store")]
     Object(Box<connectors::object_io::ObjectSink>),
@@ -58,6 +59,7 @@ impl Sink {
         match self {
             Self::Postgres(sink) => sink.write(batch),
             Self::Parquet(sink) => sink.write(batch),
+            Self::Csv(sink) => sink.write(batch),
             Self::Sftp(sink) => sink.write(batch),
             #[cfg(feature = "object-store")]
             Self::Object(sink) => sink.write(batch),
@@ -89,6 +91,12 @@ impl Sink {
             #[cfg(feature = "odbc")]
             Self::Odbc(sink) => sink.commit(),
             Self::Parquet(sink) => sink.commit().map(|rows| connectors::pg::SinkReport {
+                rows_copied: rows,
+                rows_affected: rows,
+                mode: "replace".into(),
+                tls: None,
+            }),
+            Self::Csv(sink) => sink.commit().map(|rows| connectors::pg::SinkReport {
                 rows_copied: rows,
                 rows_affected: rows,
                 mode: "replace".into(),
@@ -820,6 +828,10 @@ fn run_inner(
         Sink::SqlServer(Box::new(
             connectors::sqlserver_io::SqlServerSink::new(url.clone(), &sink_config)
                 .map_err(wrap)?,
+        ))
+    } else if sink_kind == "csv" {
+        Sink::Csv(Box::new(
+            connectors::csv_sink::CsvSink::new(&sink_config, run_id).map_err(wrap)?,
         ))
     } else if sink_kind == "parquet" && connectors::dataset::is_dataset(&sink_config) {
         #[cfg(feature = "object-store")]

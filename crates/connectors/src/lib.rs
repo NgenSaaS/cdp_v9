@@ -4,6 +4,7 @@ pub mod api_io;
 pub mod api_source;
 pub mod cloud_secrets;
 pub mod csv;
+pub mod csv_sink;
 pub mod dataset;
 pub mod debezium;
 pub mod delta;

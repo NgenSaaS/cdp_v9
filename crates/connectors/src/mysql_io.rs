@@ -789,13 +789,37 @@ pub struct MySqlSink {
     table: String,
     keys: Vec<String>,
     mode: String,
+    create_table: bool,
     conn: Option<Conn>,
     columns: Vec<String>,
     report: SinkReport,
 }
 
+/// The column type a new table gets for an Arrow type.
+fn create_type(data_type: &Arrow, key: bool) -> Result<String, Diagnostic> {
+    Ok(match data_type {
+        Arrow::Boolean => "TINYINT(1)".into(),
+        Arrow::Int8 | Arrow::Int16 | Arrow::Int32 | Arrow::Int64 => "BIGINT".into(),
+        Arrow::UInt8 | Arrow::UInt16 | Arrow::UInt32 | Arrow::UInt64 => "BIGINT UNSIGNED".into(),
+        Arrow::Float16 | Arrow::Float32 | Arrow::Float64 => "DOUBLE".into(),
+        Arrow::Decimal128(p, s) if *s >= 0 && *p <= 65 => format!("DECIMAL({p},{s})"),
+        Arrow::Utf8 | Arrow::LargeUtf8 if key => "VARCHAR(191)".into(),
+        Arrow::Utf8 | Arrow::LargeUtf8 => "LONGTEXT".into(),
+        Arrow::Date32 | Arrow::Date64 => "DATE".into(),
+        Arrow::Timestamp(_, _) => "DATETIME(6)".into(),
+        Arrow::Binary | Arrow::LargeBinary if !key => "LONGBLOB".into(),
+        other => {
+            return Err(Diagnostic::invalid(
+                "spec.sink.config.create_table",
+                format!("no MySQL column type is chosen for {other}; create the table by hand"),
+            ));
+        }
+    })
+}
+
 impl MySqlSink {
-    /// Reads `table`, `keys`, `mode` (`append`, `upsert`, `replace`).
+    /// Reads `table`, `keys`, `mode` (`append`, `upsert`, `replace`, `update`)
+    /// and `create_table` (make the table from the first batch when absent).
     ///
     /// # Errors
     /// Returns a diagnostic for an invalid configuration.
@@ -820,16 +844,17 @@ impl MySqlSink {
             (None | Some("append"), true) => "append",
             (None | Some("upsert"), false) => "upsert",
             (Some("replace"), true) => "replace",
-            (Some("upsert"), true) => {
+            (Some("update"), false) => "update",
+            (Some("update" | "upsert"), true) => {
                 return Err(Diagnostic::invalid(
                     "spec.sink.config.keys",
-                    "upsert needs key columns",
+                    "upsert and update need key columns",
                 ));
             }
             _ => {
                 return Err(Diagnostic::invalid(
                     "spec.sink.config.mode",
-                    "use append, upsert (with keys) or replace",
+                    "use append, upsert or update (with keys) or replace",
                 ));
             }
         };
@@ -839,6 +864,10 @@ impl MySqlSink {
             table,
             keys,
             mode: mode.into(),
+            create_table: config
+                .get("create_table")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             conn: None,
             columns: Vec::new(),
             report: SinkReport {
@@ -871,6 +900,35 @@ impl MySqlSink {
                 ));
             }
         }
+        if self.create_table {
+            let mut defs = Vec::new();
+            for field in batch.schema().fields() {
+                let key = self.keys.contains(field.name());
+                defs.push(format!(
+                    "{} {}{}",
+                    quote(field.name()),
+                    create_type(field.data_type(), key)?,
+                    if key { " NOT NULL" } else { " NULL" }
+                ));
+            }
+            if !self.keys.is_empty() {
+                defs.push(format!(
+                    "PRIMARY KEY ({})",
+                    self.keys
+                        .iter()
+                        .map(|k| quote(k))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            // DDL commits on its own in MySQL, so the table is made before the transaction.
+            conn.query_drop(format!(
+                "CREATE TABLE IF NOT EXISTS {} ({})",
+                self.table,
+                defs.join(", ")
+            ))
+            .map_err(|e| my_error("PLAT-MY-002", &e))?;
+        }
         conn.query_drop("START TRANSACTION")
             .map_err(|e| my_error("PLAT-MY-002", &e))?;
         if self.mode == "replace" {
@@ -885,6 +943,7 @@ impl MySqlSink {
     ///
     /// # Errors
     /// Returns a diagnostic naming the column on bad values; nothing commits.
+    #[allow(clippy::too_many_lines)] // one batch, read top to bottom
     pub fn write(&mut self, batch: &RecordBatch) -> Result<(), Diagnostic> {
         if batch.num_rows() == 0 {
             return Ok(());
@@ -929,6 +988,48 @@ impl MySqlSink {
         let Some(conn) = self.conn.as_mut() else {
             return Ok(());
         };
+        if self.mode == "update" {
+            // Only rows already in the table change; a row whose key is absent is skipped.
+            let set: Vec<String> = self
+                .columns
+                .iter()
+                .filter(|c| !self.keys.contains(c))
+                .map(|c| format!("{} = ?", quote(c)))
+                .collect();
+            if set.is_empty() {
+                return Err(Diagnostic::invalid(
+                    "spec.sink.config.mode",
+                    "update needs at least one column that is not a key",
+                ));
+            }
+            let wh: Vec<String> = self
+                .keys
+                .iter()
+                .map(|k| format!("{} <=> ?", quote(k)))
+                .collect();
+            let sql = format!(
+                "UPDATE {} SET {} WHERE {}",
+                self.table,
+                set.join(", "),
+                wh.join(" AND ")
+            );
+            let at = |c: &String| self.columns.iter().position(|x| x == c);
+            for row in 0..batch.num_rows() {
+                let params: Vec<My> = self
+                    .columns
+                    .iter()
+                    .filter(|c| !self.keys.contains(c))
+                    .chain(self.keys.iter())
+                    .filter_map(at)
+                    .map(|i| param(batch.column(i), row))
+                    .collect();
+                conn.exec_drop(&sql, params)
+                    .map_err(|e| my_error("PLAT-MY-004", &e))?;
+                self.report.rows_copied += 1;
+                self.report.rows_affected += conn.affected_rows();
+            }
+            return Ok(());
+        }
         let chunk = (60_000 / self.columns.len().max(1)).clamp(1, 1000);
         let mut start = 0;
         while start < batch.num_rows() {

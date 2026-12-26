@@ -144,3 +144,103 @@ fn mysql_types_incremental_upsert_and_replace() {
     db.query_drop(format!("DROP TABLE {source}, {target}"))
         .expect("drop");
 }
+
+#[test]
+fn mysql_update_mode_create_table_and_a_csv_file_writer() {
+    let Some((_, mut db)) = services() else {
+        return;
+    };
+    let (source, made, existing) = (unique("my_s"), unique("my_made"), unique("my_ex"));
+    db.query_drop(format!(
+        "CREATE TABLE {source} (id BIGINT PRIMARY KEY, name VARCHAR(40), amount DECIMAL(12,2), seen DATETIME(6))"
+    ))
+    .expect("source");
+    db.query_drop(format!(
+        "INSERT INTO {source} VALUES (1, 'Ada', 10.50, '2024-03-01 10:00:00'), (2, 'Bob', NULL, NULL), (3, 'Cy', 3.00, '2024-03-02 00:00:00')"
+    ))
+    .expect("rows");
+    let pipeline = |name: &str, sink: &str| {
+        format!(
+            "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: {name} }}\nspec:\n  lifecycle: scheduled\n  schedule: {{ cron: '0 * * * *' }}\n  source: {{ connector: mysql, config: {{ url: 'secret://env/CDP_IT_MYSQL_URL', table: {source} }} }}\n  sink: {sink}\n"
+        )
+    };
+    let options = options();
+
+    // create_table: the table is made from the columns, keys become the primary key.
+    let create = pipeline(
+        "my-create",
+        &format!(
+            "{{ connector: mysql, config: {{ url: 'secret://env/CDP_IT_MYSQL_URL', table: {made}, keys: [id], create_table: true }} }}"
+        ),
+    );
+    let report = run_yaml_with(&create, &options).expect("create run");
+    assert_eq!((report.rows_read, report.rows_affected), (3, 3));
+    let key: Option<String> = db
+        .query_first(format!(
+            "SELECT column_name FROM information_schema.key_column_usage WHERE table_schema = DATABASE() AND table_name = '{made}' AND constraint_name = 'PRIMARY'"
+        ))
+        .expect("key");
+    assert_eq!(key.as_deref(), Some("id"));
+    run_yaml_with(&create, &options).expect("create again over the existing table");
+    let count: Option<i64> = db
+        .query_first(format!("SELECT COUNT(*) FROM {made}"))
+        .expect("count");
+    assert_eq!(count, Some(3), "a second run adds nothing");
+
+    // update: only rows already there change; absent keys are not inserted.
+    db.query_drop(format!("CREATE TABLE {existing} LIKE {source}"))
+        .expect("existing");
+    db.query_drop(format!(
+        "INSERT INTO {existing} VALUES (1, 'old', 0.00, NULL), (9, 'keep', 1.00, NULL)"
+    ))
+    .expect("existing rows");
+    let update = pipeline(
+        "my-update",
+        &format!(
+            "{{ connector: mysql, config: {{ url: 'secret://env/CDP_IT_MYSQL_URL', table: {existing}, keys: [id], mode: update }} }}"
+        ),
+    );
+    run_yaml_with(&update, &options).expect("update run");
+    let rows: Vec<(i64, String)> = db
+        .query(format!("SELECT id, name FROM {existing} ORDER BY id"))
+        .expect("rows");
+    assert_eq!(
+        rows,
+        vec![(1, "Ada".into()), (9, "keep".into())],
+        "row 1 updated, row 9 untouched, rows 2 and 3 not inserted"
+    );
+    let no_keys = pipeline(
+        "my-update-bad",
+        &format!(
+            "{{ connector: mysql, config: {{ url: 'secret://env/CDP_IT_MYSQL_URL', table: {existing}, mode: update }} }}"
+        ),
+    );
+    assert!(
+        run_yaml_with(&no_keys, &options).is_err(),
+        "update needs keys"
+    );
+
+    // csv file writer
+    let dir = std::env::temp_dir().join(unique("my_csv"));
+    let csv = pipeline(
+        "my-csv",
+        &format!(
+            "{{ connector: csv, config: {{ path: '{}/out-{{run_id}}.csv' }} }}",
+            dir.display()
+        ),
+    );
+    let report = run_yaml_with(&csv, &options).expect("csv run");
+    assert_eq!(report.rows_affected, 3);
+    let file = std::fs::read_dir(&dir)
+        .expect("dir")
+        .next()
+        .expect("one file")
+        .expect("entry")
+        .path();
+    let text = std::fs::read_to_string(file).expect("read");
+    assert!(
+        text.starts_with("id,name,amount,seen\n1,Ada,10.50,"),
+        "{text}"
+    );
+    assert_eq!(text.lines().count(), 4);
+}

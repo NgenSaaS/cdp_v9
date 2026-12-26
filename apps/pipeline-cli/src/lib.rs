@@ -162,6 +162,7 @@ pub mod kettle;
 pub mod lineage;
 pub mod mapping;
 pub mod metrics;
+pub mod migration;
 pub mod notify;
 pub mod openlineage;
 pub mod product;

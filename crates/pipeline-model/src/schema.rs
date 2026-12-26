@@ -385,6 +385,7 @@ fn kafka_sasl() -> Value {
     })
 }
 
+#[allow(clippy::too_many_lines)] // one table of sink settings
 fn sinks() -> Map<String, Value> {
     let mut out = Map::new();
     let reconcile = json!({
@@ -407,7 +408,13 @@ fn sinks() -> Map<String, Value> {
     );
     out.insert(
         "mysql".into(),
-        database_sink(&["append", "upsert", "replace"], &[]),
+        database_sink(
+            &["append", "upsert", "replace", "update"],
+            &[(
+                "create_table",
+                json!({ "type": "boolean", "description": "Make the table from the first batch's columns when it is absent (keys become the primary key). Default false." }),
+            )],
+        ),
     );
     out.insert(
         "sqlserver".into(),
@@ -426,6 +433,14 @@ fn sinks() -> Map<String, Value> {
             ("schema_drift", drift()),
             ("storage", storage()),
             ("staging", text("Local folder for object-storage uploads.")),
+        ]), "required": ["path"] }),
+    );
+    out.insert(
+        "csv".into(),
+        json!({ "type": "object", "properties": props(&[
+            ("path", text("Local file; may contain {run_id}. Written whole at the end of the run.")),
+            ("delimiter", text("One character (default a comma); \\t is a tab.")),
+            ("header", json!({ "type": "boolean", "description": "Write the column names first (default true)." })),
         ]), "required": ["path"] }),
     );
     out.insert(

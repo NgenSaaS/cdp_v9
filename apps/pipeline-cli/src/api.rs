@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 229] = [
+pub const ROUTES: [Route; 230] = [
     // A customer's secrets in OpenBao or Vault; a value is written, never returned.
     route("get", "/v1/secrets", Permission::Secrets, None),
     route(
@@ -468,6 +468,12 @@ pub const ROUTES: [Route; 229] = [
         "/v1/sources/{name}/ingestion/plan",
         Permission::SourceManage,
         Some("ingest.plan"),
+    ),
+    route(
+        "post",
+        "/v1/sources/{name}/migration",
+        Permission::SourceManage,
+        Some("migration.plan"),
     ),
     route(
         "post",
@@ -1273,6 +1279,7 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
             get(export_mapping).put(import_mapping),
         )
         .route("/v1/sources/{name}/ingestion/plan", post(plan_ingestion))
+        .route("/v1/sources/{name}/migration", post(plan_migration))
         .route(
             "/v1/sources/{name}/ingestion/promote",
             post(promote_ingestion),
@@ -5292,6 +5299,180 @@ async fn plan_ingestion(
         answer["registered"] = views::registered(&registered);
     }
     Ok(with_detail(ok(answer), detail))
+}
+
+/// The many-tables migration job: one pipeline per table, from this source to a registered
+/// target. Without "tables" every base table the source shows (optionally of one "schema") is
+/// planned. With "register": true each is registered, and one table that fails does not stop
+/// the others.
+#[allow(clippy::too_many_lines)] // one request, read top to bottom
+async fn plan_migration(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-MIG-001")?;
+    let text = |key: &str| document.get(key).and_then(Value::as_str).map(str::to_owned);
+    let target = text("target").ok_or_else(|| {
+        ApiError::from(
+            Diagnostic::invalid("target", "name the registered source to write to")
+                .with_code("PLAT-MIG-001"),
+        )
+    })?;
+    let listed: Option<Vec<String>> = document.get("tables").and_then(Value::as_array).map(|t| {
+        t.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    });
+    let keys: std::collections::BTreeMap<String, Vec<String>> = document
+        .get("keys")
+        .and_then(Value::as_object)
+        .map(|k| {
+            k.iter()
+                .map(|(table, cols)| {
+                    (
+                        table.clone(),
+                        cols.as_array()
+                            .map(|c| {
+                                c.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (mode, prefix, schema) = (
+        text("mode"),
+        text("prefix").unwrap_or_default(),
+        text("schema"),
+    );
+    let create_table = document
+        .get("create_table")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let schedule = document.get("schedule").filter(|v| !v.is_null()).cloned();
+    let register_it = document
+        .get("register")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let workspace = workspace(params.workspace);
+    let ws = workspace.clone();
+    let state2 = state.clone();
+    let source_name = name.clone();
+    let planned = blocking(move || {
+        let source = state2
+            .pool
+            .with(|c| c.source(&workspace, &source_name))
+            .map_err(ApiError::from)?
+            .ok_or_else(|| no_source(&source_name))?;
+        state2
+            .pool
+            .with(|c| c.ensure_source_active(&workspace, &source_name))
+            .map_err(ApiError::from)?;
+        let destination = state2
+            .pool
+            .with(|c| c.source(&workspace, &target))
+            .map_err(ApiError::from)?
+            .ok_or_else(|| no_source(&target))?;
+        state2
+            .pool
+            .with(|c| c.ensure_source_active(&workspace, &target))
+            .map_err(ApiError::from)?;
+        let tables = if let Some(t) = listed {
+            t
+        } else {
+            let found = crate::sources::discover(
+                &source,
+                schema.as_deref(),
+                &connectors::secrets::PlatformSecrets::from_env(),
+            )
+            .map_err(ApiError::from)?;
+            found["tables"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|t| t["type"].as_str().is_some_and(|k| k.contains("base table")))
+                .filter_map(|t| {
+                    let table = t["table"].as_str()?;
+                    Some(match t["schema"].as_str().filter(|s| !s.is_empty()) {
+                        Some(s) if schema.is_some() => format!("{s}.{table}"),
+                        _ => table.to_owned(),
+                    })
+                })
+                .collect()
+        };
+        crate::migration::pipelines(&crate::migration::Request {
+            source: &source_name,
+            target: &target,
+            target_connector: &destination.connector,
+            tables,
+            keys,
+            mode: mode.as_deref(),
+            create_table,
+            prefix: &prefix,
+            schedule,
+        })
+        .map_err(ApiError::from)
+    })
+    .await?;
+    let mut rows = Vec::new();
+    let mut failed = 0;
+    for (table, pipeline, doc) in planned {
+        let yaml = serde_yaml_ng::to_string(&doc).map_err(|e| {
+            ApiError::from(
+                Diagnostic::invalid("migration", e.to_string()).with_code("PLAT-MIG-001"),
+            )
+        })?;
+        let mut row = json!({ "table": table, "pipeline": pipeline });
+        if register_it {
+            let outcome = async {
+                let expanded = customer_document(&state, &ws, yaml.clone()).await?;
+                let parsed =
+                    blocking(move || crate::validate_yaml(&expanded).map_err(ApiError::from))
+                        .await?;
+                let (w, y) = (ws.clone(), yaml.clone());
+                with_control(&state, move |c| {
+                    c.register_in(&w, &parsed, &y, chrono::Utc::now(), None)
+                })
+                .await
+            }
+            .await;
+            match outcome {
+                Ok(registered) => row["registered"] = views::registered(&registered),
+                Err(e) => {
+                    failed += 1;
+                    row["error"] = json!(
+                        e.0.iter()
+                            .map(|d| d.message.clone())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    );
+                }
+            }
+        } else {
+            row["yaml"] = json!(yaml);
+        }
+        rows.push(row);
+    }
+    let detail = format!(
+        "{ws}/{name}: {} pipelines{}",
+        rows.len(),
+        if register_it {
+            format!(", {failed} not registered")
+        } else {
+            String::new()
+        }
+    );
+    Ok(with_detail(
+        ok(json!({ "count": rows.len(), "failed": failed, "pipelines": rows })),
+        detail,
+    ))
 }
 
 async fn promote_ingestion(
