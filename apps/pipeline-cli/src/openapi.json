@@ -303,7 +303,7 @@
     "/v1/pipelines": {
       "get": {
         "operationId": "listPipelines",
-        "summary": "List registered pipelines",
+        "summary": "List registered pipelines; each with what it reads and writes (from, to), its write mode, where it runs (runs_on) and its latest run",
         "responses": {
           "200": {
             "description": "By name.",
@@ -3448,7 +3448,7 @@
     "/v1/sources/{name}/migration": {
       "post": {
         "operationId": "planMigration",
-        "summary": "Plan (and optionally register) one pipeline per table to move many tables from this source to a registered target (audited)",
+        "summary": "Plan (and optionally register) one pipeline per table to move many tables from this source to a registered target; a table with a primary key is upserted on it unless use_primary_keys is false (audited)",
         "tags": [
           "sources"
         ],
@@ -7876,7 +7876,7 @@
     },
     "/v1/accounts": {
       "get": {
-        "summary": "The customer accounts (platform admin)",
+        "summary": "The customer accounts (platform admin), each with its usage: pipelines, runs and failures in the last 24 hours, runs going now, agents",
         "responses": {
           "200": {
             "description": "Done"
@@ -8902,6 +8902,39 @@
         "responses": {
           "200": {
             "description": "The new token, once"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/fleet": {
+      "get": {
+        "summary": "The platform's workers (those that took a run in the last 7 days), every client's agents with their health, and the queue (platform admin)",
+        "responses": {
+          "200": {
+            "description": "Done"
+          }
+        }
+      }
+    },
+    "/v1/platform/settings": {
+      "get": {
+        "summary": "What the installation is set up with, by presence only: secret manager host, sign-in, alert channels, approval settings, version (platform admin). No secret is shown",
+        "responses": {
+          "200": {
+            "description": "Done"
+          }
+        }
+      }
+    },
+    "/v1/convert": {
+      "post": {
+        "summary": "Turn Kettle (.ktr, .kjb) or Talend (.item) files into pipeline documents: {kind, files: [{name, text}], timezone}. Nothing is registered",
+        "responses": {
+          "200": {
+            "description": "The documents and what needs a manual look"
           },
           "422": {
             "description": "Refused"

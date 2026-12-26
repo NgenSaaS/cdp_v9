@@ -28,34 +28,20 @@ def first(items, key):
     return items[0][key] if isinstance(items, list) and items else None
 
 
-profiles = get("/v1/customers?limit=3")
-customer = first((profiles or {}).get("profiles") if isinstance(profiles, dict) else profiles, "id")
-datasets = get("/v1/datasets")
-dataset = first(datasets, "id")
 runs = get("/v1/runs")
 run = first(runs, "id")
 pipelines = get("/v1/pipelines")
 pipeline = first(pipelines, "name")
-segments = get("/v1/segments")
-segment = first(segments if isinstance(segments, list) else (segments or {}).get("segments"), "name")
-audiences = get("/v1/audiences")
-audience = first(audiences if isinstance(audiences, list) else (audiences or {}).get("audiences"), "name")
 sources = get("/v1/sources")
-source = first(sources if isinstance(sources, list) else (sources or {}).get("sources"), "name")
+source = first(sources, "name")
 
+# The Zorvek 1.0 menu: the client workspace, then the platform administrator's pages.
 PAGES = [
-    ("command-center", "#/"), ("overview", "#/overview"), ("customers-accounts", "#/accounts"),
-    ("customer-explorer", "#/customers"), ("customer-360", customer and f"#/customer/{customer}"),
-    ("segments", "#/segments"), ("segment-detail", segment and f"#/segment/{segment}"),
-    ("audiences", "#/audiences"), ("audience-detail", audience and f"#/audience/{audience}"),
-    ("runs", "#/runs"), ("run-detail", run and f"#/run/{run}"),
-    ("data-sources", "#/sources"), ("data-source-detail", source and f"#/sources/{source}"),
-    ("connect-a-source", "#/connect"), ("data-ingestion", "#/ingestion"), ("identity-resolution", "#/identity"),
-    ("data-model", "#/model"), ("data-quality", "#/quality"), ("exports", "#/exports"), ("traits", "#/traits"),
-    ("vector-sync", "#/vector"), ("approvals", "#/approvals"), ("requests", "#/requests"),
-    ("data-contracts", "#/contracts"), ("groups", "#/groups"), ("privacy", "#/privacy"), ("erasures", "#/erasures"),
-    ("pipelines", "#/pipelines"), ("pipeline-detail", pipeline and f"#/pipelines/{pipeline}"),
-    ("pipeline-builder", "#/builder"), ("datasets", "#/datasets"), ("dataset-detail", dataset and f"#/datasets/{dataset}"),
+    ("overview", "#/overview"), ("connections", "#/connections"), ("connection-detail", source and f"#/connections/{source}"),
+    ("add-connection", "#/connections/new"), ("pipelines", "#/pipelines"), ("pipeline-detail", pipeline and f"#/pipelines/{pipeline}"),
+    ("pipeline-builder", "#/builder"), ("move-many-tables", "#/migration"), ("runs", "#/runs"), ("run-detail", run and f"#/runs/{run}"),
+    ("where-it-runs", "#/runtime"), ("data-quality", "#/quality"), ("approvals-and-requests", "#/governance"),
+    ("team-and-api-keys", "#/access"), ("clients", "#/clients"), ("workers-and-agents", "#/fleet"), ("platform-settings", "#/platform"),
 ]
 
 os.makedirs(OUT, exist_ok=True)

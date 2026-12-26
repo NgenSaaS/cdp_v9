@@ -44,6 +44,20 @@ pub struct ArtifactRow {
     pub bytes: i64,
 }
 
+/// What the pipeline list shows beside each pipeline (E36-27): its current document, where it
+/// runs and its latest run.
+#[derive(Clone, Debug)]
+pub struct PipelineSummary {
+    /// The name the customer gave it.
+    pub name: String,
+    /// The current version's YAML.
+    pub yaml: String,
+    /// The client agent it is set to run on, `None` for the platform's workers.
+    pub agent: Option<String>,
+    /// The latest run: job id, state, when it ended (or was created), rows written.
+    pub last_run: Option<(i64, String, DateTime<Utc>, Option<i64>)>,
+}
+
 fn not_found(path: &str, message: String) -> Diagnostic {
     Diagnostic::invalid(path, message).with_code("PLAT-CTL-005")
 }
@@ -107,6 +121,46 @@ impl Control {
             .query(&sql, &[&workspace])
             .map_err(|e| db_error("pipelines", &e))?;
         Ok(rows.iter().map(pipeline_row).collect())
+    }
+
+    /// The current document, agent and latest run of every pipeline of `workspace`.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn pipeline_summaries(
+        &mut self,
+        workspace: &str,
+    ) -> Result<Vec<PipelineSummary>, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT p.name, v.yaml, g.name, j.id, j.state, coalesce(j.finished_at, j.created_at), j.rows_written
+                     FROM {s}.pipelines p
+                     JOIN {s}.pipeline_versions v ON v.name = p.name AND v.version = p.version
+                     LEFT JOIN {s}.agents g ON g.id = p.agent_id
+                     LEFT JOIN LATERAL (SELECT id, state, finished_at, created_at, rows_written FROM {s}.jobs
+                                        WHERE pipeline = p.name ORDER BY id DESC LIMIT 1) j ON true
+                     WHERE p.workspace = $1 ORDER BY p.name"
+                ),
+                &[&workspace],
+            )
+            .map_err(|e| db_error("pipeline summaries", &e))?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let key: String = r.get(0);
+                PipelineSummary {
+                    name: crate::key_name(&key).to_owned(),
+                    yaml: r.get(1),
+                    agent: r.get(2),
+                    last_run: r
+                        .get::<_, Option<i64>>(3)
+                        .map(|id| (id, r.get(4), r.get(5), r.get(6))),
+                }
+            })
+            .collect())
     }
 
     /// One registered pipeline.

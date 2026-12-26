@@ -105,6 +105,34 @@ pub fn pipeline(p: &PipelineRow, versions: Option<&[VersionRow]>) -> Value {
     value
 }
 
+/// Adds what the pipeline list shows (E36-27): what it reads and writes, how it writes, where it
+/// runs and its latest run. A document that cannot be read leaves the fields out.
+pub fn add_summary(value: &mut Value, summary: &control::runs::PipelineSummary) {
+    let end = |doc: &Value, side: &str| {
+        let part = &doc["spec"][side];
+        let name = part["ref"].as_str().or_else(|| part["connector"].as_str());
+        json!({
+            "ref": part["ref"].as_str(),
+            "connector": part["connector"].as_str(),
+            "name": name,
+            "table": part["config"]["table"].as_str().or_else(|| part["config"]["path"].as_str()),
+        })
+    };
+    if let Ok(doc) = serde_yaml_ng::from_str::<Value>(&summary.yaml) {
+        value["from"] = end(&doc, "source");
+        value["to"] = end(&doc, "sink");
+        value["mode"] = json!(
+            doc["spec"]["sink"]["config"]["mode"]
+                .as_str()
+                .unwrap_or("append")
+        );
+    }
+    value["runs_on"] = json!(summary.agent.as_ref().map(|a| format!("agent:{a}")));
+    value["last_run"] = summary.last_run.as_ref().map_or(Value::Null, |(id, state, at, rows)| {
+        json!({ "id": id, "state": state, "at": at.to_rfc3339(), "rows_written": rows })
+    });
+}
+
 /// A job (a queued, running or finished run); with `artifacts`, what it kept.
 #[must_use]
 pub fn job(j: &JobRow, artifacts: Option<&[ArtifactRow]>) -> Value {
@@ -125,6 +153,7 @@ pub fn job(j: &JobRow, artifacts: Option<&[ArtifactRow]>) -> Value {
         "created_at": j.created_at.to_rfc3339(),
         "started_at": j.started_at.map(|t| t.to_rfc3339()),
         "finished_at": j.finished_at.map(|t| t.to_rfc3339()),
+        "ran_on": j.ran_on,
     });
     let mut parameters = j.parameters.clone();
     if let Some(range) = crate::Backfill::take_from(&mut parameters) {

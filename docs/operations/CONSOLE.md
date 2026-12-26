@@ -13,32 +13,49 @@ On a server with a token or OIDC configured, the page asks for a bearer token (t
 
 **Browser sign-in (OIDC).** With `--oidc-client-id` (`CDP_OIDC_CLIENT_ID`) the sign-in form also offers "Sign in with your organisation account": the authorization-code flow with PKCE (S256) and a `state` check. Register the client at your identity provider with the redirect URI `<console address>/console` (for example `https://cdp.example.org/console`), and let it issue access tokens for the audience the server expects (`--oidc-audience`) with the role claim `--oidc-roles-claim` reads. The server trades the code for the token (`POST /console/oidc/token`), so the page makes no cross-origin call to the provider and a confidential client keeps `--oidc-client-secret` (`CDP_OIDC_CLIENT_SECRET`) on the server; a public client leaves it unset. The token is kept like a pasted one (tab-only `sessionStorage`) and the code is removed from the address bar. Scopes default to `openid profile` (`--oidc-scope`). There is no refresh token handling: when the access token expires the API refuses it and the page returns to sign-in.
 
-Tested against a local identity provider (`cargo test -p pipeline-cli --test oidc_login`, and `scripts/oidc-console-smoke.py` drives the real page in Chrome against a local identity provider: sign-in, a tampered state refused, sign-out, and what an operator does and does not see on the Data Model, Exports and Erasures pages; the `console` CI job runs it). Not tested against a particular product (Keycloak, Entra ID, Okta and the like): their token endpoints, audience and role claims differ in setup, so expect to adjust `--oidc-audience` and `--oidc-roles-claim` for yours.
+Tested against a local identity provider (`cargo test -p pipeline-cli --test oidc_login`, and `scripts/oidc-console-smoke.py` drives the real page in Chrome against a local identity provider: sign-in, a tampered state refused, sign-out, and what an operator does and does not see (no builder, no keys, no enrolment, no approvals, no platform pages); the `console` CI job runs it). Not tested against a particular product (Keycloak, Entra ID, Okta and the like): their token endpoints, audience and role claims differ in setup, so expect to adjust `--oidc-audience` and `--oidc-roles-claim` for yours.
 
-## What it shows
+## What it shows (Zorvek 1.0)
 
-| View | Content | Stories |
-| --- | --- | --- |
-| Runs | Recent runs with state, rows and start time; filter by pipeline; refreshes every 3 s while anything is queued or running | E13-1 |
-| Run | Summary, attempts, parameters, the error of a failed attempt, diagnostics and failed quality rules from the evidence, stage timings, the evidence page itself and `evidence.json` | E13-1 |
-| Pipelines | Registered pipelines, schedule and next fire time | E13-2 |
-| Pipeline | Versions, the registered document, the plan (operator graph and the planner's explanation) and recent runs | E13-2 |
-| Datasets | The catalog, and for each dataset its owner, tags, schema with classification, and a lineage graph that links to the neighbouring datasets and the pipelines that write it | E13-2 |
+The menu is the storyboard's (the Zorvek 1.0 mockup). A person works in one client at a time, chosen in the header; a platform administrator (role admin, not limited to some clients) also has a "View as: Platform admin" switch for the installation's own pages. Pages a role cannot use are left out of the menu, and the API refuses the action regardless of what the page shows.
 
-## Actions (E13-3)
+| Menu | Page | What it does | API it uses |
+| --- | --- | --- | --- |
+| Workspace | Overview | Pipelines and how many are due in the next hour; runs and rows moved in the last 24 hours; open issues and approvals waiting; what needs attention; recent runs | `/v1/pipelines`, `/v1/runs`, `/v1/activity`, `/v1/approvals` |
+| Connect | Connections and secrets | Every connection with its type, what pipelines use it as, its secret reference, its last test and how it is doing (from its pipelines' latest runs). Open one to test it, list its tables (with primary keys), move many tables from it, pause it, or see what disconnecting would stop. The client's secrets (values never shown). Event intake: streams and write keys | `/v1/sources…`, `/v1/secrets`, `/v1/event-streams`, `/v1/write-keys` |
+| Connect | Add connection | Name, type, secret reference and the settings of the type; saved and tested | `PUT /v1/sources/{name}`, `…/test` |
+| Build | Pipelines | Every pipeline with what it reads and writes, write mode, schedule, where it runs, version and last run; filter; import Kettle or Talend files (converted in the server, shown, registered only when asked) | `/v1/pipelines`, `POST /v1/convert` |
+| Build | Pipeline | Run now, pause the schedule, choose where it runs, backfill, recent runs, lineage, versions with changes, the document | `/v1/pipelines/{name}…`, `/v1/backfills` |
+| Build | Pipeline builder | Steps Read (table from discovery, optional incremental column), Filter, Map and cast (keep, rename, change type per column), Quality gate (rules that set a row aside, warn, or stop the run), Write (mode; upsert keys filled from the primary key; create the MySQL table), Run (name, schedule, where). Check validates and plans; Save version registers | `/v1/sources/{name}/schema`, `/v1/validate`, `/v1/plan`, `POST /v1/pipelines` |
+| Build | Move many tables | From, to, schema, all base tables or a chosen list, mode for tables without a key, prefix, schedule. The review lists one pipeline per table, upserted on its primary key where it has one; nothing is created until confirmed | `POST /v1/sources/{name}/migration` |
+| Operate | Runs and Run | Every run with where it ran (`ran_on`), rows and time; a run's log, quality rules, diagnosis, evidence; run again, cancel, download the log | `/v1/runs…` |
+| Operate | Where it runs | The cloud workers for this client; its agents with health; enrolment keys; key rotation; choose where a pipeline runs | `/v1/agents…`, `PUT /v1/pipelines/{name}/runs-on` |
+| Operate | Data quality | The rules in this client's pipelines: rows checked and failing, rows set aside (masked), rules failing now, pass rate per rule; source column changes to review | `/v1/quality/results`, `/v1/quality/failed`, `/v1/schema-changes` |
+| Govern | Approvals and requests | Backfills and exports waiting for a second person; requests from the people the data is about; how long each kind of data is kept | `/v1/approvals`, `/v1/subject-requests`, `/v1/retention` |
+| Govern | Team and API keys | Who you are signed in as and the roles; the client's API keys (shown once, with expiry); configuration as code (export, preview, apply) | `/v1/me`, `/v1/accounts/{id}/keys`, `/v1/config/…` |
+| Platform | Clients | Every client with pipelines, runs in 24 hours, runs at once, agents and state; create, open, suspend, resume, archive | `/v1/accounts` (with `usage`) |
+| Platform | Workers and agents | Cloud workers (known by the runs they took in the last 7 days), every client's agents, the queue and the failed share | `GET /v1/fleet` |
+| Platform | Platform settings | Health, the secret manager, sign-in, alerts and approval settings (by presence: no secret is shown), and the audit trail | `GET /v1/platform/settings`, `/readyz`, `/v1/audit` |
+
+The customer-profile pages of earlier versions (Customer Explorer, Identity Resolution, Customer Attributes, Traits, Groups, Vector Sync, Segments, Audiences, Exports, Erasures, Data Contracts) are not in the console. Their API routes are unchanged.
+
+Not in the console yet: a dry run of a pipeline on a sample of rows (the CLI's `dry-run` reads the source on the machine that runs it, and the API has no such route); a list of the people who have signed in; a Join step in the builder; editing an existing pipeline in the builder (open it, change the document, register it through the API).
+
+## Actions and roles
 
 | Action | Needs | Audited as |
 | --- | --- | --- |
-| Run now, with `name=value` parameters | operator | `run.trigger` |
+| Run now, run again | operator | `run.trigger` |
 | Cancel a queued run | operator | `run.cancel` |
-| Backfill a range (`from`, optional `to`) of an incremental source | operator | `run.trigger` |
+| Request a backfill | operator | `backfill.request` |
 | Pause or resume a schedule | operator | `schedule.pause`, `schedule.resume` |
-
-The buttons are shown to operators and above; the API enforces the role regardless of what the page shows. A viewer sees the same pages without the buttons.
-
-A backfill is queued as a run whose range travels with the job (`backfill: {from, to}` in the trigger body). The API checks the range against the current version before queuing, with the same refusals as `pipeline-cli backfill` (`PLAT-BKF-001`/`-002`), and the worker applies it like the CLI does (tests/backfill_queue.rs queues a range through the API, runs a worker, and checks that only the range was reloaded and the live cursor stayed put); the run page shows the range. It holds its own lease, so the live schedule keeps running.
-
-**Logs:** a worker keeps each run's log with its job (`GET /v1/runs/{id}/logs?after=N`; at most 5000 lines of 4000 bytes) and the run page shows it, refreshing while the run is queued or running. The log holds the job claim, backfill range, stage timings, diagnostics and outcome: names, counts and redacted messages, never secrets. It is a run log, not captured process output, and stage lines are written when the run ends, not as each stage finishes. Runs from before this change, and runs started by the CLI directly, have no log.
+| Test, pause or resume a connection | engineer | `source.test`, `source.pause`, `source.resume` |
+| Save a pipeline (builder, import), choose where it runs | engineer | `pipeline.register`, `pipeline.runs_on` |
+| Plan or create many tables' pipelines | engineer | `migration.plan` (and `pipeline.register` for each) |
+| Add or delete a secret | engineer | `secret.put`, `secret.delete` |
+| Preview or apply configuration | engineer | `config.apply` |
+| Enrol, rotate or revoke an agent; make or revoke a key; approve; change retention | admin | `agent.enrol`, `agent.rotate`, `account.key.create`, `account.key.revoke`, `backfill.decide`, `export.decide`, `retention.set` |
+| Clients (create, suspend, resume, archive, limits) | platform administrator | `account.create`, `account.suspend`, `account.resume`, `account.archive`, `account.limits` |
 
 ## Security
 
@@ -49,4 +66,4 @@ A backfill is queued as a run whose range travels with the job (`backfill: {from
 
 ## Checking it
 
-`cargo test -p pipeline-cli --test api` checks the headers and the no-`innerHTML` rule. `scripts/console-smoke.py` drives a real Chrome through sign-in (wrong token, then right), a run with its evidence, a pipeline's plan, run and cancel, and a dataset's lineage; it needs `pip install playwright` and Chrome, and queues one run on the server you point it at. Set `CDP_CONSOLE_SHOTS=dir` to save screenshots. It is not part of CI. `scripts/console-modules-smoke.py` is: the `console` CI job starts the server on a scratch schema and drives the customer-module pages in Chrome (every page opens without an error; Customer Explorer filter, sort and saved search; the segment builder through save, publish and evaluate; Data Model, Identity rules, segment schedule, mapping rollback, export approval, erasures and the attribute profile). Run it locally the same way, against a server with no `CDP_API_TOKEN` and `SMOKE_PG_URL` set to a database URL (a mapped source needs the secret to exist, but it is never connected to).
+`cargo test -p pipeline-cli --test api` checks the headers and the no-`innerHTML` rule. `scripts/console-smoke.py` is run by the `console` CI job: it starts from a scratch control schema, makes two small PostgreSQL schemas, runs one pipeline with a worker, and drives every screen in Chrome: the menu is the storyboard's and has no customer-profile pages; each page opens without an error; a run shows where it ran and its quality rule; a connection is tested; the builder makes a pipeline with a renamed column, a quality rule and the upsert key read from the primary key; Move many tables plans three tables (two upserted on their keys, one appended) and creates them; Data quality shows the masked rows; keys and enrolment keys are shown once; the platform pages open; another client sees none of this client's pipelines or rows; and a viewer key sees no builder, cannot make keys and is refused the platform pages. Run it locally against a server with no `CDP_API_TOKEN`, with `SMOKE_PG_URL` set to the database (in the server's environment and the script's) and `CDP_CONTROL_URL`, `CDP_CONTROL_SCHEMA` set for the worker it starts. `scripts/oidc-console-smoke.py` checks browser sign-in and what an operator does not see. `scripts/console-shots.py DIR` saves a picture of every page.

@@ -444,7 +444,7 @@ impl Control {
         let prefix = format!("ingest-{workspace}-");
         let wanted = match (source, pipeline) {
             (Some(src), _) => format!("{prefix}{src}"),
-            (None, Some(p)) => p.to_owned(),
+            (None, Some(p)) => crate::pipeline_key(workspace, p),
             (None, None) => String::new(),
         };
         let limit = limit.clamp(1, MAX_RUNS);
@@ -457,16 +457,20 @@ impl Control {
                      WHERE j.state = 'succeeded'
                        AND ($1 = '' OR j.pipeline = $1)
                        AND ($1 <> '' OR j.pipeline NOT LIKE 'ingest-%' OR left(j.pipeline, length($2)) = $2)
+                       AND (left(j.pipeline, length($2)) = $2
+                            OR ($4 = 'default' AND position('/' in j.pipeline) = 0 AND j.pipeline NOT LIKE 'ingest-%')
+                            OR left(j.pipeline, length($4) + 1) = $4 || '/')
                      ORDER BY j.finished_at DESC NULLS LAST, j.id DESC LIMIT $3"
                 ),
-                &[&wanted, &prefix, &limit],
+                &[&wanted, &prefix, &limit, &workspace],
             )
             .map_err(|e| db_error("quality results", &e))?;
         let mut runs = Vec::new();
         let mut trend: std::collections::BTreeMap<(String, String), Vec<f64>> =
             std::collections::BTreeMap::new();
         for r in &rows {
-            let (job, name, run_id): (i64, String, Option<String>) = (r.get(0), r.get(1), r.get(2));
+            let (job, key, run_id): (i64, String, Option<String>) = (r.get(0), r.get(1), r.get(2));
+            let name = crate::key_name(&key).to_owned();
             let finished: Option<chrono::DateTime<chrono::Utc>> = r.get(3);
             let content: String = r.get(4);
             let Ok(evidence) = serde_json::from_str::<Value>(&content) else {
@@ -503,16 +507,19 @@ impl Control {
                          WHERE state = 'failed'
                            AND ($1 = '' OR pipeline = $1)
                            AND ($1 <> '' OR pipeline NOT LIKE 'ingest-%' OR left(pipeline, length($2)) = $2)
+                       AND (left(pipeline, length($2)) = $2
+                            OR ($4 = 'default' AND position('/' in pipeline) = 0 AND pipeline NOT LIKE 'ingest-%')
+                            OR left(pipeline, length($4) + 1) = $4 || '/')
                          ORDER BY finished_at DESC NULLS LAST, id DESC LIMIT $3"
                     ),
-                    &[&wanted, &prefix, &limit],
+                    &[&wanted, &prefix, &limit, &workspace],
                 )
                 .map_err(|e| db_error("failed runs", &e))?;
             for r in &failed {
                 let at: Option<chrono::DateTime<chrono::Utc>> = r.get(3);
                 let message: Option<String> = r.get(4);
                 runs.push(json!({
-                    "state": "failed", "job": r.get::<_, i64>(0), "pipeline": r.get::<_, String>(1),
+                    "state": "failed", "job": r.get::<_, i64>(0), "pipeline": crate::key_name(&r.get::<_, String>(1)),
                     "run_id": r.get::<_, Option<String>>(2),
                     "finished_at": at.map(|t| t.to_rfc3339()),
                     "error": message.map(|m| m.chars().take(300).collect::<String>()),

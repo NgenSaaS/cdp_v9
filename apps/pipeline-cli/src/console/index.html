@@ -3,33 +3,35 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
-<title>Zorvek Labs · Data platform console</title>
+<meta name="color-scheme" content="light">
+<title>Zorvek · Data platform</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/console/app.css">
 </head>
 <body>
 <div class="app" id="app">
-  <aside class="side" id="side" aria-label="Main">
-    <a class="brand" href="#/"><span class="bt">zorvek <b>Labs</b><small>DATA PLATFORM</small></span></a>
-    <nav class="nav" id="nav"></nav>
-    <div class="side-foot"><button id="collapse" type="button" aria-label="Collapse sidebar">«  <span class="lbl">Collapse</span></button></div>
-  </aside>
+  <nav class="side" id="side" aria-label="Main">
+    <a class="brand" href="#/">
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="8" fill="#0E7C6B"></rect><path d="M8 9h14L8 21h14" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      <span><b>Zorvek</b><small>Data platform 1.0</small></span>
+    </a>
+    <div id="nav"></div>
+  </nav>
   <div class="mainc">
     <header class="top">
-      <button id="burger" type="button" aria-label="Open menu">Menu</button>
-      <nav class="crumbs" id="crumbs" aria-label="Breadcrumb"></nav>
-      <span class="sp"></span>
-      <label class="cust" id="custbox" hidden><span class="lbl2">Customer</span> <select id="cust" aria-label="Customer"></select></label>
-      <button class="srch" id="srch" type="button" aria-label="Search and jump (Ctrl K)"><span>Search</span><span class="kbd lbl2">Ctrl K</span></button>
-      <span class="chip" id="health" role="status">Checking…</span>
-      <button id="theme" type="button" aria-label="Switch colour theme"></button>
-      <span id="who"></span>
+      <button id="burger" class="b" type="button" aria-label="Open menu">Menu</button>
+      <div class="ctx"><span class="p mut" id="ctx">…</span><nav class="crumbs" id="crumbs" aria-label="Breadcrumb"></nav></div>
+      <div class="tools">
+        <label class="cust" id="custbox" hidden><span>Client</span> <select id="cust" aria-label="Client"></select></label>
+        <div class="viewas" id="viewas" hidden><span>View as</span>
+          <div class="seg"><button type="button" id="as-client">Client workspace</button><button type="button" id="as-admin">Platform admin</button></div>
+        </div>
+        <span id="who"></span>
+      </div>
     </header>
     <main id="view"><p>Loading…</p></main>
   </div>
 </div>
-<div class="ov" id="ov"><div class="cmdk" role="dialog" aria-modal="true" aria-label="Jump to"><input type="text" id="cmdq" placeholder="Jump to a page, pipeline or run number…" aria-label="Jump to" autocomplete="off"><ul id="cmdl" role="listbox"></ul></div></div>
 <script src="/console/app.js"></script>
 </body>
 </html>

@@ -440,7 +440,11 @@ impl Connection {
             ));
         }
         let rows = self.query_text(&format!(
-            "SELECT TOP {CATALOG_LIMIT} c.TABLE_SCHEMA, c.TABLE_NAME, t.TABLE_TYPE, c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE \
+            "SELECT TOP {CATALOG_LIMIT} c.TABLE_SCHEMA, c.TABLE_NAME, t.TABLE_TYPE, c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, \
+             CASE WHEN EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc \
+               JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k ON k.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
+               WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY' AND tc.TABLE_SCHEMA = c.TABLE_SCHEMA AND tc.TABLE_NAME = c.TABLE_NAME AND k.COLUMN_NAME = c.COLUMN_NAME) \
+             THEN 'YES' ELSE 'NO' END \
              FROM INFORMATION_SCHEMA.COLUMNS c \
              JOIN INFORMATION_SCHEMA.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME \
              WHERE c.TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA') AND ('{schema}' = '' OR c.TABLE_SCHEMA = '{schema}') \
@@ -457,6 +461,7 @@ impl Connection {
                     column: cell(3),
                     data_type: cell(4),
                     nullable: cell(5) == "YES",
+                    key: cell(6) == "YES",
                 }
             })
             .collect())

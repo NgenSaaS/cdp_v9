@@ -42,13 +42,15 @@ pub struct JobRow {
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
     pub parameters: BTreeMap<String, String>,
+    /// The worker that took the run, or `agent:<name>` for a client agent; `None` before it starts.
+    pub ran_on: Option<String>,
 }
 
 /// The columns [`job_row`] reads, in order.
 pub(crate) const JOB_COLUMNS: &str =
     "id, pipeline, version, scheduled_for, reason, state, attempts,
     max_attempts, run_id, rows_read, rows_written, error, created_at, started_at, finished_at,
-    bytes_written, parameters";
+    bytes_written, parameters, ran_on";
 
 pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
     let key: String = row.get(1);
@@ -71,6 +73,7 @@ pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
         finished_at: row.get(14),
         bytes_written: row.get(15),
         parameters: parameters(row.get(16)),
+        ran_on: row.get(17),
     }
 }
 
@@ -215,6 +218,9 @@ impl Control {
             .query_opt(
                 &format!(
                     "UPDATE {s}.jobs j SET state = 'running', lease_owner = $1,
+                         ran_on = CASE WHEN $1 LIKE 'agent:%'
+                             THEN 'agent:' || coalesce((SELECT g.name FROM {s}.agents g WHERE 'agent:' || g.id = $1), substr($1, 7))
+                             ELSE $1 END,
                          lease_until = now() + make_interval(secs => $2),
                          heartbeat_at = now(), started_at = now(), attempts = attempts + 1,
                          error = NULL

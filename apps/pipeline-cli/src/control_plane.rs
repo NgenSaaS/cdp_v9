@@ -177,9 +177,10 @@ fn keep_quarantined_rows(
     report: &crate::RunReport,
     log: Option<&crate::RunLog>,
 ) {
+    // The job carries the pipeline's key: `name` in the default workspace, `workspace/name` elsewhere.
     let stored = control.record_pipeline_rejects(
-        "default",
-        &job.pipeline,
+        control::key_workspace(&job.pipeline),
+        control::key_name(&job.pipeline),
         &report.run_id,
         &report.quarantined_rows,
     );

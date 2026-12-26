@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 245] = [
+pub const ROUTES: [Route; 248] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -137,6 +137,11 @@ pub const ROUTES: [Route; 245] = [
     ),
     // Customer accounts (E36-1): platform level, admin only.
     route("get", "/v1/accounts", Permission::Accounts, None),
+    // The machines that run every client's pipelines, and the installation's settings (E36-27).
+    route("get", "/v1/fleet", Permission::Accounts, None),
+    route("get", "/v1/platform/settings", Permission::Accounts, None),
+    // Kettle and Talend files turned into pipeline documents in the browser; nothing is registered.
+    route("post", "/v1/convert", Permission::Register, None),
     route(
         "post",
         "/v1/accounts",
@@ -1541,6 +1546,9 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/secrets", get(list_secrets))
         .route("/v1/secrets/{name}", put(put_secret).delete(delete_secret))
         .route("/v1/accounts", get(list_accounts).post(create_account))
+        .route("/v1/fleet", get(fleet))
+        .route("/v1/platform/settings", get(platform_settings))
+        .route("/v1/convert", post(convert_files))
         .route("/v1/accounts/adopt", post(adopt_accounts))
         .route("/v1/accounts/{id}", get(get_account))
         .route("/v1/accounts/{id}/suspend", post(suspend_account))
@@ -2342,10 +2350,140 @@ struct AccountBody {
 }
 
 async fn list_accounts(State(state): State<Shared>) -> ApiResult {
-    let rows = with_control(&state, Control::accounts).await?;
+    let (rows, usage) = with_control(&state, |c| Ok((c.accounts()?, c.account_usage()?))).await?;
     Ok(ok(Value::Array(
-        rows.iter().map(control::accounts::Account::view).collect(),
+        rows.iter()
+            .map(|a| {
+                let mut view = a.view();
+                let u = usage.get(&a.id).cloned().unwrap_or_default();
+                view["usage"] = json!({
+                    "pipelines": u.pipelines, "runs_24h": u.runs_24h, "failed_24h": u.failed_24h,
+                    "running": u.running, "agents": u.agents,
+                });
+                view
+            })
+            .collect(),
     )))
+}
+
+/// The platform's workers, every client's agents and the queue (E36-27).
+async fn fleet(State(state): State<Shared>) -> ApiResult {
+    Ok(ok(with_control(&state, Control::fleet).await?))
+}
+
+/// What this installation is set up with, by presence only: no address that holds a
+/// credential, no token and no secret value is shown (E36-27).
+async fn platform_settings(State(state): State<Shared>) -> ApiResult {
+    let isolation = with_control(&state, Control::isolation_enforced).await?;
+    let present = |name: &str| std::env::var(name).is_ok_and(|v| !v.trim().is_empty());
+    let vault_host = std::env::var("VAULT_ADDR").ok().and_then(|a| {
+        a.split("://")
+            .nth(1)
+            .map(|rest| rest.split(['/', '@']).next().unwrap_or("").to_owned())
+            .filter(|h| !h.is_empty())
+    });
+    let oidc = state.oidc.as_ref().and_then(|o| o.login_start());
+    let channels = crate::notify::activity_channels();
+    Ok(ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "control_database": { "ready": true, "isolation_enforced": isolation },
+        "secret_store": {
+            "configured": vault_host.is_some(),
+            "kind": vault_host.as_ref().map(|_| "OpenBao or Vault (KV v2)"),
+            "host": vault_host,
+            "writes_enabled": present("CDP_SECRETS_WRITE_TOKEN") || present("CDP_SECRETS_WRITE_TOKEN_FILE"),
+        },
+        "sign_in": {
+            "organisation_accounts": oidc.is_some(),
+            "authorization_endpoint": oidc.map(|(endpoint, _, _)| endpoint),
+            "api_token_set": present("CDP_API_TOKEN"),
+        },
+        "notifications": {
+            "webhook": channels.contains(&crate::notify::CHANNEL_WEBHOOK),
+            "email": channels.contains(&crate::notify::CHANNEL_EMAIL),
+        },
+        "approvals": { "second_approver_required": present("CDP_REQUIRE_SECOND_APPROVER") },
+        "customer_accounts_required": present("CDP_CUSTOMER_ACCOUNTS"),
+    })))
+}
+
+/// The most files one conversion takes.
+const MAX_CONVERT_FILES: usize = 50;
+
+/// Turns uploaded Kettle (`.ktr`, `.kjb`) or Talend (`.item`) files into pipeline documents.
+/// The body is `{"kind": "kettle"|"talend", "files": [{"name", "text"}], "timezone"}`. Nothing
+/// is registered: the console shows each document and its findings, and registers what the
+/// person keeps.
+async fn convert_files(body: String) -> ApiResult {
+    let document = body_json(&body, "PLAT-CNV-001")?;
+    let bad = |m: &str| ApiError::from(Diagnostic::invalid("convert", m).with_code("PLAT-CNV-001"));
+    let kind = document["kind"].as_str().unwrap_or("").to_owned();
+    let files: Vec<(String, String)> = document["files"]
+        .as_array()
+        .ok_or_else(|| bad("give files: [{name, text}]"))?
+        .iter()
+        .map(|f| {
+            Some((
+                f["name"]
+                    .as_str()?
+                    .chars()
+                    .filter(|c| !matches!(c, '/' | '\\'))
+                    .collect(),
+                f["text"].as_str()?.to_owned(),
+            ))
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| bad("each file needs a name and its text"))?;
+    if files.is_empty() || files.len() > MAX_CONVERT_FILES {
+        return Err(bad("give between 1 and 50 files"));
+    }
+    let timezone = document["timezone"].as_str().unwrap_or("UTC").to_owned();
+    let out = blocking(move || match kind.as_str() {
+        "kettle" => {
+            let inputs: Vec<kettle::Input> = files
+                .into_iter()
+                .map(|(name, text)| kettle::Input { path: name.into(), text })
+                .collect();
+            let done = crate::kettle::convert_inputs(&inputs, &kettle::Options { timezone });
+            Ok(json!({
+                "pipelines": done.pipelines.iter().map(|p| json!({"name": p.name, "file": p.file, "yaml": p.yaml})).collect::<Vec<_>>(),
+                "notes": done.findings.iter().map(|f| json!({
+                    "file": f.file, "pipeline": f.pipeline, "step": f.step,
+                    "severity": format!("{:?}", f.severity).to_lowercase(), "message": f.message,
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        "talend" => {
+            let mut notes = Vec::new();
+            let mut pipelines = Vec::new();
+            for (name, text) in &files {
+                match crate::talend::convert_text(name, text, &mut notes) {
+                    Ok(done) => {
+                        if let Some(doc) = done.pipeline {
+                            let yaml = serde_yaml_ng::to_string(&doc).map_err(|e| {
+                                ApiError::from(Diagnostic::invalid("convert", e.to_string()).with_code("PLAT-CNV-001"))
+                            })?;
+                            pipelines.push(json!({
+                                "name": doc["metadata"]["name"].as_str().unwrap_or("job"), "file": done.file, "yaml": yaml,
+                            }));
+                        }
+                    }
+                    Err(e) => notes.push(crate::talend::Note { job: name.clone(), component: None, manual: true, message: e.message }),
+                }
+            }
+            Ok(json!({
+                "pipelines": pipelines,
+                "notes": notes.iter().map(|n| json!({
+                    "file": n.job, "step": n.component, "severity": if n.manual { "manual" } else { "info" }, "message": n.message,
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        _ => Err(ApiError::from(
+            Diagnostic::invalid("kind", "kind is kettle or talend").with_code("PLAT-CNV-001"),
+        )),
+    })
+    .await?;
+    Ok(ok(out))
 }
 
 async fn get_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
@@ -4317,6 +4455,7 @@ async fn source_schema(
                     schema: schema.as_deref(),
                     table: table.as_deref(),
                     samples: samples.unwrap_or(0),
+                    max_tables: 0,
                 },
                 &connectors::secrets::PlatformSecrets::from_env(),
             )?;
@@ -6159,6 +6298,10 @@ async fn plan_migration(
         .get("register")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let use_keys = document
+        .get("use_primary_keys")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let workspace = workspace(params.workspace);
     let ws = workspace.clone();
     let state2 = state.clone();
@@ -6182,29 +6325,48 @@ async fn plan_migration(
             .pool
             .with(|c| c.ensure_source_active(&workspace, &target))
             .map_err(ApiError::from)?;
-        let tables = if let Some(t) = listed {
-            t
-        } else {
-            let found = crate::sources::discover(
-                &source,
-                schema.as_deref(),
-                &connectors::secrets::PlatformSecrets::from_env(),
-            )
-            .map_err(ApiError::from)?;
-            found["tables"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|t| t["type"].as_str().is_some_and(|k| k.contains("base table")))
-                .filter_map(|t| {
-                    let table = t["table"].as_str()?;
-                    Some(match t["schema"].as_str().filter(|s| !s.is_empty()) {
-                        Some(s) if schema.is_some() => format!("{s}.{table}"),
-                        _ => table.to_owned(),
-                    })
-                })
-                .collect()
-        };
+        // The source's tables and their primary keys, so a table with a key is upserted on it
+        // without anyone typing the key (E36-27). A key given in the request wins.
+        let found = crate::sources::discover_many(
+            &source,
+            schema.as_deref(),
+            &connectors::secrets::PlatformSecrets::from_env(),
+            crate::migration::MAX_TABLES,
+        )
+        .map_err(ApiError::from)?;
+        let discovered: Vec<(String, Vec<String>)> = found["tables"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["type"].as_str().is_some_and(|k| k.contains("base table")))
+            .filter_map(|t| {
+                let table = t["table"].as_str()?;
+                let name = match t["schema"].as_str().filter(|s| !s.is_empty()) {
+                    Some(s) if schema.is_some() => format!("{s}.{table}"),
+                    _ => table.to_owned(),
+                };
+                let key = t["primary_key"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                Some((name, key))
+            })
+            .collect();
+        let tables =
+            listed.unwrap_or_else(|| discovered.iter().map(|(name, _)| name.clone()).collect());
+        // Keys are named by the bare table name, as the generator names its pipelines.
+        let unqualified = |t: &str| t.rsplit_once('.').map_or(t, |(_, b)| b).to_owned();
+        let mut keys = keys;
+        if use_keys {
+            for (name, key) in &discovered {
+                if !key.is_empty() && tables.contains(name) {
+                    keys.entry(unqualified(name)).or_insert_with(|| key.clone());
+                }
+            }
+        }
         crate::migration::pipelines(&crate::migration::Request {
             source: &source_name,
             target: &target,
@@ -6227,7 +6389,12 @@ async fn plan_migration(
                 Diagnostic::invalid("migration", e.to_string()).with_code("PLAT-MIG-001"),
             )
         })?;
-        let mut row = json!({ "table": table, "pipeline": pipeline });
+        let sink = &doc["spec"]["sink"]["config"];
+        let mut row = json!({
+            "table": table, "pipeline": pipeline,
+            "mode": sink["mode"].as_str().unwrap_or("append"),
+            "keys": sink["keys"].clone(),
+        });
         if register_it {
             let outcome = async {
                 let expanded = customer_document(&state, &ws, yaml.clone()).await?;
@@ -8723,10 +8890,21 @@ async fn register(
 
 async fn list_pipelines(State(state): State<Shared>, Query(scope): Query<Scope>) -> ApiResult {
     let ws = workspace(scope.workspace);
-    let pipelines = with_control(&state, move |c| c.pipelines_in(&ws)).await?;
+    let (pipelines, summaries) = with_control(&state, move |c| {
+        Ok((c.pipelines_in(&ws)?, c.pipeline_summaries(&ws)?))
+    })
+    .await?;
+    let by_name: std::collections::HashMap<&str, &control::runs::PipelineSummary> =
+        summaries.iter().map(|s| (s.name.as_str(), s)).collect();
     Ok(ok(pipelines
         .iter()
-        .map(|p| views::pipeline(p, None))
+        .map(|p| {
+            let mut value = views::pipeline(p, None);
+            if let Some(summary) = by_name.get(p.name.as_str()) {
+                views::add_summary(&mut value, summary);
+            }
+            value
+        })
         .collect()))
 }
 
