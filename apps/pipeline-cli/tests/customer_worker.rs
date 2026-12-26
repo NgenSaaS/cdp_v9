@@ -16,8 +16,18 @@ fn doc(name: &str, source: &str, out: &std::path::Path) -> String {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
 fn a_worker_runs_through_a_registered_source_and_refuses_another_customers_secret() {
+    story(false);
+}
+
+/// The same story with the shared `PostgreSQL` state store a multi-node install uses.
+#[test]
+fn the_same_worker_story_holds_on_the_postgres_state_store() {
+    story(true);
+}
+
+#[allow(clippy::too_many_lines)]
+fn story(postgres_state: bool) {
     let Some(url) = std::env::var("CDP_IT_PG_URL")
         .ok()
         .filter(|u| !u.is_empty())
@@ -28,8 +38,16 @@ fn a_worker_runs_through_a_registered_source_and_refuses_another_customers_secre
         );
         return;
     };
-    let schema = format!("cdp_it_cworker_{}", std::process::id());
-    let dir = std::env::temp_dir().join(format!("cdp-cworker-{}", std::process::id()));
+    let schema = format!(
+        "cdp_it_cworker{}_{}",
+        u8::from(postgres_state),
+        std::process::id()
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "cdp-cworker{}-{}",
+        u8::from(postgres_state),
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("orders.csv"), "id,amount\n1,10\n2,20\n").unwrap();
@@ -82,7 +100,11 @@ fn a_worker_runs_through_a_registered_source_and_refuses_another_customers_secre
     options.once = true;
     options.concurrency = 2;
     options.run = RunOptions {
-        state: StateLocation::Directory(dir.join("state")),
+        state: if postgres_state {
+            StateLocation::Postgres(url.clone())
+        } else {
+            StateLocation::Directory(dir.join("state"))
+        },
         evidence_dir: dir.join("evidence"),
         ..RunOptions::default()
     };
