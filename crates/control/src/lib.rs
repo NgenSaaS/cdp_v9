@@ -39,6 +39,7 @@ pub mod bulk;
 pub mod catalog;
 pub mod configcode;
 pub mod consent;
+pub mod customer_keys;
 pub mod customers;
 pub mod customfields;
 pub mod devices;
@@ -1633,6 +1634,21 @@ CREATE INDEX audit_log_workspace ON {s}.audit_log (workspace, id);
     // no limit.
     "
 ALTER TABLE {s}.customer_accounts ADD COLUMN max_concurrent_runs integer CHECK (max_concurrent_runs > 0);
+",
+    // Customer API keys (E36-18): a credential for one customer's workspace, with a limited role.
+    // No row-level security: a key is found by its hash before the customer is known.
+    "
+CREATE TABLE {s}.customer_keys (
+    id          text PRIMARY KEY,
+    workspace   text NOT NULL REFERENCES {s}.customer_accounts (id),
+    key_hash    text NOT NULL UNIQUE,
+    name        text NOT NULL,
+    role        text NOT NULL CHECK (role IN ('viewer', 'operator', 'engineer')),
+    created_by  text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    revoked_at  timestamptz
+);
+CREATE INDEX customer_keys_workspace ON {s}.customer_keys (workspace, created_at DESC);
 ",
 ];
 
