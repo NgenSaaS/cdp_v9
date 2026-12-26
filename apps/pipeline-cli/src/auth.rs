@@ -26,6 +26,9 @@ pub enum Role {
     /// Event collection only: a write key (E19-3). Never granted by a token
     /// or an OIDC claim, so it is not in [`Role::ALL`].
     Collector,
+    /// A client agent (E36-24): claims and reports the jobs of its own customer, nothing else.
+    /// Never granted by a token or an OIDC claim, so it is not in [`Role::ALL`].
+    Agent,
     /// Metrics only, for Prometheus (`CDP_METRICS_TOKEN`).
     Scraper,
     Viewer,
@@ -52,6 +55,7 @@ impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Collector => "collector",
+            Self::Agent => "agent",
             Self::Scraper => "scraper",
             Self::Viewer => "viewer",
             Self::Operator => "operator",
@@ -66,6 +70,8 @@ impl Role {
         match permission {
             // A write key, or anyone who may write customer data.
             Permission::Collect => self == Self::Collector || self >= Self::Engineer,
+            // Only an agent's own token, never a person's role: an administrator does not take jobs.
+            Permission::AgentWork => self == Self::Agent,
             _ => permission.least_role().is_none_or(|least| self >= least),
         }
     }
@@ -111,6 +117,10 @@ pub enum Permission {
     Accounts,
     /// Set, list and delete a customer's secrets in the secret store; a value is never read back.
     Secrets,
+    /// Make, list and revoke a customer's client agents (E36-24).
+    AgentManage,
+    /// What a client agent does with its own token: claim a job, keep its lease, log, report.
+    AgentWork,
 }
 
 impl Permission {
@@ -120,6 +130,7 @@ impl Permission {
         match self {
             Self::Public => None,
             Self::Collect => Some(Role::Collector),
+            Self::AgentWork => Some(Role::Agent),
             Self::Metrics => Some(Role::Scraper),
             Self::Read => Some(Role::Viewer),
             Self::Operate => Some(Role::Operator),
@@ -134,6 +145,7 @@ impl Permission {
             | Self::Approve
             | Self::Erase
             | Self::Tune
+            | Self::AgentManage
             | Self::Accounts => Some(Role::Admin),
         }
     }
@@ -565,6 +577,7 @@ mod tests {
             (Permission::Erase, Role::Admin),
             (Permission::Tune, Role::Admin),
             (Permission::Accounts, Role::Admin),
+            (Permission::AgentManage, Role::Admin),
         ] {
             for role in Role::ALL {
                 assert_eq!(
@@ -577,6 +590,20 @@ mod tests {
                 !Role::Collector.allows(permission),
                 "a write key holds none of them"
             );
+        }
+        // An agent holds its own permission and no other; nobody else holds that one.
+        assert!(Role::Agent.allows(Permission::AgentWork));
+        for role in Role::ALL {
+            assert!(!role.allows(Permission::AgentWork), "{role:?}");
+        }
+        assert!(!Role::Collector.allows(Permission::AgentWork));
+        for permission in [
+            Permission::Read,
+            Permission::Operate,
+            Permission::Collect,
+            Permission::Metrics,
+        ] {
+            assert!(!Role::Agent.allows(permission), "{permission:?}");
         }
         assert!(Role::Admin.allows(Permission::Audit));
         assert!(!Role::Engineer.allows(Permission::Audit));

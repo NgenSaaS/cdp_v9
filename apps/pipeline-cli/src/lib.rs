@@ -148,6 +148,7 @@ pub fn plan_yaml_with(input: &str, parameters: &RunParameters) -> Result<Planned
     Ok(Planned { pipeline, ir, plan })
 }
 
+pub mod agent;
 pub mod api;
 pub mod audience_delivery;
 pub mod auth;

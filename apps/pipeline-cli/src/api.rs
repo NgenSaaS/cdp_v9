@@ -59,7 +59,46 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 230] = [
+pub const ROUTES: [Route; 238] = [
+    // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
+    route("get", "/v1/agents", Permission::Read, None),
+    route(
+        "post",
+        "/v1/agents",
+        Permission::AgentManage,
+        Some("agent.create"),
+    ),
+    route(
+        "delete",
+        "/v1/agents/{name}",
+        Permission::AgentManage,
+        Some("agent.revoke"),
+    ),
+    route(
+        "put",
+        "/v1/pipelines/{name}/runs-on",
+        Permission::Register,
+        Some("pipeline.runs_on"),
+    ),
+    route("post", "/v1/agent/claim", Permission::AgentWork, None),
+    route(
+        "post",
+        "/v1/agent/jobs/{id}/heartbeat",
+        Permission::AgentWork,
+        None,
+    ),
+    route(
+        "post",
+        "/v1/agent/jobs/{id}/log",
+        Permission::AgentWork,
+        None,
+    ),
+    route(
+        "post",
+        "/v1/agent/jobs/{id}/complete",
+        Permission::AgentWork,
+        None,
+    ),
     // A customer's secrets in OpenBao or Vault; a value is written, never returned.
     route("get", "/v1/secrets", Permission::Secrets, None),
     route(
@@ -1458,6 +1497,13 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/identity/labels", post(put_labels))
         .route("/v1/identity/match/quality", get(match_quality))
         .route("/v1/identity/match/fit", post(fit_match))
+        .route("/v1/agents", get(list_agents).post(create_agent))
+        .route("/v1/agents/{name}", axum::routing::delete(revoke_agent))
+        .route("/v1/pipelines/{name}/runs-on", put(set_runs_on))
+        .route("/v1/agent/claim", post(agent_claim))
+        .route("/v1/agent/jobs/{id}/heartbeat", post(agent_heartbeat))
+        .route("/v1/agent/jobs/{id}/log", post(agent_log))
+        .route("/v1/agent/jobs/{id}/complete", post(agent_complete))
         .route("/v1/secrets", get(list_secrets))
         .route("/v1/secrets/{name}", put(put_secret).delete(delete_secret))
         .route("/v1/accounts", get(list_accounts).post(create_account))
@@ -1671,6 +1717,9 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
     if presented.starts_with(CUSTOMER_KEY_PREFIX) {
         return customer_key_principal(state, &presented).await;
     }
+    if presented.starts_with(AGENT_KEY_PREFIX) {
+        return agent_principal(state, &presented).await;
+    }
     let Some(oidc) = state.oidc.clone() else {
         return Err(
             Diagnostic::invalid("authorization", "the bearer token is not valid")
@@ -1691,6 +1740,8 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
 const WRITE_KEY_PREFIX: &str = "cdpw_";
 /// Customer API keys (E36-18): a role inside one customer's workspace.
 const CUSTOMER_KEY_PREFIX: &str = "cdpk_";
+/// A client agent's token (E36-24): one customer's jobs, nothing else.
+const AGENT_KEY_PREFIX: &str = "cdpa_";
 /// How long a write key stays trusted without asking the database again.
 const KEY_CACHE: Duration = Duration::from_secs(5);
 
@@ -1751,6 +1802,32 @@ async fn write_key_principal(state: &Shared, presented: &str) -> Result<Principa
         workspace: Some(key.workspace),
         kinds: key.kinds,
         customers: None,
+    })
+}
+
+async fn agent_principal(state: &Shared, presented: &str) -> Result<Principal, Diagnostic> {
+    let hash = hash_key(presented);
+    let found = with_control(state, move |c| c.agent_by_hash(&hash))
+        .await
+        .map_err(|e| {
+            e.0.into_iter().next().unwrap_or_else(|| {
+                Diagnostic::invalid("authorization", "the agent token could not be checked")
+                    .with_code("PLAT-API-503")
+            })
+        })?;
+    let Some(agent) = found else {
+        return Err(Diagnostic::invalid(
+            "authorization",
+            "the agent token is not valid, was revoked, or its customer is not active",
+        )
+        .with_code("PLAT-API-401"));
+    };
+    Ok(Principal {
+        subject: format!("agent:{}", agent.id),
+        role: Role::Agent,
+        workspace: Some(agent.workspace.clone()),
+        kinds: Vec::new(),
+        customers: Some(vec![agent.workspace]),
     })
 }
 
@@ -2457,6 +2534,303 @@ fn secret_store(state: &Shared) -> Result<Arc<connectors::secret_store::SecretSt
         .with_code("PLAT-SECRET-011")
         .into()),
     }
+}
+
+// ---- Client agents (E36-24) ----
+
+/// The customer's agents: name, when last seen, what each runs now and how many pipelines are set
+/// to run on it. Never a token.
+async fn list_agents(State(state): State<Shared>, Query(params): Query<SourceParams>) -> ApiResult {
+    let customer = workspace(params.workspace);
+    let agents = with_control(&state, {
+        let customer = customer.clone();
+        move |c| c.agents(&customer)
+    })
+    .await?;
+    Ok(ok(json!({ "workspace": customer, "agents": agents })))
+}
+
+/// Makes an agent for the customer: `{ "name": "acme-dc1" }`. The token is in the answer once;
+/// only its hash is kept. The agent runs `pipeline-cli agent --server <url> --token-file <file>`.
+async fn create_agent(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-AGENT-001")?;
+    let name = document
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let customer = workspace(params.workspace);
+    let mut random = [0_u8; 24];
+    getrandom::fill(&mut random).map_err(|e| {
+        Diagnostic::invalid("agent", format!("no source of randomness: {e}"))
+            .with_code("PLAT-API-500")
+    })?;
+    let secret = random.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    });
+    let id = secret[..8].to_owned();
+    let token = format!("{AGENT_KEY_PREFIX}{id}_{}", &secret[8..]);
+    let hash = hash_key(&token);
+    let detail = format!("{customer}: agent {id} ({name})");
+    let by = principal.subject;
+    with_control(&state, {
+        let (customer, id, name) = (customer.clone(), id.clone(), name.clone());
+        move |c| c.create_agent(&customer, &id, &hash, &name, &by)
+    })
+    .await?;
+    Ok(with_detail(
+        (
+            StatusCode::CREATED,
+            axum::Json(json!({
+                "id": id, "name": name, "workspace": customer, "token": token,
+                "note": "Keep this token now: it cannot be shown again. Give it to the agent in a file, not on a command line.",
+            })),
+        )
+            .into_response(),
+        detail,
+    ))
+}
+
+async fn revoke_agent(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let customer = workspace(params.workspace);
+    let detail = format!("{customer}: agent {name}");
+    let revoked = with_control(&state, {
+        let (customer, name) = (customer.clone(), name.clone());
+        move |c| c.revoke_agent(&customer, &name)
+    })
+    .await?;
+    if !revoked {
+        return Err(Diagnostic::invalid(
+            "agent",
+            format!("there is no live agent {name} for this customer"),
+        )
+        .with_code("PLAT-AGENT-001")
+        .into());
+    }
+    Ok(with_detail(
+        ok(json!({ "revoked": name, "workspace": customer })),
+        detail,
+    ))
+}
+
+/// Sets where a pipeline runs: `{ "agent": "acme-dc1" }`, or `{ "agent": null }` for the cloud
+/// workers. A job already running finishes where it is.
+async fn set_runs_on(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-AGENT-001")?;
+    let agent = match document.get("agent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(a)) => Some(a.clone()),
+        Some(_) => {
+            return Err(
+                Diagnostic::invalid("agent", "agent: a name, or null for the cloud")
+                    .with_code("PLAT-AGENT-001")
+                    .into(),
+            );
+        }
+    };
+    let customer = workspace(params.workspace);
+    let detail = format!(
+        "{customer}: {name} runs on {}",
+        agent.as_deref().unwrap_or("cloud")
+    );
+    with_control(&state, {
+        let (customer, name, agent) = (customer.clone(), name.clone(), agent.clone());
+        move |c| c.set_pipeline_agent(&customer, &name, agent.as_deref())
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({ "pipeline": name, "workspace": customer, "runs_on": agent })),
+        detail,
+    ))
+}
+
+fn agent_id(principal: &Principal) -> String {
+    principal
+        .subject
+        .strip_prefix("agent:")
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// An agent asks for work: `{ "lease_seconds": 60 }`. The answer is `{ "job": null }` when nothing
+/// is runnable, else the job and its pipeline as the agent must run it. The pipeline names
+/// secrets by reference only; the agent reads them in its own environment.
+async fn agent_claim(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> ApiResult {
+    let lease = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|d| d.get("lease_seconds").and_then(Value::as_i64))
+        .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(60)
+        .clamp(15, 3600);
+    let id = agent_id(&principal);
+    let worker = principal.subject.clone();
+    let claimed = with_control(&state, move |c| {
+        let Some(job) = c.claim_for_agent(&id, &worker, lease)? else {
+            return Ok(None);
+        };
+        let workspace = control::key_workspace(&job.pipeline).to_owned();
+        let prepared = c
+            .version(&job.pipeline, job.version)
+            .map_err(|e| vec![e])
+            .and_then(|v| crate::refs::expand(c, &workspace, &v.yaml));
+        match prepared {
+            Ok(yaml) => Ok(Some((job, yaml))),
+            Err(errors) => {
+                // The job cannot be handed out: fail it here so it does not wait for its lease.
+                let error = errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                c.complete(&job, &worker, &control::queue::Outcome::Failed { error })?;
+                Ok(None)
+            }
+        }
+    })
+    .await?;
+    let Some((job, yaml)) = claimed else {
+        return Ok(ok(json!({ "job": null })));
+    };
+    Ok(ok(json!({
+        "job": {
+            "id": job.id,
+            "pipeline": control::key_name(&job.pipeline),
+            "workspace": control::key_workspace(&job.pipeline),
+            "version": job.version,
+            "attempt": job.attempt,
+            "max_attempts": job.max_attempts,
+            "scheduled_for": job.scheduled_for.to_rfc3339(),
+            "parameters": job.parameters,
+            "lease_seconds": lease,
+            "yaml": yaml,
+        }
+    })))
+}
+
+/// Keeps the lease: `{ "lease_seconds": 60 }`. `{ "held": false }` means the job was taken back
+/// (cancelled, or the lease ran out); the agent should stop it.
+async fn agent_heartbeat(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    body: String,
+) -> ApiResult {
+    let lease = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|d| d.get("lease_seconds").and_then(Value::as_i64))
+        .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(60)
+        .clamp(15, 3600);
+    let worker = principal.subject;
+    let held = with_control(&state, move |c| c.heartbeat(id, &worker, lease)).await?;
+    Ok(ok(json!({ "held": held })))
+}
+
+/// One log line of the run: `{ "level": "info", "message": "..." }`, for a job the agent holds.
+async fn agent_log(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-AGENT-001")?;
+    let level = match document.get("level").and_then(Value::as_str) {
+        Some(l @ ("info" | "warn" | "error")) => l.to_owned(),
+        _ => "info".to_owned(),
+    };
+    let message: String = document
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .chars()
+        .take(4000)
+        .collect();
+    let worker = principal.subject;
+    let held = with_control(&state, move |c| {
+        if c.leased_job(id, &worker)?.is_none() {
+            return Ok(false);
+        }
+        c.append_log(id, &level, &message)?;
+        Ok(true)
+    })
+    .await?;
+    Ok(ok(json!({ "held": held })))
+}
+
+/// How the run ended: `{ "state": "succeeded", "run_id", "rows_read", "rows_written",
+/// "bytes_written" }` or `{ "state": "failed", "error": "..." }`. A failed run with attempts left
+/// is queued again, as for a worker. No evidence files or lineage come from an agent yet.
+async fn agent_complete(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-AGENT-001")?;
+    let number = |field: &str| {
+        document
+            .get(field)
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    };
+    let outcome = match document.get("state").and_then(Value::as_str) {
+        Some("succeeded") => control::queue::Outcome::Succeeded {
+            run_id: document
+                .get("run_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .chars()
+                .take(128)
+                .collect(),
+            rows_read: number("rows_read"),
+            rows_written: number("rows_written"),
+            bytes_written: number("bytes_written"),
+            artifacts: Vec::new(),
+            lineage: None,
+        },
+        Some("failed") => control::queue::Outcome::Failed {
+            error: document
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("the agent reported a failure")
+                .chars()
+                .take(4000)
+                .collect(),
+        },
+        _ => {
+            return Err(Diagnostic::invalid("state", "state: succeeded or failed")
+                .with_code("PLAT-AGENT-001")
+                .into());
+        }
+    };
+    let worker = principal.subject;
+    let accepted = with_control(&state, move |c| {
+        let Some(job) = c.leased_job(id, &worker)? else {
+            return Ok(false);
+        };
+        c.complete(&job, &worker, &outcome)
+    })
+    .await?;
+    Ok(ok(json!({ "accepted": accepted })))
 }
 
 async fn list_secrets(

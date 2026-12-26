@@ -282,4 +282,34 @@ pipeline-cli convert-talend /path/to/talend/workspace --out converted/
 
 Each job that is one straight flow (an input, an optional `tMap`, an output) becomes `converted/talend-<job>.yaml`; `converted/report.md` lists what was converted and what was not, with the reason. Database components get a `secret://` reference: create the secret as the report says (the password is never read from the job). Read each pipeline and run `pipeline-cli validate` before registering it. The converter was written from the `.item` layout and has not been checked against a real Talend export, so treat the first conversions as drafts.
 
+### Running a customer's pipelines in the customer's own network (client agents)
+
+A pipeline can run on the platform's workers (the default) or on a client agent: a program in the
+customer's network that asks the platform for that customer's jobs, runs them there, and reports.
+Only the agent calls out, so no port needs to be opened into the customer's network.
+
+1. A platform admin makes the agent: console page **Where it runs**, or
+   `POST /v1/agents?workspace=<customer>` with `{ "name": "acme-dc1" }`. The answer holds the token
+   once (`cdpa_...`); only its hash is kept.
+2. On the customer's machine, put the token on the first line of a file and start the agent:
+   `pipeline-cli agent --server https://<platform> --token-file <file>` (`--concurrency`, `--lease`,
+   `--once` and `--overlay` work as for `worker`). The server must be `https`; `http` is accepted only
+   for the same machine. Run it under a service manager; it stops claiming on SIGTERM and finishes
+   the runs in progress.
+3. Set a pipeline to run on it: console **Where it runs**, or
+   `PUT /v1/pipelines/<name>/runs-on?workspace=<customer>` with `{ "agent": "acme-dc1" }`
+   (`{ "agent": null }` goes back to the cloud workers). Cloud workers never take a pipeline that
+   runs on an agent, so while the agent is offline its jobs wait.
+4. Revoke with `DELETE /v1/agents/<name>`; refused while a pipeline is set to run on it. A
+   suspended or archived customer's agents are refused.
+
+What goes to the platform: the job's status, its log lines, and the counts of rows read and written.
+What stays on the agent's machine: the data, the secrets (a pipeline names them by `secret://`
+reference and the agent resolves them from its own environment), the rows a quality rule set aside,
+and the checkpoints of incremental sources (the agent's state location, `CDP_STATE_DIR`).
+
+Not done: the run's evidence files and lineage are not sent to the platform; an agent has no
+browser-visible health beyond "last seen"; there is no one-time enrolment key or token rotation
+(revoke and make another); a long-running source on an agent is not supported.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

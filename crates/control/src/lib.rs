@@ -30,6 +30,7 @@
 pub mod accounts;
 pub mod activity;
 pub mod activity_delivery;
+pub mod agents;
 pub mod archive;
 pub mod audience_delivery;
 pub mod audiences;
@@ -1653,6 +1654,25 @@ CREATE INDEX customer_keys_workspace ON {s}.customer_keys (workspace, created_at
     // Key expiry (E36-19): a key may stop working at a set time.
     "
 ALTER TABLE {s}.customer_keys ADD COLUMN expires_at timestamptz;
+",
+    // Client agents (E36-24): a program in the customer's own network that claims that customer's
+    // jobs over HTTP. A pipeline runs on an agent when pipelines.agent_id names one; cloud workers
+    // never claim such a pipeline. Like customer_keys there is no row-level security: the agent
+    // is found by its token hash before its customer is known. No foreign key to the customer:
+    // an install that has no accounts (the default workspace) may use agents too.
+    "
+CREATE TABLE {s}.agents (
+    id           text PRIMARY KEY,
+    workspace    text NOT NULL,
+    name         text NOT NULL,
+    key_hash     text NOT NULL UNIQUE,
+    created_by   text NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    revoked_at   timestamptz,
+    last_seen_at timestamptz
+);
+CREATE UNIQUE INDEX agents_live_name ON {s}.agents (workspace, name) WHERE revoked_at IS NULL;
+ALTER TABLE {s}.pipelines ADD COLUMN agent_id text REFERENCES {s}.agents (id);
 ",
 ];
 
