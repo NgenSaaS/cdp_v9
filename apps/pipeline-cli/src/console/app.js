@@ -636,7 +636,7 @@ const visible = (items) => items.filter((i) => !role || can(i[3]));
 function buildNav() {
   const nav = document.getElementById('nav');
   const toggle = h('button', { class: 'ni', type: 'button', title: 'Show or hide the customer-profile pages', 'aria-pressed': String(addOn()) },
-    h('span', { class: 'lbl' }, (addOn() ? 'Hide' : 'Show') + ' Customer 360 add-on'));
+    h('span', { class: 'lbl' }, (addOn() ? 'Hide' : 'Show') + ' Customer 360 pages'));
   toggle.addEventListener('click', () => {
     try { localStorage.setItem('cdp-c360', addOn() ? '0' : '1'); } catch (e) { /* kept for this page only */ }
     buildNav();

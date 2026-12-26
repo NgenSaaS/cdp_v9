@@ -157,7 +157,7 @@ def main():
         page.goto(f"{BASE}/console#/overview")
         page.wait_for_selector("#nav a[href='#/sources']", timeout=15000)
         check(page.locator("#nav a[href='#/customers']").count() == 0, "Customer 360 pages are hidden by default")
-        page.locator("#nav button", has_text="Customer 360 add-on").click()
+        page.locator("#nav button", has_text="Customer 360 pages").click()
         check(page.locator("#nav a[href='#/customers']").count() == 1, "the add-on switch shows the Customer 360 pages")
         # Every page renders without an error box or a script error.
         for route, heading in [("overview", "Overview"), ("customers", "Customer Explorer"),
