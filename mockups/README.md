@@ -18,3 +18,6 @@ Screenshots of the current console (`pipeline-cli serve`, address `/console`), t
 | 14-evidence-report | The evidence report that the run page embeds in a sandboxed frame (the frame itself does not paint in headless screenshots) |
 
 Not in the console today: creating or editing a pipeline (register through the CLI or `POST /v1/pipelines`), user and role administration, and a dashboard of metrics (use `/metrics` with Prometheus).
+
+
+**The full console, as built (32 pages):** see `console/index.html`. It supersedes the table above for the pages it covers; the earlier pictures stay for reference.
