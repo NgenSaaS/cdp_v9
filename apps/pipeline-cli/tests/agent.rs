@@ -559,7 +559,7 @@ fn an_agent_is_enrolled_rotated_and_watched() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("failed=1"));
     let row = agent_row(&a);
     assert_eq!(row["runs_failed"], 1);
-    assert!(!row["last_error"].as_str().unwrap().is_empty());
+    assert_ne!(row["last_error"].as_str().unwrap(), "");
     assert_eq!(row["health"], "degraded", "{row}");
     std::fs::rename(dir.join("in.csv.away"), dir.join("in.csv")).unwrap();
     // The failed job waits for its retry; a new run is claimed first.
