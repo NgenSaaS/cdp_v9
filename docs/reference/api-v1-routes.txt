@@ -1,4 +1,5 @@
 # Every v1 route. A line is never removed or renamed (docs/reference/API_COMPATIBILITY.md).
+DELETE /v1/accounts/{id}/keys/{key_id}
 DELETE /v1/customers/model/attributes/{name}
 DELETE /v1/event-refresh/{segment}
 DELETE /v1/event-streams/{name}
@@ -15,6 +16,7 @@ GET /metrics
 GET /readyz
 GET /v1/accounts
 GET /v1/accounts/{id}
+GET /v1/accounts/{id}/keys
 GET /v1/activity
 GET /v1/approvals
 GET /v1/audiences
@@ -126,6 +128,7 @@ POST /console/oidc/token
 POST /v1/accounts
 POST /v1/accounts/adopt
 POST /v1/accounts/{id}/archive
+POST /v1/accounts/{id}/keys
 POST /v1/accounts/{id}/resume
 POST /v1/accounts/{id}/suspend
 POST /v1/activity/seen

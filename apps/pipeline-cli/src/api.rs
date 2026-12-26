@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 226] = [
+pub const ROUTES: [Route; 229] = [
     // A customer's secrets in OpenBao or Vault; a value is written, never returned.
     route("get", "/v1/secrets", Permission::Secrets, None),
     route(
@@ -112,6 +112,19 @@ pub const ROUTES: [Route; 226] = [
         "/v1/accounts/{id}/limits",
         Permission::Accounts,
         Some("account.limits"),
+    ),
+    route("get", "/v1/accounts/{id}/keys", Permission::Accounts, None),
+    route(
+        "post",
+        "/v1/accounts/{id}/keys",
+        Permission::Accounts,
+        Some("account.key.create"),
+    ),
+    route(
+        "delete",
+        "/v1/accounts/{id}/keys/{key_id}",
+        Permission::Accounts,
+        Some("account.key.revoke"),
     ),
     route("get", "/healthz", Permission::Public, None),
     route("get", "/readyz", Permission::Public, None),
@@ -1447,6 +1460,14 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/accounts/{id}/resume", post(resume_account))
         .route("/v1/accounts/{id}/archive", post(archive_account))
         .route("/v1/accounts/{id}/limits", put(set_account_limits))
+        .route(
+            "/v1/accounts/{id}/keys",
+            get(list_customer_keys).post(create_customer_key),
+        )
+        .route(
+            "/v1/accounts/{id}/keys/{key_id}",
+            axum::routing::delete(revoke_customer_key),
+        )
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -1640,6 +1661,9 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
     if presented.starts_with(WRITE_KEY_PREFIX) {
         return write_key_principal(state, &presented).await;
     }
+    if presented.starts_with(CUSTOMER_KEY_PREFIX) {
+        return customer_key_principal(state, &presented).await;
+    }
     let Some(oidc) = state.oidc.clone() else {
         return Err(
             Diagnostic::invalid("authorization", "the bearer token is not valid")
@@ -1658,6 +1682,8 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
 }
 
 const WRITE_KEY_PREFIX: &str = "cdpw_";
+/// Customer API keys (E36-18): a role inside one customer's workspace.
+const CUSTOMER_KEY_PREFIX: &str = "cdpk_";
 /// How long a write key stays trusted without asking the database again.
 const KEY_CACHE: Duration = Duration::from_secs(5);
 
@@ -1721,6 +1747,36 @@ async fn write_key_principal(state: &Shared, presented: &str) -> Result<Principa
     })
 }
 
+async fn customer_key_principal(state: &Shared, presented: &str) -> Result<Principal, Diagnostic> {
+    let hash = hash_key(presented);
+    let found = with_control(state, move |c| c.customer_key_by_hash(&hash))
+        .await
+        .map_err(|e| {
+            e.0.into_iter().next().unwrap_or_else(|| {
+                Diagnostic::invalid("authorization", "the key could not be checked")
+                    .with_code("PLAT-API-503")
+            })
+        })?;
+    let Some(key) = found else {
+        return Err(Diagnostic::invalid(
+            "authorization",
+            "the customer key is not valid, was revoked, or its customer is not active",
+        )
+        .with_code("PLAT-API-401"));
+    };
+    let role = Role::parse(&key.role).ok_or_else(|| {
+        Diagnostic::invalid("authorization", "the key has an unknown role")
+            .with_code("PLAT-API-401")
+    })?;
+    Ok(Principal {
+        subject: format!("customerkey:{}", key.id),
+        role,
+        workspace: Some(key.workspace.clone()),
+        kinds: Vec::new(),
+        customers: Some(vec![key.workspace]),
+    })
+}
+
 /// Takes `cost` events from the key's bucket: the rate per second, with a
 /// burst of two seconds. Returns how many seconds to wait when it is empty.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small positive number of seconds
@@ -1773,6 +1829,7 @@ async fn record(state: &Shared, workspace: &str, entry: AuditEntry) -> Result<()
 }
 
 /// Authenticates, authorises and audits every routed request.
+#[allow(clippy::too_many_lines)]
 async fn guard(
     State(state): State<Shared>,
     matched: MatchedPath,
@@ -1817,6 +1874,29 @@ async fn guard(
     };
     let ws = named_workspace(Some(&principal), request.uri().query())
         .unwrap_or_else(|| "default".to_owned());
+    // A key tied to one customer works in that customer when the request names none: the route
+    // would otherwise fall back to the default customer.
+    if let Some(own) = &principal.workspace
+        && named_workspace(None, request.uri().query()).is_none()
+    {
+        let uri = request.uri().clone();
+        let query = uri.query().map_or_else(
+            || format!("workspace={own}"),
+            |q| format!("{q}&workspace={own}"),
+        );
+        let mut parts = uri.into_parts();
+        if let Ok(pq) = format!(
+            "{}?{query}",
+            parts.path_and_query.as_ref().map_or("/", |p| p.path())
+        )
+        .parse()
+        {
+            parts.path_and_query = Some(pq);
+            if let Ok(rewritten) = axum::http::Uri::from_parts(parts) {
+                *request.uri_mut() = rewritten;
+            }
+        }
+    }
     // A caller limited to some customers works only in those (E36-5); account management is for
     // platform admins, who are not limited.
     let platform_route = matched.as_str().starts_with("/v1/accounts");
@@ -2265,6 +2345,84 @@ async fn resume_account(State(state): State<Shared>, Path(id): Path<String>) -> 
 
 async fn archive_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
     change_account(&state, id, control::accounts::Status::Archived).await
+}
+
+/// A customer's API keys, never the keys themselves.
+async fn list_customer_keys(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    let keys = with_control(&state, move |c| c.customer_keys(&id)).await?;
+    Ok(ok(
+        json!({ "keys": keys, "roles": control::customer_keys::ROLES }),
+    ))
+}
+
+/// Makes a key for the customer: `{ "name": ..., "role": "viewer" | "operator" | "engineer" }`.
+/// The key is in the answer once; only its hash is kept.
+async fn create_customer_key(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(customer): Path<String>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-ACCT-010")?;
+    let text = |field: &str| {
+        document
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (name, role) = (text("name"), text("role"));
+    let mut random = [0_u8; 24];
+    getrandom::fill(&mut random).map_err(|e| {
+        Diagnostic::invalid("customer_key", format!("no source of randomness: {e}"))
+            .with_code("PLAT-API-500")
+    })?;
+    let secret = random.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    });
+    let id = secret[..8].to_owned();
+    let key = format!("{CUSTOMER_KEY_PREFIX}{id}_{}", &secret[8..]);
+    let hash = hash_key(&key);
+    let detail = format!("{customer}: key {id} ({name}) as {role}");
+    let by = principal.subject;
+    with_control(&state, {
+        let (customer, id, name, role) = (customer.clone(), id.clone(), name.clone(), role.clone());
+        move |c| c.create_customer_key(&customer, &id, &hash, &name, &role, &by)
+    })
+    .await?;
+    Ok(with_detail(
+        (
+            StatusCode::CREATED,
+            axum::Json(json!({
+                "id": id, "key": key, "customer": customer, "name": name, "role": role,
+                "note": "Keep this key now: it cannot be shown again.",
+            })),
+        )
+            .into_response(),
+        detail,
+    ))
+}
+
+async fn revoke_customer_key(
+    State(state): State<Shared>,
+    Path((customer, key_id)): Path<(String, String)>,
+) -> ApiResult {
+    let detail = format!("{customer}: key {key_id}");
+    let revoked = with_control(&state, {
+        let key_id = key_id.clone();
+        move |c| c.revoke_customer_key(&customer, &key_id)
+    })
+    .await?;
+    if !revoked {
+        return Err(Diagnostic::invalid(
+            "customer_key",
+            format!("there is no live key {key_id} for this customer"),
+        )
+        .with_code("PLAT-ACCT-010")
+        .into());
+    }
+    Ok(with_detail(ok(json!({ "revoked": key_id })), detail))
 }
 
 /// The secret store, or the reason there is none.

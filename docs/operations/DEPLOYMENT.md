@@ -232,4 +232,11 @@ When several customers have runs waiting, a free worker takes the next run of th
 
 The Build page has an optional Columns box: one `source_column -> target_column` per line, or just a name to keep it. When it is filled in, only those columns are copied. "Only rows where" takes a filter expression such as `amount > 0`. Both become transformations in the generated document, which Validate checks as usual. The page does not read the source's columns for you yet, so the names are typed.
 
+
+### Customer API keys
+
+A customer's own scripts and people use a key instead of the platform admin token. The platform admin makes one per customer with `POST /v1/accounts/<customer>/keys` and a body like `{"name": "ci", "role": "engineer"}`. The role is `viewer`, `operator` or `engineer`. The reply holds the key (`cdpk_...`) once; it is not stored and cannot be read again. `GET /v1/accounts/<customer>/keys` lists keys without the key text, and `DELETE /v1/accounts/<customer>/keys/<id>` revokes one.
+
+A key only sees its own customer's workspace, even when a request names no workspace. It cannot name another customer or use the platform account routes, and it stops working while the customer is suspended. Tested against a local PostgreSQL only; there are no per-customer logins or console page for keys yet.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

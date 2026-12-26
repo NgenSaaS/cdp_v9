@@ -8399,10 +8399,35 @@
       "get": {
         "summary": "Profiles changed after a place in the sequence, for one consent purpose: an upsert with masked attributes where the customer agreed, a remove where not (E29-2)",
         "parameters": [
-          {"name": "purpose", "in": "query", "required": true, "schema": {"type": "string"}},
-          {"name": "after", "in": "query", "schema": {"type": "string"}},
-          {"name": "limit", "in": "query", "schema": {"type": "integer"}},
-          {"name": "fields", "in": "query", "schema": {"type": "string"}}
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -8415,9 +8440,28 @@
       "get": {
         "summary": "Ids of the profiles eligible for a purpose now, in id order, so a reader finds customers who were erased or merged away (E29-2)",
         "parameters": [
-          {"name": "purpose", "in": "query", "required": true, "schema": {"type": "string"}},
-          {"name": "after", "in": "query", "schema": {"type": "string"}},
-          {"name": "limit", "in": "query", "schema": {"type": "integer"}}
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -8493,6 +8537,40 @@
           },
           "404": {
             "description": "No such trait"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{id}/keys": {
+      "get": {
+        "summary": "A customer's API keys (never the keys themselves)",
+        "responses": {
+          "200": {
+            "description": "The keys"
+          }
+        }
+      },
+      "post": {
+        "summary": "Make an API key for the customer, with a role of viewer, operator or engineer; the key is shown once",
+        "responses": {
+          "201": {
+            "description": "The key, once"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{id}/keys/{key_id}": {
+      "delete": {
+        "summary": "Revoke a customer API key",
+        "responses": {
+          "200": {
+            "description": "Revoked"
+          },
+          "422": {
+            "description": "No such live key"
           }
         }
       }
