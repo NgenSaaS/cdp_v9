@@ -424,6 +424,12 @@ mod database {
             };
             let (status, _) = call(&app, &method, &uri, body, None).await;
             if route.permission == pipeline_cli::auth::Permission::Public {
+                if route.path == "/v1/agent/enrol" {
+                    // Public to the guard because its own bearer token, an enrolment token, is
+                    // the proof: with none, the answer is 401 from the handler.
+                    assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+                    continue;
+                }
                 if method == "POST" {
                     // The sign-in code exchange needs a body; it only has to
                     // be reachable without a token.
