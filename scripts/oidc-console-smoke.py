@@ -65,14 +65,14 @@ class Idp(BaseHTTPRequestHandler):
         proof = b64(hashlib.sha256(f("code_verifier").encode()).digest())
         if not (grant and grant[0] == proof and grant[1] == f("redirect_uri") and f("client_id") == CLIENT and f("client_secret") == SECRET):
             return self.send_json(400, {"error": "invalid_grant"})
-        token = jwt.encode({"iss": ISSUER, "aud": "cdp", "sub": "ada@example.org", "exp": int(time.time()) + 300, "roles": ["operator"]},
+        token = jwt.encode({"iss": ISSUER, "aud": "cdp", "sub": "ada@example.org", "exp": int(time.time()) + 300, "roles": ["operator"], "customers": ["*"]},
                            key, algorithm="EdDSA", headers={"kid": "k1"})
         self.send_json(200, {"access_token": token, "expires_in": 300})
 
 threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", IDP_PORT), Idp).serve_forever, daemon=True).start()
 
 env = dict(os.environ, CDP_OIDC_CLIENT_SECRET=SECRET, CDP_CONTROL_URL=os.environ.get("CDP_IT_PG_URL", "postgres://platform:platform@localhost:5432/platform_test"),
-           CDP_CONTROL_SCHEMA="cdp_oidc_smoke")
+           CDP_CONTROL_SCHEMA="cdp_oidc_smoke", CDP_OIDC_CUSTOMERS_CLAIM="customers")
 server = subprocess.Popen([BIN, "serve", "--listen", f"127.0.0.1:{API_PORT}", "--oidc-issuer", ISSUER, "--oidc-audience", "cdp",
                            "--oidc-client-id", CLIENT], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 base = f"http://127.0.0.1:{API_PORT}/console"
@@ -128,9 +128,25 @@ try:
         shot(page, "oidc-refused")
         assert page.evaluate("sessionStorage.getItem('cdp-token')") is None
         assert not problems, problems
+        # A token whose customers claim names one customer works in that customer only, whatever
+        # the request asks for, and cannot reach the platform's own account routes.
+        def api(path, claim, role="engineer"):
+            tok = jwt.encode({"iss": ISSUER, "aud": "cdp", "sub": "bob@example.org", "exp": int(time.time()) + 300,
+                              "roles": [role], "customers": claim}, key, algorithm="EdDSA", headers={"kid": "k1"})
+            req = urllib.request.Request(f"http://127.0.0.1:{API_PORT}{path}", headers={"Authorization": "Bearer " + tok})
+            try:
+                return urllib.request.urlopen(req).status
+            except urllib.error.HTTPError as e:
+                return e.code
+        assert api("/v1/pipelines?workspace=acme", ["acme"]) == 200
+        assert api("/v1/pipelines?workspace=globex", ["acme"]) == 403, "another customer is refused"
+        assert api("/v1/pipelines?workspace=acme", ["globex"]) == 403, "a claim for another customer does not grant acme"
+        assert api("/v1/accounts", ["acme"], "admin") == 403, "a customer token never reaches the account routes"
+        assert api("/v1/pipelines?workspace=globex", ["acme", "globex"]) == 200
+        assert api("/v1/pipelines?workspace=globex", []) == 403, "an empty claim grants nothing"
         ok = True
         browser.close()
 finally:
     server.kill()
-print("oidc console sign-in and operator view ok" if ok else "FAILED")
+print("oidc console sign-in, operator view and customer claim ok" if ok else "FAILED")
 sys.exit(0 if ok else 1)
