@@ -171,6 +171,7 @@ mod run;
 pub mod secret_scope;
 pub mod sources;
 pub mod streaming;
+pub mod talend;
 pub mod telemetry;
 pub mod templates;
 pub mod views;

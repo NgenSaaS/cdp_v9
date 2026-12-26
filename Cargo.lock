@@ -5707,6 +5707,7 @@ dependencies = [
  "platform-core",
  "postgres",
  "ring",
+ "roxmltree",
  "rskafka",
  "rust_xlsxwriter",
  "serde",

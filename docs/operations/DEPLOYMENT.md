@@ -273,4 +273,13 @@ In **Build a pipeline**, a line in Column mapping can end with `: integer` (or `
 
 A customer signs in to the console by pasting one of these keys, or an identity-provider token whose customers claim names them (`CDP_OIDC_CUSTOMERS_CLAIM`). The platform does not keep user names and passwords.
 
+
+### Converting Talend jobs
+
+```bash
+pipeline-cli convert-talend /path/to/talend/workspace --out converted/
+```
+
+Each job that is one straight flow (an input, an optional `tMap`, an output) becomes `converted/talend-<job>.yaml`; `converted/report.md` lists what was converted and what was not, with the reason. Database components get a `secret://` reference: create the secret as the report says (the password is never read from the job). Read each pipeline and run `pipeline-cli validate` before registering it. The converter was written from the `.item` layout and has not been checked against a real Talend export, so treat the first conversions as drafts.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.
