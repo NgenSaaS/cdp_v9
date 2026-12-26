@@ -327,7 +327,23 @@ minute, and every call counts as being heard from. The console shows, per agent:
 within 2 minutes), `online, last run failed`, `quiet for minutes` (2 to 10 minutes), `offline`,
 `not connected yet` or `revoked`; version and host; runs done and failed since it was made; the last
 error (secrets removed); the jobs waiting for it and since when; and when its token was last rotated.
-An agent that is offline with jobs waiting is the case to watch for. Nothing alerts on it yet.
+An agent that is offline with jobs waiting is the case to watch for, and it raises an alert: once an
+agent has been quiet for ten minutes and a job has waited for it for ten minutes, the customer's
+activity feed (console Overview) shows an error "Agent <name> is offline and <n> job(s) are waiting
+for it". The same feed goes out by the activity webhook or email when `CDP_ACTIVITY_WEBHOOK` or the
+SMTP settings are set (see the activity feed section); each outage is sent once, and the item goes
+when the agent is heard from again. An agent that is switched off with nothing waiting raises none.
+
+**A report that cannot be delivered.** When a run ends, the agent writes its report to a spool folder
+(`--spool-dir`, env `CDP_AGENT_SPOOL_DIR`, default `agent-spool` under `CDP_STATE_DIR` or the
+current directory; private to the agent's account) before sending it, and removes it once the platform
+has taken it. If the platform is away, the report stays and is sent again on the agent's next idle
+pass and when it starts, so a restart loses nothing. A report is dropped, with a log line, when the
+platform no longer holds the job for this agent (it was given to another worker after its lease ran
+out) or refuses the report as not acceptable. The platform keeps a job's lease for `--lease` seconds
+after the last heartbeat and then queues the job again, so choose a lease at least as long as the
+outage a finished run should survive; a run whose lease ran out is run again, which for a sink that
+is not idempotent can write twice.
 
 What goes to the platform: the job's status, its log lines, the counts of rows read and written, the
 run's evidence files (`evidence.json`, `evidence.html`, `plan.json`, as for a worker) and its lineage
@@ -339,7 +355,7 @@ secrets (a pipeline names them by `secret://` reference and the agent resolves t
 environment), the rows a quality rule set aside, and the checkpoints of incremental sources (the
 agent's state location, `CDP_STATE_DIR`).
 
-Not done: a long-running source on an agent is not supported; redeeming an enrolment is not in the audit log
-(making and withdrawing one is; the agent's record names the enrolment that made it); no alert fires when an agent goes offline.
+Not done: a long-running source on an agent is not supported; no test has been run on a real customer
+network or as a Windows service.
 
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

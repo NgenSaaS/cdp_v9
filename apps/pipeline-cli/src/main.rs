@@ -301,6 +301,13 @@ enum Command {
         /// `--token-file` already exists.
         #[arg(long, env = "CDP_AGENT_ENROL_TOKEN_FILE", value_name = "FILE")]
         enrol_token_file: Option<std::path::PathBuf>,
+        /// Where a finished run's report waits until the platform has taken it, so a platform
+        /// that is away, or a restart, loses no result. Default: `agent-spool` under
+        /// `CDP_STATE_DIR` (or the current directory). The platform keeps a job's lease for
+        /// `--lease` seconds after the last heartbeat, so choose a lease at least as long as the
+        /// outage you want a finished run to survive.
+        #[arg(long, env = "CDP_AGENT_SPOOL_DIR", value_name = "DIR")]
+        spool_dir: Option<std::path::PathBuf>,
         /// Rotate the agent's token this often, in days (0: never). The old token works for
         /// ten minutes more.
         #[arg(long, default_value_t = 0)]
@@ -861,6 +868,7 @@ fn agent_command(command: Command) {
         server,
         token_file,
         enrol_token_file,
+        spool_dir,
         rotate_every_days,
         concurrency,
         lease,
@@ -889,6 +897,11 @@ fn agent_command(command: Command) {
         pipeline_cli::agent::read_token(token_file).unwrap_or_else(|e| fail(vec![e], false));
     let mut options = pipeline_cli::agent::AgentOptions::new(server, token);
     options.token_file = Some(token_file.to_path_buf());
+    options.spool_dir = Some(spool_dir.unwrap_or_else(|| {
+        std::env::var_os("CDP_STATE_DIR")
+            .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from)
+            .join("agent-spool")
+    }));
     options.rotate_every = (rotate_every_days > 0)
         .then(|| std::time::Duration::from_secs(u64::from(rotate_every_days) * 86_400));
     options.concurrency = concurrency;

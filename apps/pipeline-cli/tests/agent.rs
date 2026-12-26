@@ -479,6 +479,16 @@ fn an_agent_is_enrolled_rotated_and_watched() {
             .any(|e| e["name"] == "dc2" && e["state"] == "used")
     );
 
+    // Who joined and who made the enrolment are both in the audit log; no token is.
+    let (_, audit) = call(&a, admin, "GET", "/v1/audit?workspace=acme&limit=200", None);
+    let audit_text = audit.to_string();
+    assert!(
+        audit_text.contains("agent.enrolled"),
+        "redeeming is logged: {audit_text}"
+    );
+    assert!(audit_text.contains("agent.enrol"), "making one is logged");
+    assert!(!audit_text.contains(&token) && !audit_text.contains(&enrol_token));
+
     // Health: it said who it is and the platform has heard from it.
     let agent_row = |a: &str| {
         let (_, l) = call(a, admin, "GET", "/v1/agents?workspace=acme", None);
@@ -581,6 +591,63 @@ fn an_agent_is_enrolled_rotated_and_watched() {
     assert!(row["last_error"].is_null(), "{row}");
     assert_eq!(row["health"], "online");
 
+    // A finished run whose report never arrived: a run is claimed by the agent, the report is
+    // written to its spool as if the platform had been away, and the next start delivers it.
+    assert!(queue() < 300);
+    let (_, claimed) = call(
+        &a,
+        &token,
+        "POST",
+        "/v1/agent/claim",
+        Some(r#"{"lease_seconds":600}"#),
+    );
+    let stuck = claimed["job"]["id"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("{claimed}"));
+    let spool = dir.join("spool");
+    std::fs::create_dir_all(&spool).unwrap();
+    std::fs::write(
+        spool.join(format!("{stuck}.json")),
+        json!({"state": "succeeded", "run_id": "spooled-1", "rows_read": 2, "rows_written": 2, "bytes_written": 9, "artifacts": [], "lineage": null}).to_string(),
+    )
+    .unwrap();
+    assert!(
+        control
+            .jobs_in("acme", Some("copy"), 20)
+            .unwrap()
+            .iter()
+            .any(|j| j.id == stuck && j.state == "running"),
+        "the job is still running as far as the platform knows"
+    );
+    let output = run_agent_once(
+        &a,
+        &dir,
+        &[
+            "--token-file",
+            &token_file.display().to_string(),
+            "--spool-dir",
+            &spool.display().to_string(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        control
+            .jobs_in("acme", Some("copy"), 20)
+            .unwrap()
+            .iter()
+            .any(|j| j.id == stuck && j.state == "succeeded"),
+        "the spooled report was delivered at start"
+    );
+    assert_eq!(
+        std::fs::read_dir(&spool).unwrap().count(),
+        0,
+        "and removed from the spool"
+    );
+
     // Rotation by an administrator: the old token works for the grace period, then not.
     let rotate = |grace: i64| {
         call(
@@ -640,20 +707,49 @@ fn an_agent_is_enrolled_rotated_and_watched() {
     );
 
     // Going quiet: stale after two minutes, offline after ten; jobs waiting for it are counted.
-    let mut quiet = |minutes: i64| {
-        raw.batch_execute(&format!(
+    let mut exec = |sql: String| raw.batch_execute(&sql).unwrap();
+    let silence = |minutes: i64| {
+        format!(
             "UPDATE {schema}.agents SET last_seen_at = now() - interval '{minutes} minutes', reported_at = now() - interval '{minutes} minutes' WHERE name = 'dc2'"
-        ))
-        .unwrap();
+        )
     };
-    quiet(5);
+    exec(silence(5));
     assert_eq!(agent_row(&a)["health"], "stale");
-    quiet(20);
+    exec(silence(20));
     assert!(queue() < 300);
     let row = agent_row(&a);
     assert_eq!(row["health"], "offline", "{row}");
     assert_eq!(row["jobs_waiting"], 1);
     assert!(!row["waiting_since"].is_null());
+
+    // Offline with work waiting is an error in the activity feed, once the work has waited ten
+    // minutes; it goes when the agent is heard from again.
+    let alerts = || {
+        let (_, feed) = call(&a, admin, "GET", "/v1/activity?workspace=acme", None);
+        feed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "agent_offline")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        alerts().is_empty(),
+        "work that has only just been queued is not yet an alert"
+    );
+    exec(format!(
+        "UPDATE {schema}.jobs SET created_at = now() - interval '30 minutes' WHERE state = 'queued'"
+    ));
+    let found = alerts();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["level"], "error");
+    assert_eq!(found[0]["agent"], "dc2");
+    assert!(found[0]["text"].as_str().unwrap().contains("offline"));
+    exec(silence(0));
+    assert!(alerts().is_empty(), "heard from again, so no alert");
+    exec(silence(20));
+    assert_eq!(alerts().len(), 1);
 
     // A withdrawn enrolment cannot be used; a used or unknown one cannot be withdrawn.
     let (_, w) = enrol("dc4", 60);
