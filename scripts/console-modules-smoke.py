@@ -158,7 +158,7 @@ def main():
                                ("segments", "Segments"), ("audiences", "Audiences"),
                                ("sources", "Data Sources"), ("ingestion", "Data Ingestion"),
                                ("quality", "Data Quality"), ("identity", "Identity Resolution"),
-                               ("model", "Data Model"), ("exports", "Exports"),
+                               ("model", "Customer Attributes"), ("exports", "Exports"),
                                ("erasures", "Erasures"), ("requests", "Requests"), ("contracts", "Data Contracts"), ("groups", "Groups"), ("privacy", "Privacy"), ("pipelines", "Pipelines"),
                                ("datasets", "Datasets"), ("runs", "Runs"), ("traits", "Traits"),
                                ("vector", "Vector Sync")]:
@@ -235,7 +235,7 @@ def main():
         page.get_by_text("1 kept apart").wait_for(timeout=15000)
         check(True, "identity: keeping a pair apart is recorded")
 
-        # Data Model: add an attribute, then index it.
+        # Customer Attributes: add an attribute, then index it.
         open_page("model", "input[aria-label='Attribute name']")
         page.fill("input[aria-label='Attribute name']", "x_smoke")
         page.click("button:has-text('Add')")

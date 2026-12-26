@@ -106,7 +106,7 @@ try:
         # An operator sees the pages but not the controls that need more: no way to add or
         # index an attribute, no export decisions, and the admin-only list is refused, not shown.
         page.goto(base + "#/model")
-        page.wait_for_selector("h1:has-text('Data Model')")
+        page.wait_for_selector("h1:has-text('Customer Attributes')")
         page.wait_for_selector("table")
         assert page.locator("button:has-text('Index')").count() == 0, "an operator must not see Index"
         assert page.locator("input[aria-label='Attribute name']").count() == 0, "an operator must not see Add an attribute"

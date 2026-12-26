@@ -622,7 +622,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 const REVEAL_SECONDS = 60;
 const NAV = [
   ['WORKSPACE', [['Customers', '#/accounts', 'sources', 'admin'], ['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Model', '#/model', 'data', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Data Contracts', '#/contracts', 'quality', 'viewer'], ['Groups', '#/groups', 'data', 'viewer'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
+  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Data Contracts', '#/contracts', 'quality', 'viewer'], ['Groups', '#/groups', 'data', 'viewer'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Build a pipeline', '#/builder', 'pipes', 'engineer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
 const visible = (items) => items.filter((i) => !role || can(i[3]));
@@ -972,7 +972,7 @@ async function customersView() {
   };
   const statusLine = () => {
     status.textContent = n(state.rows.length) + ' loaded' + (state.total === null ? '' : ' of ' + n(state.total))
-      + (state.slow && state.slow.length ? ' · slow: ' + state.slow.join(', ') + (can('admin') ? ' not indexed (index it on the Data Model page)' : ' not indexed (ask an administrator to index it)') : '');
+      + (state.slow && state.slow.length ? ' · slow: ' + state.slow.join(', ') + (can('admin') ? ' not indexed (index it on the Customer Attributes page (#/model))' : ' not indexed (ask an administrator to index it)') : '');
     more.style.display = state.cursor ? '' : 'none';
   };
 
@@ -2806,7 +2806,7 @@ async function modelView() {
   const removeBtn = (a) => h('button', { title: 'Only possible when nothing uses it: no values, segments, saved searches, mappings or index. There is no rename.', onclick: async () => {
     try { await call('DELETE', ws('/v1/customers/model/attributes/' + encodeURIComponent(a.name))); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'error' }, e.message)); }
   } }, 'Remove');
-  view.replaceChildren(h('h1', {}, 'Data Model'),
+  view.replaceChildren(h('h1', {}, 'Customer Attributes'),
     h('p', { class: 'lead' }, 'The attributes a customer profile can hold. Your own attributes start with x_ (open) or xp_ (personal data, never shown unmasked or indexed).'));
   view.append(table(['Attribute', 'Type', 'Class', 'Origin', 'Indexed', ''], model.attributes.map((a) => ({ cells: [
     a.name, a.type, a.classification === 'pii' ? 'personal' : 'open', /^xp?_/.test(a.name) ? 'workspace' : 'built in',
@@ -3376,7 +3376,7 @@ async function route() {
     else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
     else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
     else if (parts[0] === 'ingestion') { crumbs(['Data management', '#/sources'], ['Data Ingestion']); await ingestionView(parts[1]); }
-    else if (parts[0] === 'model') { crumbs(['Data management', '#/sources'], ['Data Model']); await modelView(); }
+    else if (parts[0] === 'model') { crumbs(['Data management', '#/sources'], ['Customer Attributes']); await modelView(); }
     else if (parts[0] === 'identity') { crumbs(['Data management', '#/sources'], ['Identity Resolution']); await identityView(); }
     else if (parts[0] === 'approvals') { crumbs(['Workspace', '#/'], ['Approvals']); await approvalsView(); }
     else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
