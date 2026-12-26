@@ -2355,7 +2355,8 @@ async fn list_customer_keys(State(state): State<Shared>, Path(id): Path<String>)
     ))
 }
 
-/// Makes a key for the customer: `{ "name": ..., "role": "viewer" | "operator" | "engineer" }`.
+/// Makes a key for the customer: `{ "name": ..., "role": "viewer" | "operator" | "engineer",
+/// "expires_in_days": 90 }` (the expiry is optional).
 /// The key is in the answer once; only its hash is kept.
 async fn create_customer_key(
     State(state): State<Shared>,
@@ -2372,6 +2373,17 @@ async fn create_customer_key(
             .to_owned()
     };
     let (name, role) = (text("name"), text("role"));
+    let expires_in_days = match document.get("expires_in_days") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .and_then(|d| i32::try_from(d).ok())
+                .ok_or_else(|| {
+                    Diagnostic::invalid("customer_key", "expires_in_days: a whole number of days")
+                        .with_code("PLAT-ACCT-010")
+                })?,
+        ),
+    };
     let mut random = [0_u8; 24];
     getrandom::fill(&mut random).map_err(|e| {
         Diagnostic::invalid("customer_key", format!("no source of randomness: {e}"))
@@ -2388,7 +2400,7 @@ async fn create_customer_key(
     let by = principal.subject;
     with_control(&state, {
         let (customer, id, name, role) = (customer.clone(), id.clone(), name.clone(), role.clone());
-        move |c| c.create_customer_key(&customer, &id, &hash, &name, &role, &by)
+        move |c| c.create_customer_key(&customer, &id, &hash, &name, &role, &by, expires_in_days)
     })
     .await?;
     Ok(with_detail(
@@ -2396,6 +2408,7 @@ async fn create_customer_key(
             StatusCode::CREATED,
             axum::Json(json!({
                 "id": id, "key": key, "customer": customer, "name": name, "role": role,
+                "expires_in_days": expires_in_days,
                 "note": "Keep this key now: it cannot be shown again.",
             })),
         )

@@ -5,7 +5,7 @@
 //!
 //! The table has no row-level security because a key is looked up by its hash before anyone knows
 //! which customer it belongs to; listing and revoking are scoped to the customer in code. A key of
-//! a customer that is not active does not resolve.
+//! a customer that is not active, a revoked key and an expired key do not resolve.
 
 use crate::customers::valid_workspace;
 use crate::{Control, db_error};
@@ -33,6 +33,7 @@ impl Control {
     /// # Errors
     /// `PLAT-ACCT-010` for a bad customer, name or role, or a customer that does not exist; a
     /// database diagnostic.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_customer_key(
         &mut self,
         workspace: &str,
@@ -41,7 +42,13 @@ impl Control {
         name: &str,
         role: &str,
         created_by: &str,
+        expires_in_days: Option<i32>,
     ) -> Result<(), Diagnostic> {
+        if expires_in_days.is_some_and(|d| !(1..=3650).contains(&d)) {
+            return Err(bad(
+                "expires_in_days: 1 to 3650, or leave it out for no expiry",
+            ));
+        }
         if !valid_workspace(workspace) {
             return Err(bad("customer: use lower-case letters, digits, '-' or '_'"));
         }
@@ -57,8 +64,8 @@ impl Control {
         let s = self.s().to_owned();
         self.client
             .execute(
-                &format!("INSERT INTO {s}.customer_keys (id, workspace, key_hash, name, role, created_by) VALUES ($1, $2, $3, $4, $5, $6)"),
-                &[&id, &workspace, &key_hash, &name, &role, &created_by],
+                &format!("INSERT INTO {s}.customer_keys (id, workspace, key_hash, name, role, created_by, expires_at) VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7::int IS NULL THEN NULL ELSE now() + make_interval(days => $7::int) END)"),
+                &[&id, &workspace, &key_hash, &name, &role, &created_by, &expires_in_days],
             )
             .map(|_| ())
             .map_err(|e| db_error("create customer key", &e))
@@ -76,7 +83,7 @@ impl Control {
         let row = self
             .client
             .query_opt(
-                &format!("SELECT k.id, k.workspace, k.role FROM {s}.customer_keys k JOIN {s}.customer_accounts a ON a.id = k.workspace WHERE k.key_hash = $1 AND k.revoked_at IS NULL AND a.status = 'active'"),
+                &format!("SELECT k.id, k.workspace, k.role FROM {s}.customer_keys k JOIN {s}.customer_accounts a ON a.id = k.workspace WHERE k.key_hash = $1 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now()) AND a.status = 'active'"),
                 &[&key_hash],
             )
             .map_err(|e| db_error("look up customer key", &e))?;
@@ -99,7 +106,7 @@ impl Control {
         let rows = self
             .client
             .query(
-                &format!("SELECT id, name, role, created_at, created_by, revoked_at FROM {s}.customer_keys WHERE workspace = $1 ORDER BY created_at DESC, id"),
+                &format!("SELECT id, name, role, created_at, created_by, revoked_at, expires_at FROM {s}.customer_keys WHERE workspace = $1 ORDER BY created_at DESC, id"),
                 &[&workspace],
             )
             .map_err(|e| db_error("list customer keys", &e))?;
@@ -113,6 +120,7 @@ impl Control {
                     "created_at": r.get::<_, chrono::DateTime<chrono::Utc>>(3).to_rfc3339(),
                     "created_by": r.get::<_, String>(4),
                     "revoked_at": r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(5).map(|t| t.to_rfc3339()),
+                    "expires_at": r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(6).map(|t| t.to_rfc3339()),
                 })
             })
             .collect())

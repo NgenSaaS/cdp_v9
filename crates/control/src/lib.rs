@@ -1650,6 +1650,10 @@ CREATE TABLE {s}.customer_keys (
 );
 CREATE INDEX customer_keys_workspace ON {s}.customer_keys (workspace, created_at DESC);
 ",
+    // Key expiry (E36-19): a key may stop working at a set time.
+    "
+ALTER TABLE {s}.customer_keys ADD COLUMN expires_at timestamptz;
+",
 ];
 
 impl Control {

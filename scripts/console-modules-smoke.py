@@ -957,6 +957,30 @@ def main():
         check("secret" in page.locator("#deliveries").inner_text().lower(),
               "push audiences: a delivery that cannot start waits with the reason")
 
+        # The shared delivery settings have their own fields, are saved with the destination, and
+        # come back into the fields when the page is opened again.
+        page.fill("input[aria-label='Retry wait in seconds']", "5")
+        page.fill("input[aria-label='Longest retry wait in seconds']", "60")
+        page.fill("input[aria-label='Most batches per minute']", "30")
+        page.fill("input[aria-label='Suppression segments']", "push-seg")
+        page.fill("input[aria-label='Frequency cap: most adds']", "3")
+        page.fill("input[aria-label='Frequency cap: per hours']", "24")
+        page.check("input[aria-label='Sync after the segment is evaluated']")
+        page.click("button:has-text('Save as new version')")
+        page.wait_for_function("() => document.querySelector('#aud-status') !== null", timeout=15000)
+        page.wait_for_timeout(1500)
+        saved = api("GET", f"/v1/audiences/push-aud?workspace={WS}")["destination"]
+        check(saved.get("retry_base_seconds") == 5 and saved.get("retry_max_seconds") == 60
+              and saved.get("max_batches_per_minute") == 30 and saved.get("suppress_segments") == ["push-seg"]
+              and saved.get("frequency_cap") == {"max_adds": 3, "per_hours": 24}
+              and saved.get("sync_after_segment") is True and saved.get("kind") == "rest",
+              f"push audiences: the shared settings are saved from their fields ({saved})")
+        open_page("audience/push-aud", "button:has-text('Sync now')")
+        check(page.locator("input[aria-label='Most batches per minute']").input_value() == "30"
+              and page.locator("input[aria-label='Frequency cap: per hours']").input_value() == "24"
+              and page.locator("input[aria-label='Sync after the segment is evaluated']").is_checked(),
+              "push audiences: the saved settings are shown in their fields again")
+
         # Customer Explorer: 10,000 rows scroll without 10,000 rows in the page, and groups nest.
         schema = os.environ["SMOKE_SCHEMA"]
         subprocess.run(["psql", os.environ["SMOKE_PG_URL"], "-v", "ON_ERROR_STOP=1", "-q", "-c",

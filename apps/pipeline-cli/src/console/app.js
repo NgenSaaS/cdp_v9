@@ -1774,6 +1774,20 @@ async function audienceView(name) {
   const kindSel = h('select', { 'aria-label': 'Destination kind', disabled: !engineer },
     ['pull', 'file', 'sftp', 'postgresql', 'mysql', 'sqlserver', 'snowflake', 'databricks', 'bigquery', 'kafka', 'rest'].map((k) => h('option', { value: k, selected: dest.kind === k }, k)));
   const rest = Object.assign({}, dest); delete rest.kind;
+  // The settings every push kind shares have their own fields; the box holds the rest.
+  const shared = {};
+  ['retry_base_seconds', 'retry_max_seconds', 'max_batches_per_minute', 'suppress_segments', 'frequency_cap', 'sync_after_segment'].forEach((k) => { if (k in rest) { shared[k] = rest[k]; delete rest[k]; } });
+  const num = (label, key, ph) => h('input', { type: 'number', min: '1', step: '1', style: 'width:7em', placeholder: ph, 'aria-label': label, disabled: !engineer, value: shared[key] == null ? '' : String(shared[key]) });
+  const sharedF = {
+    retryBase: num('Retry wait in seconds', 'retry_base_seconds', 'e.g. 30'),
+    retryMax: num('Longest retry wait in seconds', 'retry_max_seconds', 'e.g. 3600'),
+    perMinute: num('Most batches per minute', 'max_batches_per_minute', 'no limit'),
+    suppress: h('input', { type: 'text', placeholder: 'segment names, comma separated (up to 5)', 'aria-label': 'Suppression segments', disabled: !engineer, value: (shared.suppress_segments || []).join(', ') }),
+    capAdds: num('Frequency cap: most adds', 'x', 'adds'),
+    capHours: num('Frequency cap: per hours', 'x', 'hours'),
+    follow: h('input', { type: 'checkbox', 'aria-label': 'Sync after the segment is evaluated', disabled: !engineer, checked: shared.sync_after_segment === true }),
+  };
+  if (shared.frequency_cap) { sharedF.capAdds.value = String(shared.frequency_cap.max_adds); sharedF.capHours.value = String(shared.frequency_cap.per_hours); }
   // A starting point for each kind. Every address and credential is a secret:// reference; the
   // optional settings (retry_base_seconds, retry_max_seconds, max_batches_per_minute,
   // suppress_segments, frequency_cap, sync_after_segment) work on every kind.
@@ -1798,7 +1812,17 @@ async function audienceView(name) {
   const fillExample = h('button', { class: 'btn', type: 'button', disabled: !engineer, onclick: () => {
     destBox.value = exampleFor(kindSel.value);
   } }, 'Fill in an example');
-  const destination = () => Object.assign({ kind: kindSel.value }, kindSel.value === 'pull' || !destBox.value.trim() ? {} : JSON.parse(destBox.value));
+  const destination = () => {
+    const d = Object.assign({ kind: kindSel.value }, kindSel.value === 'pull' || !destBox.value.trim() ? {} : JSON.parse(destBox.value));
+    if (kindSel.value === 'pull') return d;
+    const put = (key, el) => { const t = el.value.trim(); if (t !== '') d[key] = Number(t); };
+    put('retry_base_seconds', sharedF.retryBase); put('retry_max_seconds', sharedF.retryMax); put('max_batches_per_minute', sharedF.perMinute);
+    const names = sharedF.suppress.value.split(',').map((x) => x.trim()).filter(Boolean);
+    if (names.length) d.suppress_segments = names;
+    if (sharedF.capAdds.value.trim() || sharedF.capHours.value.trim()) d.frequency_cap = { max_adds: Number(sharedF.capAdds.value), per_hours: Number(sharedF.capHours.value) };
+    if (sharedF.follow.checked) d.sync_after_segment = true;
+    return d;
+  };
   const act = async (label, fn) => {
     msg.textContent = '';
     let note;
@@ -1832,7 +1856,12 @@ async function audienceView(name) {
   view.replaceChildren(h('h1', {}, name),
     h('p', { class: 'lead' }, aud ? 'Version ' + aud.version + ' · holds ' + n(aud.held) + ' · destination: ' + (aud.destination.kind === 'pull' ? 'read the changes through the API (pull)' : 'pushed to ' + aud.destination.kind) : 'New audience, not saved yet.'),
     !engineer ? h('p', { class: 'mute' }, 'Editing an audience needs the engineer role.') : null,
-    h('div', { class: 'pn' }, h('h3', {}, 'Definition'), h('div', { class: 'pb' }, h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Segment '), segSel, h('label', { class: 'mute' }, ' Purpose '), purpose), h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Destination '), kindSel, destBox, engineer ? fillExample : null), engineer ? h('div', { class: 'row' }, save) : null)),
+    h('div', { class: 'pn' }, h('h3', {}, 'Definition'), h('div', { class: 'pb' }, h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Segment '), segSel, h('label', { class: 'mute' }, ' Purpose '), purpose), h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Destination '), kindSel, destBox, engineer ? fillExample : null),
+      h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Retry wait '), sharedF.retryBase, h('label', { class: 'mute' }, ' up to '), sharedF.retryMax, h('label', { class: 'mute' }, ' s; most batches per minute '), sharedF.perMinute),
+      h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Leave out members of '), sharedF.suppress),
+      h('div', { class: 'row' }, h('label', { class: 'mute' }, 'Frequency cap: at most '), sharedF.capAdds, h('label', { class: 'mute' }, ' adds per '), sharedF.capHours, h('label', { class: 'mute' }, ' hours')),
+      h('div', { class: 'row' }, sharedF.follow, h('label', { class: 'mute' }, ' Sync after the segment is evaluated (follow the segment)')),
+      h('p', { class: 'mute' }, 'These settings apply to every push destination kind; the box above holds the settings of the chosen kind.'), engineer ? h('div', { class: 'row' }, save) : null)),
     aud ? h('div', { class: 'row' }, admin ? sync : h('span', { class: 'mute' }, 'Syncing needs the admin role.')) : null,
     msg,
     aud ? h('div', { class: 'pn' }, h('h3', {}, 'Sync history'), syncRows.length ? table(['Sync', 'Result', 'Started', 'Changes', 'No consent', 'Holds', 'Reason or reconciliation'], syncRows) : h('div', { class: 'empty' }, 'Never synced.')) : null,
@@ -3249,7 +3278,41 @@ async function accountsView() {
     table(['Customer', 'Name', 'Status', 'Created', 'Runs at once', ''], rows),
     h('p', { class: 'mute' }, 'Runs at once is the most runs of this customer the workers run together; empty means no limit. A suspended customer\'s schedules are paused and its queued runs wait.'),
     h('div', { class: 'pn', style: 'margin-top:12px' }, h('h3', {}, 'New customer'), h('div', { class: 'pb row' }, id, name, create)),
+    await keysPanel(),
     await secretsPanel());
+}
+
+async function keysPanel() {
+  const base = '/v1/accounts/' + encodeURIComponent(WORKSPACE) + '/keys';
+  let list = null;
+  let problem = null;
+  try { list = (await get(base)).keys; } catch (e) { problem = String(e.message || e); }
+  const kname = h('input', { type: 'text', placeholder: 'name, e.g. nightly load', 'aria-label': 'Key name', autocomplete: 'off' });
+  const role = h('select', { 'aria-label': 'Key role' }, ['viewer', 'operator', 'engineer'].map((r) => h('option', { value: r }, r)));
+  const days = h('input', { type: 'number', min: '1', max: '3650', step: '1', style: 'width:6em', placeholder: 'no expiry', 'aria-label': 'Key expires in days' });
+  const make = h('button', { class: 'primary', type: 'button' }, 'Make key');
+  make.addEventListener('click', async () => {
+    try {
+      const body = { name: kname.value.trim(), role: role.value };
+      if (days.value.trim() !== '') body.expires_in_days = Number(days.value);
+      const done = await call('POST', base, JSON.stringify(body));
+      try { sessionStorage.setItem('cdp-keynote', done.key); } catch (e) { /* ignore */ }
+      route();
+    } catch (e) { showError(e); }
+  });
+  let shown = null;
+  try { shown = sessionStorage.getItem('cdp-keynote'); sessionStorage.removeItem('cdp-keynote'); } catch (e) { shown = null; }
+  const state = (k) => k.revoked_at ? 'revoked' : (k.expires_at && new Date(k.expires_at) < new Date()) ? 'expired' : 'live';
+  const rows = (list || []).map((k) => ({ cells: [k.id, k.name, k.role, h('span', { class: 'badge ' + (state(k) === 'live' ? 'succeeded' : 'failed') }, state(k)), k.expires_at ? when(k.expires_at) : 'never', when(k.created_at),
+    state(k) === 'live' ? h('button', { type: 'button', 'aria-label': 'Revoke key ' + k.id, onclick: async () => { try { await call('DELETE', base + '/' + encodeURIComponent(k.id)); route(); } catch (e) { showError(e); } } }, 'Revoke') : ''] }));
+  return h('div', { class: 'pn', style: 'margin-top:12px' },
+    h('h3', {}, 'API keys of ' + WORKSPACE),
+    h('div', { class: 'pb' },
+      shown ? h('div', { class: 'note' }, 'New key (shown once, copy it now): ', h('code', { id: 'new-key' }, shown)) : null,
+      problem ? h('p', { class: 'mute' }, problem) : [
+        list.length ? table(['Id', 'Name', 'Role', 'State', 'Expires', 'Created', ''], rows) : h('p', { class: 'mute' }, 'No keys yet.'),
+        h('div', { class: 'row' }, kname, role, days, make),
+        h('p', { class: 'mute' }, 'A key signs in to the console or the API as this customer only, with the role you pick. Paste it on the sign-in page. It stops working when it expires, is revoked, or the customer is suspended.')]));
 }
 
 async function secretsPanel() {

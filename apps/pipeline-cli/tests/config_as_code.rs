@@ -107,3 +107,79 @@ fn a_document_is_checked_then_applied_and_only_differences_change() {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .unwrap();
 }
+
+#[test]
+fn prune_deletes_only_what_the_document_leaves_out_and_never_what_is_in_use() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let schema = format!("cdp_it_cfgp_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    let source =
+        |name: &str| json!({ "name": name, "connector": "csv", "config": { "path": "a.csv" } });
+    let start = json!({
+        "version": 1,
+        "sources": [source("keep"), source("old"), source("used")],
+        "tracking_plan": { "mode": "warn", "events": [
+            { "event": "order", "required": ["total"] }, { "event": "refund", "required": [] }] },
+    });
+    c.apply_config("acme", &start, "eng", false).unwrap();
+
+    // Without prune nothing is deleted, however much the document leaves out.
+    let shrunk = json!({
+        "version": 1, "sources": [source("keep")],
+        "tracking_plan": { "events": [{ "event": "order", "required": ["total"] }] },
+    });
+    c.apply_config("acme", &shrunk, "eng", false).unwrap();
+    assert_eq!(c.sources("acme").unwrap().len(), 3);
+
+    // A pipeline that refers to `used` stops it being pruned, and nothing at all changes.
+    let yaml = "apiVersion: platform/v2\nkind: Pipeline\nmetadata: { name: copy }\nspec:\n  lifecycle: one_time\n  source: { ref: used, config: { table: t } }\n  sink: { connector: parquet, config: { path: out.parquet } }\n";
+    let expanded = pipeline_cli::refs::expand(&mut c, "acme", yaml).unwrap();
+    let validated = pipeline_cli::validate_yaml(&expanded).unwrap_or_else(|e| panic!("{e:?}"));
+    c.register_in("acme", &validated, yaml, chrono::Utc::now(), None)
+        .unwrap();
+    let mut pruning = shrunk.clone();
+    pruning["prune"] = json!(true);
+    let refused = c.apply_config("acme", &pruning, "eng", false).unwrap_err();
+    assert!(
+        refused
+            .iter()
+            .any(|d| d.message.contains("pipeline copy still uses it")),
+        "{refused:?}"
+    );
+    assert_eq!(c.sources("acme").unwrap().len(), 3, "nothing changed");
+
+    // With `used` in the document, a dry run reports the deletion and a real run makes it.
+    pruning["sources"] = json!([source("keep"), source("used")]);
+    let plan = c.apply_config("acme", &pruning, "eng", true).unwrap();
+    assert_eq!(
+        actions(&plan, "sources")
+            .iter()
+            .filter(|a| *a == "delete")
+            .count(),
+        1
+    );
+    assert_eq!(
+        c.sources("acme").unwrap().len(),
+        3,
+        "a dry run deletes nothing"
+    );
+    let done = c.apply_config("acme", &pruning, "eng", false).unwrap();
+    assert_eq!(actions(&done, "tracking_events"), ["unchanged", "delete"]);
+    let names: Vec<String> = c
+        .sources("acme")
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["keep", "used"]);
+    let events = c.tracking_plan("acme").unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(events, 1);
+}

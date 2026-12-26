@@ -190,6 +190,42 @@ fn a_customer_key_works_in_its_own_customer_only() {
     );
     assert_eq!(s, 422);
 
+    // A key can expire: a day that is out of range is refused, and a key past its time is refused.
+    let (s, _) = call(
+        &a,
+        admin,
+        "POST",
+        "/v1/accounts/acme/keys",
+        Some(&json!({"name": "x", "role": "viewer", "expires_in_days": 0}).to_string()),
+    );
+    assert_eq!(s, 422, "zero days");
+    let (s, timed) = call(
+        &a,
+        admin,
+        "POST",
+        "/v1/accounts/acme/keys",
+        Some(&json!({"name": "temp", "role": "viewer", "expires_in_days": 30}).to_string()),
+    );
+    assert_eq!(s, 201, "{timed}");
+    let timed_key = timed["key"].as_str().unwrap().to_owned();
+    let timed_id = timed["id"].as_str().unwrap().to_owned();
+    assert_eq!(call(&a, &timed_key, "GET", "/v1/pipelines", None).0, 200);
+    let (_, listed) = call(&a, admin, "GET", "/v1/accounts/acme/keys", None);
+    let row = listed["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == timed_id.as_str())
+        .unwrap();
+    assert!(row["expires_at"].is_string(), "{row}");
+    let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.execute(&format!("UPDATE {schema}.customer_keys SET expires_at = now() - interval '1 minute' WHERE id = $1"), &[&timed_id]).unwrap();
+    assert_eq!(
+        call(&a, &timed_key, "GET", "/v1/pipelines", None).0,
+        401,
+        "expired"
+    );
+
     // The audit log names the key that acted.
     let (_, audit) = call(&a, admin, "GET", "/v1/audit?workspace=acme", None);
     assert!(audit.to_string().contains("customerkey:"), "{audit}");
