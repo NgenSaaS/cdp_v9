@@ -3367,26 +3367,58 @@ async function agentsView() {
   const admin = can('admin');
   const engineer = can('engineer');
   let list = [];
+  let enrolments = [];
   let problem = null;
   try { list = (await get(ws('/v1/agents'))).agents; } catch (e) { problem = String(e.message || e); }
+  try { enrolments = (await get(ws('/v1/agents/enrolments'))).enrolments; } catch (e) { enrolments = []; }
   let pipelines = [];
   try { pipelines = (await get(ws('/v1/pipelines'))).map((p) => p.name); } catch (e) { pipelines = []; }
   let shown = null;
-  try { shown = sessionStorage.getItem('cdp-agent-token'); sessionStorage.removeItem('cdp-agent-token'); } catch (e) { shown = null; }
+  try { shown = JSON.parse(sessionStorage.getItem('cdp-agent-token') || 'null'); sessionStorage.removeItem('cdp-agent-token'); } catch (e) { shown = null; }
   const live = list.filter((a) => !a.revoked_at);
   const ago = (t) => (t ? when(t) : 'never');
-  const rows = list.map((a) => ({ cells: [a.name, a.revoked_at ? h('span', { class: 'badge failed' }, 'revoked') : h('span', { class: 'badge succeeded' }, 'live'),
-    ago(a.last_seen_at), n(a.running), n(a.pipelines),
-    admin && !a.revoked_at ? h('button', { type: 'button', 'aria-label': 'Revoke agent ' + a.name, onclick: async () => { try { await call('DELETE', ws('/v1/agents/' + encodeURIComponent(a.name))); route(); } catch (e) { showError(e); } } }, 'Revoke') : ''] }));
+  const keep = (what, title, hint) => { try { sessionStorage.setItem('cdp-agent-token', JSON.stringify({ what, title, hint })); } catch (e) { /* ignore */ } };
+  const healthBadge = (a) => {
+    const text = { online: 'online', degraded: 'online, last run failed', stale: 'quiet for minutes', offline: 'offline', never_connected: 'not connected yet', revoked: 'revoked' }[a.health] || a.health;
+    const cls = a.health === 'online' ? 'succeeded' : a.health === 'revoked' ? 'cancelled' : a.health === 'offline' ? 'failed' : 'running';
+    return h('span', { class: 'badge ' + cls }, text);
+  };
+  const rows = list.map((a) => ({ cells: [a.name, healthBadge(a),
+    [a.version ? 'v' + a.version : '', a.host || ''].filter(Boolean).join(' on ') || '—',
+    ago(a.last_seen_at), n(a.running),
+    a.jobs_waiting ? n(a.jobs_waiting) + ' since ' + when(a.waiting_since) : '0',
+    n(a.runs_ok) + ' / ' + n(a.runs_failed) + (a.last_error ? ' · ' + a.last_error.slice(0, 80) : ''),
+    n(a.pipelines),
+    h('span', {}, [
+      admin && !a.revoked_at ? h('button', { type: 'button', 'aria-label': 'Rotate token of agent ' + a.name, onclick: async () => {
+        try {
+          const done = await call('POST', ws('/v1/agents/' + encodeURIComponent(a.name) + '/rotate'), JSON.stringify({ grace_minutes: 60 }));
+          keep(done.token, 'New token for agent ' + a.name + ' (shown once; the old token works for an hour more)', 'Replace the token in the agent\'s token file. An agent that was started with --token-file picks the new file up by itself when the old token stops working.');
+          route();
+        } catch (e) { showError(e); }
+      } }, 'Rotate token') : '',
+      admin && !a.revoked_at ? h('button', { type: 'button', 'aria-label': 'Revoke agent ' + a.name, onclick: async () => { try { await call('DELETE', ws('/v1/agents/' + encodeURIComponent(a.name))); route(); } catch (e) { showError(e); } } }, 'Revoke') : ''])] }));
   const aname = h('input', { type: 'text', placeholder: 'name, e.g. acme-dc1', 'aria-label': 'Agent name', autocomplete: 'off' });
   const make = h('button', { class: 'primary', type: 'button' }, 'Add agent');
   make.addEventListener('click', async () => {
     try {
       const done = await call('POST', ws('/v1/agents'), JSON.stringify({ name: aname.value.trim() }));
-      try { sessionStorage.setItem('cdp-agent-token', done.token); } catch (e) { /* ignore */ }
+      keep(done.token, 'New agent token (shown once, copy it now)', 'Save it in a file on the agent\'s machine, then start the agent with: pipeline-cli agent --server https://<this platform> --token-file <that file>');
       route();
     } catch (e) { showError(e); }
   });
+  const ename = h('input', { type: 'text', placeholder: 'name, e.g. acme-dc2', 'aria-label': 'Enrolment name', autocomplete: 'off' });
+  const enrol = h('button', { class: 'primary', type: 'button' }, 'Create enrolment');
+  enrol.addEventListener('click', async () => {
+    try {
+      const done = await call('POST', ws('/v1/agents/enrolments'), JSON.stringify({ name: ename.value.trim(), expires_minutes: 60 }));
+      keep(done.enrol_token, 'Enrolment token for agent ' + done.name + ' (shown once; works once; expires ' + when(done.expires_at) + ')', 'Save it in a file on the agent\'s machine, then start the agent with: pipeline-cli agent --server https://<this platform> --enrol-token-file <that file> --token-file <a new file>. The agent trades it for its own token and writes that to the new file.');
+      route();
+    } catch (e) { showError(e); }
+  });
+  const eRows = enrolments.map((e) => ({ cells: [e.name, h('span', { class: 'badge ' + (e.state === 'pending' ? 'running' : e.state === 'used' ? 'succeeded' : 'cancelled') }, e.state),
+    when(e.created_at), when(e.expires_at),
+    admin && e.state === 'pending' ? h('button', { type: 'button', 'aria-label': 'Withdraw enrolment ' + e.name, onclick: async () => { try { await call('DELETE', ws('/v1/agents/enrolments/' + encodeURIComponent(e.id))); route(); } catch (err) { showError(err); } } }, 'Withdraw') : ''] }));
   const pipe = h('select', { 'aria-label': 'Pipeline' }, pipelines.map((p) => h('option', { value: p }, p)));
   const where = h('select', { 'aria-label': 'Runs on' }, [h('option', { value: '' }, 'Zorvek cloud workers')].concat(live.map((a) => h('option', { value: a.name }, 'Agent ' + a.name))));
   const move = h('button', { class: 'primary', type: 'button' }, 'Set where it runs');
@@ -3396,17 +3428,20 @@ async function agentsView() {
       route();
     } catch (e) { showError(e); }
   });
-  view.replaceChildren(h('h1', {}, 'Where it runs'),
-    h('p', { class: 'mute' }, 'A pipeline runs on the platform\'s own workers or on an agent inside your network. An agent asks the platform for work, reads its secrets on its own machine and sends back only status, log lines and row counts. Nothing connects in to your network.'),
+  view.replaceChildren(...[h('h1', {}, 'Where it runs'),
+    h('p', { class: 'mute' }, 'A pipeline runs on the platform\'s own workers or on an agent inside your network. An agent asks the platform for work and reads its secrets on its own machine. It sends back the run\'s status, log lines, row counts, evidence files and lineage, never the rows. Nothing connects in to your network.'),
     problem ? h('p', { class: 'mute' }, problem) : null,
+    shown ? h('div', { class: 'note' }, shown.title + ': ', h('code', { id: 'new-agent-token' }, shown.what), h('p', {}, shown.hint)) : null,
     h('div', { class: 'pn' }, h('h3', {}, 'Agents of ' + WORKSPACE), h('div', { class: 'pb' },
-      shown ? h('div', { class: 'note' }, 'New agent token (shown once, copy it now): ', h('code', { id: 'new-agent-token' }, shown),
-        h('p', {}, 'Save it in a file on the agent\'s machine, then start the agent with: ', h('code', {}, 'pipeline-cli agent --server https://<this platform> --token-file <that file>'))) : null,
-      list.length ? table(['Name', 'State', 'Last seen', 'Running now', 'Pipelines on it', ''], rows) : h('p', { class: 'mute' }, 'No agents yet: every pipeline runs on the platform\'s workers.'),
-      admin ? h('div', { class: 'row' }, aname, make) : h('p', { class: 'mute' }, 'Adding or revoking an agent needs the admin role.'))),
+      list.length ? table(['Name', 'Health', 'Version and host', 'Last heard', 'Running now', 'Jobs waiting', 'Runs done / failed', 'Pipelines on it', ''], rows) : h('p', { class: 'mute' }, 'No agents yet: every pipeline runs on the platform\'s workers.'),
+      admin ? h('div', { class: 'row' }, aname, make) : h('p', { class: 'mute' }, 'Adding, rotating or revoking an agent needs the admin role.'))),
+    admin ? h('div', { class: 'pn', style: 'margin-top:12px' }, h('h3', {}, 'Enrol a new agent'), h('div', { class: 'pb' },
+      h('p', { class: 'mute' }, 'An enrolment is a one-time token that expires. The agent trades it for its own token, so no long-lived token is ever copied by hand.'),
+      eRows.length ? table(['Name', 'State', 'Created', 'Expires', ''], eRows) : null,
+      h('div', { class: 'row' }, ename, enrol))) : null,
     engineer && pipelines.length ? h('div', { class: 'pn', style: 'margin-top:12px' }, h('h3', {}, 'Choose where a pipeline runs'), h('div', { class: 'pb' },
       h('div', { class: 'row' }, pipe, where, move),
-      h('p', { class: 'mute' }, 'A run that is already going finishes where it is. A pipeline on an agent waits while that agent is offline. The agent does not send the run\'s evidence files or lineage to the platform yet.'))) : null);
+      h('p', { class: 'mute' }, 'A run that is already going finishes where it is. A pipeline on an agent waits while that agent is offline; the table shows how many jobs are waiting for it.'))) : null].filter(Boolean));
 }
 
 async function route() {

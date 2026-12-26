@@ -250,6 +250,26 @@ def main():
         page.locator("tr", has_text="smoke-dc1").get_by_role("button", name="Revoke").click()
         page.locator("tr", has_text="smoke-dc1").get_by_text("revoked").wait_for(timeout=15000)
         check(True, "agents: a revoked agent shows as revoked")
+        # An enrolment is made (its token is shown once), listed as pending, and withdrawn.
+        open_page("agents", "input[aria-label='Enrolment name']")
+        page.fill("input[aria-label='Enrolment name']", "smoke-dc2")
+        page.click("button:has-text('Create enrolment')")
+        page.wait_for_selector("#new-agent-token", timeout=15000)
+        check(page.inner_text("#new-agent-token").startswith("cdpe_"), "agents: an enrolment token is shown once")
+        page.locator("tr", has_text="smoke-dc2").get_by_text("pending").wait_for(timeout=15000)
+        page.locator("tr", has_text="smoke-dc2").get_by_role("button", name="Withdraw").click()
+        page.wait_for_function("() => !document.body.innerText.includes('smoke-dc2')", timeout=15000)
+        check(True, "agents: a withdrawn enrolment leaves the list")
+        # A token is rotated: the new one is shown once.
+        page.fill("input[aria-label='Agent name']", "smoke-dc3")
+        page.click("button:has-text('Add agent')")
+        page.wait_for_selector("#new-agent-token", timeout=15000)
+        first = page.inner_text("#new-agent-token")
+        page.locator("tr", has_text="smoke-dc3").get_by_role("button", name="Rotate token").click()
+        page.wait_for_function("(old) => { const e = document.querySelector('#new-agent-token'); return e && e.innerText !== old; }", arg=first, timeout=15000)
+        check(page.inner_text("#new-agent-token").startswith("cdpa_"), "agents: a rotated token is shown once")
+        page.locator("tr", has_text="smoke-dc3").get_by_role("button", name="Revoke").click()
+        page.locator("tr", has_text="smoke-dc3").get_by_text("revoked").wait_for(timeout=15000)
 
         # Customer Attributes: add an attribute, then index it.
         open_page("model", "input[aria-label='Attribute name']")

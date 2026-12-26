@@ -1674,6 +1674,40 @@ CREATE TABLE {s}.agents (
 CREATE UNIQUE INDEX agents_live_name ON {s}.agents (workspace, name) WHERE revoked_at IS NULL;
 ALTER TABLE {s}.pipelines ADD COLUMN agent_id text REFERENCES {s}.agents (id);
 ",
+    // Agent enrolment, token rotation and health (E36-25). An enrolment is a one-time, expiring
+    // token that an administrator hands over; the agent trades it for its own token, so no
+    // long-lived secret is ever copied by hand. A rotated token keeps its predecessor valid for a
+    // short grace period. The agent reports its version and host, and the platform counts the
+    // runs it finished and keeps the last error.
+    "
+CREATE TABLE {s}.agent_enrolments (
+    id         text PRIMARY KEY,
+    workspace  text NOT NULL,
+    name       text NOT NULL,
+    key_hash   text NOT NULL UNIQUE,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    used_at    timestamptz,
+    agent_id   text REFERENCES {s}.agents (id)
+);
+ALTER TABLE {s}.agents
+    ADD COLUMN prev_key_hash       text,
+    ADD COLUMN prev_key_expires_at timestamptz,
+    ADD COLUMN key_rotated_at      timestamptz,
+    ADD COLUMN version             text,
+    ADD COLUMN host                text,
+    ADD COLUMN os                  text,
+    ADD COLUMN concurrency         integer,
+    ADD COLUMN started_at          timestamptz,
+    ADD COLUMN reported_at         timestamptz,
+    ADD COLUMN runs_ok             bigint NOT NULL DEFAULT 0,
+    ADD COLUMN runs_failed         bigint NOT NULL DEFAULT 0,
+    ADD COLUMN last_run_at         timestamptz,
+    ADD COLUMN last_error          text,
+    ADD COLUMN last_error_at       timestamptz;
+CREATE INDEX agents_prev_key ON {s}.agents (prev_key_hash) WHERE prev_key_hash IS NOT NULL;
+",
 ];
 
 impl Control {

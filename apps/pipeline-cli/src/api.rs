@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 238] = [
+pub const ROUTES: [Route; 245] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -80,6 +80,28 @@ pub const ROUTES: [Route; 238] = [
         Permission::Register,
         Some("pipeline.runs_on"),
     ),
+    route("get", "/v1/agents/enrolments", Permission::Read, None),
+    route(
+        "post",
+        "/v1/agents/enrolments",
+        Permission::AgentManage,
+        Some("agent.enrol"),
+    ),
+    route(
+        "delete",
+        "/v1/agents/enrolments/{id}",
+        Permission::AgentManage,
+        Some("agent.enrol_withdraw"),
+    ),
+    route(
+        "post",
+        "/v1/agents/{name}/rotate",
+        Permission::AgentManage,
+        Some("agent.rotate"),
+    ),
+    route("post", "/v1/agent/enrol", Permission::Public, None),
+    route("post", "/v1/agent/ping", Permission::AgentWork, None),
+    route("post", "/v1/agent/rotate", Permission::AgentWork, None),
     route("post", "/v1/agent/claim", Permission::AgentWork, None),
     route(
         "post",
@@ -1499,6 +1521,18 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/identity/match/fit", post(fit_match))
         .route("/v1/agents", get(list_agents).post(create_agent))
         .route("/v1/agents/{name}", axum::routing::delete(revoke_agent))
+        .route("/v1/agents/{name}/rotate", post(rotate_agent))
+        .route(
+            "/v1/agents/enrolments",
+            get(list_enrolments).post(create_enrolment),
+        )
+        .route(
+            "/v1/agents/enrolments/{id}",
+            axum::routing::delete(withdraw_enrolment),
+        )
+        .route("/v1/agent/enrol", post(agent_enrol))
+        .route("/v1/agent/ping", post(agent_ping))
+        .route("/v1/agent/rotate", post(agent_rotate))
         .route("/v1/pipelines/{name}/runs-on", put(set_runs_on))
         .route("/v1/agent/claim", post(agent_claim))
         .route("/v1/agent/jobs/{id}/heartbeat", post(agent_heartbeat))
@@ -1742,6 +1776,8 @@ const WRITE_KEY_PREFIX: &str = "cdpw_";
 const CUSTOMER_KEY_PREFIX: &str = "cdpk_";
 /// A client agent's token (E36-24): one customer's jobs, nothing else.
 const AGENT_KEY_PREFIX: &str = "cdpa_";
+/// A one-time enrolment token (E36-25): traded once for an agent token.
+const ENROL_KEY_PREFIX: &str = "cdpe_";
 /// How long a write key stays trusted without asking the database again.
 const KEY_CACHE: Duration = Duration::from_secs(5);
 
@@ -2565,17 +2601,7 @@ async fn create_agent(
         .unwrap_or_default()
         .to_owned();
     let customer = workspace(params.workspace);
-    let mut random = [0_u8; 24];
-    getrandom::fill(&mut random).map_err(|e| {
-        Diagnostic::invalid("agent", format!("no source of randomness: {e}"))
-            .with_code("PLAT-API-500")
-    })?;
-    let secret = random.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    });
-    let id = secret[..8].to_owned();
-    let token = format!("{AGENT_KEY_PREFIX}{id}_{}", &secret[8..]);
+    let (id, token) = new_token(AGENT_KEY_PREFIX, None)?;
     let hash = hash_key(&token);
     let detail = format!("{customer}: agent {id} ({name})");
     let by = principal.subject;
@@ -2777,8 +2803,12 @@ async fn agent_log(
 }
 
 /// How the run ended: `{ "state": "succeeded", "run_id", "rows_read", "rows_written",
-/// "bytes_written" }` or `{ "state": "failed", "error": "..." }`. A failed run with attempts left
-/// is queued again, as for a worker. No evidence files or lineage come from an agent yet.
+/// "bytes_written", "artifacts": [{ "name", "media_type", "content" }], "lineage": { "inputs",
+/// "outputs" } }` or `{ "state": "failed", "error": "..." }`. A failed run with attempts left is
+/// queued again, as for a worker. The evidence files are kept with the job and the lineage goes
+/// to the catalog, as for a worker; lineage naming a dataset another customer's runs catalogued
+/// is left out (and said so in the job's log), because an agent speaks for its own customer only.
+#[allow(clippy::too_many_lines)] // one report: parse, check, store, count
 async fn agent_complete(
     State(state): State<Shared>,
     Extension(principal): Extension<Principal>,
@@ -2792,45 +2822,408 @@ async fn agent_complete(
             .and_then(Value::as_u64)
             .unwrap_or_default()
     };
+    let mut failure = None;
+    let mut lineage_in = None;
     let outcome = match document.get("state").and_then(Value::as_str) {
-        Some("succeeded") => control::queue::Outcome::Succeeded {
-            run_id: document
-                .get("run_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .chars()
-                .take(128)
-                .collect(),
-            rows_read: number("rows_read"),
-            rows_written: number("rows_written"),
-            bytes_written: number("bytes_written"),
-            artifacts: Vec::new(),
-            lineage: None,
-        },
-        Some("failed") => control::queue::Outcome::Failed {
-            error: document
+        Some("succeeded") => {
+            lineage_in = parse_lineage(&document)?;
+            control::queue::Outcome::Succeeded {
+                run_id: document
+                    .get("run_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(128)
+                    .collect(),
+                rows_read: number("rows_read"),
+                rows_written: number("rows_written"),
+                bytes_written: number("bytes_written"),
+                artifacts: parse_artifacts(&document)?,
+                lineage: None,
+            }
+        }
+        Some("failed") => {
+            let error: String = document
                 .get("error")
                 .and_then(Value::as_str)
                 .unwrap_or("the agent reported a failure")
                 .chars()
                 .take(4000)
-                .collect(),
-        },
+                .collect();
+            failure = Some(error.clone());
+            control::queue::Outcome::Failed { error }
+        }
         _ => {
             return Err(Diagnostic::invalid("state", "state: succeeded or failed")
                 .with_code("PLAT-AGENT-001")
                 .into());
         }
     };
-    let worker = principal.subject;
+    let worker = principal.subject.clone();
+    let customer = principal.workspace.clone().unwrap_or_default();
+    let agent = agent_id(&principal);
     let accepted = with_control(&state, move |c| {
         let Some(job) = c.leased_job(id, &worker)? else {
             return Ok(false);
         };
-        c.complete(&job, &worker, &outcome)
+        let mut outcome = outcome;
+        if let (Some(lineage), control::queue::Outcome::Succeeded { lineage: slot, .. }) =
+            (lineage_in, &mut outcome)
+        {
+            let clashes = c.lineage_conflicts(&customer, &lineage)?;
+            if clashes.is_empty() {
+                *slot = Some(lineage);
+            } else {
+                c.append_log(
+                    id,
+                    "warn",
+                    &format!(
+                        "lineage not recorded: {} already belong to another customer's catalog",
+                        clashes.join(", ")
+                    ),
+                )?;
+            }
+        }
+        let done = c.complete(&job, &worker, &outcome)?;
+        if done {
+            c.record_agent_run(&agent, failure.as_deref())?;
+        }
+        Ok(done)
     })
     .await?;
     Ok(ok(json!({ "accepted": accepted })))
+}
+
+const MAX_AGENT_ARTIFACTS: usize = 8;
+const MAX_AGENT_ARTIFACT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_AGENT_DATASETS: usize = 200;
+
+/// The evidence files of a report: at most eight, named with letters, digits, `.`, `_`, `-`.
+fn parse_artifacts(document: &Value) -> Result<Vec<control::queue::Artifact>, ApiError> {
+    let bad =
+        |m: String| ApiError::from(Diagnostic::invalid("artifacts", m).with_code("PLAT-AGENT-001"));
+    let Some(list) = document.get("artifacts") else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_array()
+        .ok_or_else(|| bad("artifacts: a list of { name, media_type, content }".into()))?;
+    if list.len() > MAX_AGENT_ARTIFACTS {
+        return Err(bad(format!("artifacts: at most {MAX_AGENT_ARTIFACTS}")));
+    }
+    list.iter()
+        .map(|item| {
+            let text = |f: &str| item.get(f).and_then(Value::as_str).unwrap_or_default();
+            let name = text("name");
+            if name.is_empty()
+                || name.len() > 64
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            {
+                return Err(bad(
+                    "artifacts: name is 1-64 letters, digits, '.', '_' or '-'".into(),
+                ));
+            }
+            let content = text("content");
+            if content.len() > MAX_AGENT_ARTIFACT_BYTES {
+                return Err(bad(format!("artifacts: {name} is over 2 MiB")));
+            }
+            let media_type = text("media_type");
+            Ok(control::queue::Artifact {
+                name: name.to_owned(),
+                media_type: if media_type.is_empty() || media_type.len() > 100 {
+                    "application/octet-stream".to_owned()
+                } else {
+                    media_type.to_owned()
+                },
+                content: content.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The datasets a run read and wrote, if the report has them.
+fn parse_lineage(document: &Value) -> Result<Option<control::catalog::RunLineage>, ApiError> {
+    let Some(value) = document.get("lineage").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let lineage: control::catalog::RunLineage =
+        serde_json::from_value(value.clone()).map_err(|e| {
+            ApiError::from(
+                Diagnostic::invalid(
+                    "lineage",
+                    format!("lineage: use {{ inputs, outputs }}: {e}"),
+                )
+                .with_code("PLAT-AGENT-001"),
+            )
+        })?;
+    if lineage.inputs.len() + lineage.outputs.len() > MAX_AGENT_DATASETS {
+        return Err(Diagnostic::invalid(
+            "lineage",
+            format!("lineage: at most {MAX_AGENT_DATASETS} datasets"),
+        )
+        .with_code("PLAT-AGENT-001")
+        .into());
+    }
+    Ok(Some(lineage))
+}
+
+/// A random token `<prefix><id>_<secret>`: with an id it keeps that id (a rotated agent token),
+/// without one it makes a new one. Returns `(id, token)`.
+fn new_token(prefix: &str, id: Option<&str>) -> Result<(String, String), Diagnostic> {
+    let mut random = [0_u8; 24];
+    getrandom::fill(&mut random).map_err(|e| {
+        Diagnostic::invalid("token", format!("no source of randomness: {e}"))
+            .with_code("PLAT-API-500")
+    })?;
+    let secret = random.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    });
+    if let Some(id) = id {
+        return Ok((id.to_owned(), format!("{prefix}{id}_{secret}")));
+    }
+    let id = secret[..8].to_owned();
+    let token = format!("{prefix}{id}_{}", &secret[8..]);
+    Ok((id, token))
+}
+
+fn agent_facts(document: &Value) -> control::agents::AgentFacts {
+    let text = |f: &str, n: usize| -> String {
+        document
+            .get(f)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(n)
+            .collect()
+    };
+    control::agents::AgentFacts {
+        version: text("version", 64),
+        host: text("host", 128),
+        os: text("os", 64),
+        concurrency: document
+            .get("concurrency")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(1)
+            .clamp(1, 1024),
+        started_at: document
+            .get("started_at")
+            .and_then(Value::as_str)
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&chrono::Utc)),
+    }
+}
+
+/// An enrolment for a new agent: `{ "name": "acme-dc1", "expires_minutes": 60 }`. The enrolment
+/// token is in the answer once; it works once, until it expires. The agent trades it for its own
+/// token with `pipeline-cli agent --enrol-token-file ... --token-file ...`.
+async fn create_enrolment(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-AGENT-001")?;
+    let name = document
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let minutes = document
+        .get("expires_minutes")
+        .and_then(Value::as_i64)
+        .unwrap_or(60);
+    let customer = workspace(params.workspace);
+    let (id, token) = new_token(ENROL_KEY_PREFIX, None)?;
+    let hash = hash_key(&token);
+    let detail = format!("{customer}: enrolment {id} for agent {name}");
+    let by = principal.subject;
+    let expires = with_control(&state, {
+        let (customer, id, name) = (customer.clone(), id.clone(), name.clone());
+        move |c| c.create_enrolment(&customer, &id, &hash, &name, &by, minutes)
+    })
+    .await?;
+    Ok(with_detail(
+        (
+            StatusCode::CREATED,
+            axum::Json(json!({
+                "id": id, "name": name, "workspace": customer, "enrol_token": token,
+                "expires_at": expires.to_rfc3339(),
+                "note": "Keep this token now: it cannot be shown again, works once, and stops working at the time shown. Give it to the agent in a file.",
+            })),
+        )
+            .into_response(),
+        detail,
+    ))
+}
+
+async fn list_enrolments(
+    State(state): State<Shared>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let customer = workspace(params.workspace);
+    let rows = with_control(&state, {
+        let customer = customer.clone();
+        move |c| c.enrolments(&customer)
+    })
+    .await?;
+    Ok(ok(json!({ "workspace": customer, "enrolments": rows })))
+}
+
+async fn withdraw_enrolment(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Query(params): Query<SourceParams>,
+) -> ApiResult {
+    let customer = workspace(params.workspace);
+    let detail = format!("{customer}: enrolment {id}");
+    let done = with_control(&state, {
+        let (customer, id) = (customer.clone(), id.clone());
+        move |c| c.withdraw_enrolment(&customer, &id)
+    })
+    .await?;
+    if !done {
+        return Err(Diagnostic::invalid(
+            "enrolment",
+            format!("there is no unused enrolment {id} for this customer"),
+        )
+        .with_code("PLAT-AGENT-001")
+        .into());
+    }
+    Ok(with_detail(ok(json!({ "withdrawn": id })), detail))
+}
+
+/// Gives a live agent a new token: `{ "grace_minutes": 60 }` (0 to 1440, default 60). The token is
+/// in the answer once; the old one works until the grace period ends.
+async fn rotate_agent(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    Query(params): Query<SourceParams>,
+    body: String,
+) -> ApiResult {
+    let grace = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|d| d.get("grace_minutes").and_then(Value::as_i64))
+        .unwrap_or(60);
+    let customer = workspace(params.workspace);
+    let detail = format!("{customer}: agent {name}");
+    let found = with_control(&state, {
+        let (customer, name) = (customer.clone(), name.clone());
+        move |c| c.agent_id_by_name(&customer, &name)
+    })
+    .await?;
+    let Some(id) = found else {
+        return Err(Diagnostic::invalid(
+            "agent",
+            format!("there is no live agent {name} for this customer"),
+        )
+        .with_code("PLAT-AGENT-001")
+        .into());
+    };
+    let (_, token) = new_token(AGENT_KEY_PREFIX, Some(&id))?;
+    let hash = hash_key(&token);
+    with_control(&state, {
+        let (customer, name) = (customer.clone(), name.clone());
+        move |c| c.rotate_agent(&customer, &name, false, &hash, grace)
+    })
+    .await?;
+    Ok(with_detail(
+        ok(json!({
+            "name": name, "workspace": customer, "token": token, "grace_minutes": grace,
+            "note": "Keep this token now: it cannot be shown again. The old token stops working when the grace period ends.",
+        })),
+        detail,
+    ))
+}
+
+/// An agent trades its enrolment token (the bearer token of this call) for its own:
+/// `{ "version", "host", "os", "concurrency" }`. Public to the guard, because the token is the
+/// proof; it works once.
+async fn agent_enrol(State(state): State<Shared>, headers: HeaderMap, body: String) -> ApiResult {
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| t.starts_with(ENROL_KEY_PREFIX))
+        .ok_or_else(|| {
+            ApiError::from(
+                Diagnostic::invalid(
+                    "authorization",
+                    "send the enrolment token as a bearer token",
+                )
+                .with_code("PLAT-API-401"),
+            )
+        })?
+        .to_owned();
+    let facts = agent_facts(&serde_json::from_str(&body).unwrap_or(Value::Null));
+    let (id, token) = new_token(AGENT_KEY_PREFIX, None)?;
+    let (enrol_hash, agent_hash) = (hash_key(&presented), hash_key(&token));
+    let (customer, name) = with_control(&state, {
+        let id = id.clone();
+        move |c| c.redeem_enrolment(&enrol_hash, &id, &agent_hash, &facts)
+    })
+    .await
+    .map_err(|e| {
+        // One answer for every way an enrolment can be unusable.
+        let diagnostic = e.0.into_iter().next();
+        match diagnostic {
+            Some(d) if d.code == "PLAT-AGENT-001" => ApiError::from(
+                Diagnostic::invalid("authorization", d.message.clone()).with_code("PLAT-API-401"),
+            ),
+            Some(d) => ApiError::from(d),
+            None => ApiError::from(Diagnostic::invalid("enrolment", "could not enrol")),
+        }
+    })?;
+    Ok(ok(
+        json!({ "id": id, "name": name, "workspace": customer, "token": token }),
+    ))
+}
+
+/// The agent says what it is: `{ "version", "host", "os", "concurrency", "started_at" }`.
+async fn agent_ping(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> ApiResult {
+    let facts = agent_facts(&serde_json::from_str(&body).unwrap_or(Value::Null));
+    let id = agent_id(&principal);
+    with_control(&state, move |c| c.record_agent_facts(&id, &facts)).await?;
+    Ok(ok(
+        json!({ "ok": true, "server_time": chrono::Utc::now().to_rfc3339() }),
+    ))
+}
+
+/// The agent rotates its own token: `{ "grace_minutes": 10 }` (0 to 1440). The new token is in
+/// the answer once, and the agent must keep it; the old one works for the grace period.
+async fn agent_rotate(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    body: String,
+) -> ApiResult {
+    let grace = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|d| d.get("grace_minutes").and_then(Value::as_i64))
+        .unwrap_or(10);
+    let id = agent_id(&principal);
+    let customer = principal.workspace.clone().unwrap_or_default();
+    let (_, token) = new_token(AGENT_KEY_PREFIX, Some(&id))?;
+    let hash = hash_key(&token);
+    let rotated = with_control(&state, {
+        let id = id.clone();
+        move |c| c.rotate_agent(&customer, &id, true, &hash, grace)
+    })
+    .await?;
+    if rotated.is_none() {
+        return Err(Diagnostic::invalid("agent", "this agent is no longer live")
+            .with_code("PLAT-AGENT-001")
+            .into());
+    }
+    Ok(ok(json!({ "token": token, "grace_minutes": grace })))
 }
 
 async fn list_secrets(

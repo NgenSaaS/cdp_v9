@@ -292,8 +292,19 @@ enum Command {
         #[arg(long, env = "CDP_AGENT_SERVER")]
         server: String,
         /// A file whose first line is the agent's token (given once when the agent is made).
+        /// With `--enrol-token-file` it is where the agent's own token is written; it must not
+        /// exist yet. A rotated token is written to it too.
         #[arg(long, env = "CDP_AGENT_TOKEN_FILE", value_name = "FILE")]
         token_file: std::path::PathBuf,
+        /// A file whose first line is a one-time enrolment token from the console. The agent
+        /// trades it for its own token, saves that to `--token-file`, and starts. Not used when
+        /// `--token-file` already exists.
+        #[arg(long, env = "CDP_AGENT_ENROL_TOKEN_FILE", value_name = "FILE")]
+        enrol_token_file: Option<std::path::PathBuf>,
+        /// Rotate the agent's token this often, in days (0: never). The old token works for
+        /// ten minutes more.
+        #[arg(long, default_value_t = 0)]
+        rotate_every_days: u32,
         #[arg(long, default_value_t = 1)]
         concurrency: usize,
         /// Lease in seconds; heartbeats renew it every third of that.
@@ -849,6 +860,8 @@ fn agent_command(command: Command) {
     let Command::Agent {
         server,
         token_file,
+        enrol_token_file,
+        rotate_every_days,
         concurrency,
         lease,
         once,
@@ -859,9 +872,25 @@ fn agent_command(command: Command) {
     };
     let overlay = overlay.as_deref();
     let (server, token_file) = (server.as_str(), token_file.as_path());
+    if let Some(enrol_file) = enrol_token_file.as_deref()
+        && !token_file.exists()
+    {
+        let enrol_token =
+            pipeline_cli::agent::read_token(enrol_file).unwrap_or_else(|e| fail(vec![e], false));
+        match pipeline_cli::agent::enrol(server, &enrol_token, token_file) {
+            Ok(name) => println!(
+                "agent {name} enrolled; its token is in {}",
+                token_file.display()
+            ),
+            Err(error) => fail(vec![error], false),
+        }
+    }
     let token =
         pipeline_cli::agent::read_token(token_file).unwrap_or_else(|e| fail(vec![e], false));
     let mut options = pipeline_cli::agent::AgentOptions::new(server, token);
+    options.token_file = Some(token_file.to_path_buf());
+    options.rotate_every = (rotate_every_days > 0)
+        .then(|| std::time::Duration::from_secs(u64::from(rotate_every_days) * 86_400));
     options.concurrency = concurrency;
     options.lease_seconds = lease;
     options.once = once;

@@ -232,6 +232,47 @@ fn an_agent_runs_the_jobs_of_its_pipelines_and_nothing_else() {
         "the run's log lines reached the platform"
     );
 
+    // The run's evidence files and lineage came with the report, as for a worker's run.
+    let names: Vec<String> = control
+        .artifacts(done.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    assert!(
+        names.iter().any(|n| n == "evidence.json") && names.iter().any(|n| n == "plan.json"),
+        "evidence kept with the job: {names:?}"
+    );
+    let (_, datasets) = call(&a, admin, "GET", "/v1/datasets?workspace=acme", None);
+    let first = datasets
+        .as_array()
+        .and_then(|d| d.first())
+        .unwrap_or_else(|| panic!("the run's lineage reached the catalog: {datasets}"))
+        .clone();
+
+    // Another customer's agent may not rewrite a dataset this customer's runs catalogued.
+    let lineage = control::catalog::RunLineage {
+        inputs: vec![control::catalog::DatasetFacts {
+            namespace: first["namespace"].as_str().unwrap().to_owned(),
+            name: first["name"].as_str().unwrap().to_owned(),
+            connector: "csv".into(),
+            ..Default::default()
+        }],
+        outputs: Vec::new(),
+    };
+    assert!(
+        control
+            .lineage_conflicts("acme", &lineage)
+            .unwrap()
+            .is_empty(),
+        "a customer may describe its own datasets"
+    );
+    assert_eq!(
+        control.lineage_conflicts("beta", &lineage).unwrap().len(),
+        1,
+        "but not another customer's"
+    );
+
     // A suspended customer's agent is refused until the customer is resumed.
     assert_eq!(
         call(&a, admin, "POST", "/v1/accounts/acme/suspend", Some("{}")).0,
@@ -264,4 +305,402 @@ fn an_agent_runs_the_jobs_of_its_pipelines_and_nothing_else() {
     let _ = server.kill();
     let _ = server.wait();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn make_copy_pipeline(a: &str, dir: &std::path::Path) {
+    let document = format!(
+        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: copy }}\nspec:\n  lifecycle: one_time\n  source: {{ connector: csv, config: {{ path: '{}' }} }}\n  sink: {{ connector: csv, config: {{ path: '{}' }} }}\n",
+        dir.join("in.csv").display(),
+        dir.join("out-{run_id}.csv").display()
+    );
+    let (s, r) = call(
+        a,
+        "t0ken",
+        "POST",
+        "/v1/pipelines?workspace=acme",
+        Some(&document),
+    );
+    assert!(s < 300, "{r}");
+}
+
+fn run_agent_once(a: &str, dir: &std::path::Path, extra: &[&str]) -> std::process::Output {
+    Command::new(CLI)
+        .current_dir(dir)
+        .args(["agent", "--server", &format!("http://{a}"), "--once"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one story: enrol, run, fail, rotate, go quiet, withdraw
+fn an_agent_is_enrolled_rotated_and_watched() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let id = std::process::id();
+    let schema = format!("cdp_it_agent_health_{id}");
+    let dir = std::env::temp_dir().join(format!("cdp-agent-health-{id}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("in.csv"), "id,name\n1,Ada\n2,Bo\n").unwrap();
+    let (mut server, a) = serve(&url, &schema);
+    let admin = "t0ken";
+    let (s, _) = call(
+        &a,
+        admin,
+        "POST",
+        "/v1/accounts",
+        Some(&json!({"id": "acme", "name": "acme"}).to_string()),
+    );
+    assert_eq!(s, 201);
+    make_copy_pipeline(&a, &dir);
+    let mut control = Control::connect(&url, &schema).unwrap();
+    let mut raw = connectors::pg::connect(&url, &Value::Null).unwrap().0;
+
+    // An enrolment: one-time, named, expiring; refused for a bad lifetime or name or a repeat.
+    let enrol = |name: &str, minutes: i64| {
+        call(
+            &a,
+            admin,
+            "POST",
+            "/v1/agents/enrolments?workspace=acme",
+            Some(&json!({ "name": name, "expires_minutes": minutes }).to_string()),
+        )
+    };
+    assert_eq!(enrol("dc2", 1).0, 422, "too short a life");
+    assert_eq!(enrol("Bad Name", 60).0, 422);
+    let (s, made) = enrol("dc2", 60);
+    assert_eq!(s, 201, "{made}");
+    let enrol_token = made["enrol_token"].as_str().unwrap().to_owned();
+    assert!(enrol_token.starts_with("cdpe_"));
+    assert_eq!(
+        enrol("dc2", 60).0,
+        422,
+        "a pending enrolment holds the name"
+    );
+    let (_, listed) = call(
+        &a,
+        admin,
+        "GET",
+        "/v1/agents/enrolments?workspace=acme",
+        None,
+    );
+    assert_eq!(listed["enrolments"][0]["state"], "pending");
+    assert!(!listed.to_string().contains(&enrol_token));
+    // An enrolment token is not an API token, and a wrong one enrols nothing.
+    assert_eq!(
+        call(&a, &enrol_token, "GET", "/v1/agents?workspace=acme", None).0,
+        401
+    );
+    assert_eq!(
+        call(&a, &enrol_token, "POST", "/v1/agent/claim", Some("{}")).0,
+        401
+    );
+    assert_eq!(
+        call(&a, "cdpe_nope_nope", "POST", "/v1/agent/enrol", Some("{}")).0,
+        401
+    );
+    assert_eq!(
+        call(&a, admin, "POST", "/v1/agent/enrol", Some("{}")).0,
+        401
+    );
+    // One that has expired enrols nothing.
+    let (_, old) = enrol("late", 60);
+    raw.batch_execute(&format!(
+        "UPDATE {schema}.agent_enrolments SET expires_at = now() - interval '1 minute' WHERE name = 'late'"
+    ))
+    .unwrap();
+    let late = old["enrol_token"].as_str().unwrap();
+    assert_eq!(call(&a, late, "POST", "/v1/agent/enrol", Some("{}")).0, 401);
+
+    // The agent program trades the enrolment for its own token and writes it, for this account only.
+    let enrol_file = dir.join("enrol-token");
+    let token_file = dir.join("agent-token");
+    std::fs::write(&enrol_file, format!("{enrol_token}\n")).unwrap();
+    let args = [
+        "--enrol-token-file",
+        &enrol_file.display().to_string(),
+        "--token-file",
+        &token_file.display().to_string(),
+    ];
+    let output = run_agent_once(&a, &dir, &args);
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(
+        text.contains("agent dc2 enrolled"),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let token = std::fs::read_to_string(&token_file)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(token.starts_with("cdpa_"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let permissions = std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(permissions, 0o600, "the token file is private");
+    }
+    // The enrolment is spent. Starting again with the same files uses the token already there.
+    let output = run_agent_once(&a, &dir, &args);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("agent succeeded=0 failed=0"));
+    let other = dir.join("agent-token-2");
+    let output = run_agent_once(
+        &a,
+        &dir,
+        &[
+            "--enrol-token-file",
+            &enrol_file.display().to_string(),
+            "--token-file",
+            &other.display().to_string(),
+        ],
+    );
+    assert!(!output.status.success(), "a used enrolment is refused");
+    assert!(!other.exists());
+    let (_, listed) = call(
+        &a,
+        admin,
+        "GET",
+        "/v1/agents/enrolments?workspace=acme",
+        None,
+    );
+    assert!(
+        listed["enrolments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "dc2" && e["state"] == "used")
+    );
+
+    // Health: it said who it is and the platform has heard from it.
+    let agent_row = |a: &str| {
+        let (_, l) = call(a, admin, "GET", "/v1/agents?workspace=acme", None);
+        l["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == "dc2")
+            .unwrap_or_else(|| panic!("{l}"))
+            .clone()
+    };
+    let row = agent_row(&a);
+    assert_eq!(row["health"], "online", "{row}");
+    assert!(
+        !row["version"].as_str().unwrap().is_empty() && !row["host"].as_str().unwrap().is_empty()
+    );
+    assert_eq!(
+        (row["runs_ok"].as_i64(), row["runs_failed"].as_i64()),
+        (Some(0), Some(0))
+    );
+
+    // A successful run is counted; its evidence and lineage are kept.
+    assert_eq!(
+        call(
+            &a,
+            admin,
+            "PUT",
+            "/v1/pipelines/copy/runs-on?workspace=acme",
+            Some(&json!({"agent": "dc2"}).to_string())
+        )
+        .0,
+        200
+    );
+    let queue = || {
+        call(
+            &a,
+            admin,
+            "POST",
+            "/v1/pipelines/copy/runs?workspace=acme",
+            None,
+        )
+        .0
+    };
+    assert!(queue() < 300);
+    let output = run_agent_once(
+        &a,
+        &dir,
+        &["--token-file", &token_file.display().to_string()],
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("agent succeeded=1 failed=0"));
+    let row = agent_row(&a);
+    assert_eq!(row["runs_ok"], 1);
+    assert!(row["last_error"].is_null());
+    let job = control
+        .jobs_in("acme", Some("copy"), 10)
+        .unwrap()
+        .into_iter()
+        .find(|j| j.state == "succeeded")
+        .unwrap();
+    assert!(
+        control
+            .artifacts(job.id)
+            .unwrap()
+            .iter()
+            .any(|x| x.name == "evidence.json")
+    );
+    let (_, datasets) = call(&a, admin, "GET", "/v1/datasets?workspace=acme", None);
+    assert!(!datasets.as_array().unwrap().is_empty(), "{datasets}");
+
+    // A failed run is counted and its error kept; the next good run clears it.
+    std::fs::rename(dir.join("in.csv"), dir.join("in.csv.away")).unwrap();
+    assert!(queue() < 300);
+    let output = run_agent_once(
+        &a,
+        &dir,
+        &["--token-file", &token_file.display().to_string()],
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("failed=1"));
+    let row = agent_row(&a);
+    assert_eq!(row["runs_failed"], 1);
+    assert_ne!(row["last_error"].as_str().unwrap(), "");
+    assert_eq!(row["health"], "degraded", "{row}");
+    std::fs::rename(dir.join("in.csv.away"), dir.join("in.csv")).unwrap();
+    // The failed job waits for its retry; a new run is claimed first.
+    raw.batch_execute(&format!(
+        "UPDATE {schema}.jobs SET run_after = now() WHERE state = 'queued'"
+    ))
+    .unwrap();
+    let output = run_agent_once(
+        &a,
+        &dir,
+        &["--token-file", &token_file.display().to_string()],
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("succeeded=1"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let row = agent_row(&a);
+    assert!(row["last_error"].is_null(), "{row}");
+    assert_eq!(row["health"], "online");
+
+    // Rotation by an administrator: the old token works for the grace period, then not.
+    let rotate = |grace: i64| {
+        call(
+            &a,
+            admin,
+            "POST",
+            "/v1/agents/dc2/rotate?workspace=acme",
+            Some(&json!({"grace_minutes": grace}).to_string()),
+        )
+    };
+    assert_eq!(rotate(2000).0, 422);
+    assert_eq!(
+        call(
+            &a,
+            admin,
+            "POST",
+            "/v1/agents/nobody/rotate?workspace=acme",
+            Some("{}")
+        )
+        .0,
+        422
+    );
+    let (s, first) = rotate(30);
+    assert_eq!(s, 200, "{first}");
+    let second = first["token"].as_str().unwrap().to_owned();
+    assert_ne!(second, token);
+    let ping = |t: &str| call(&a, t, "POST", "/v1/agent/ping", Some("{}")).0;
+    assert_eq!(
+        ping(&token),
+        200,
+        "the old token still works in its grace period"
+    );
+    assert_eq!(ping(&second), 200);
+    assert!(!agent_row(&a)["previous_token_valid_until"].is_null());
+    let (_, third) = rotate(0);
+    let third = third["token"].as_str().unwrap().to_owned();
+    assert_eq!(ping(&second), 401, "no grace, no old token");
+    assert_eq!(ping(&token), 401, "a token two generations back is gone");
+    assert_eq!(ping(&third), 200);
+
+    // The agent rotates its own token and keeps the new one in its file.
+    std::fs::write(&token_file, format!("{third}\n")).unwrap();
+    let mut options = pipeline_cli::agent::AgentOptions::new(format!("http://{a}"), third.clone());
+    options.token_file = Some(token_file.clone());
+    let fresh = pipeline_cli::agent::rotate_token(&options).unwrap();
+    assert_ne!(fresh, third);
+    assert_eq!(std::fs::read_to_string(&token_file).unwrap().trim(), fresh);
+    assert_eq!(ping(&fresh), 200);
+    assert_eq!(
+        ping(&third),
+        200,
+        "the token it rotated away from works for ten minutes"
+    );
+    assert!(
+        !dir.join("agent-token.new").exists(),
+        "no temporary file is left"
+    );
+
+    // Going quiet: stale after two minutes, offline after ten; jobs waiting for it are counted.
+    let mut quiet = |minutes: i64| {
+        raw.batch_execute(&format!(
+            "UPDATE {schema}.agents SET last_seen_at = now() - interval '{minutes} minutes', reported_at = now() - interval '{minutes} minutes' WHERE name = 'dc2'"
+        ))
+        .unwrap();
+    };
+    quiet(5);
+    assert_eq!(agent_row(&a)["health"], "stale");
+    quiet(20);
+    assert!(queue() < 300);
+    let row = agent_row(&a);
+    assert_eq!(row["health"], "offline", "{row}");
+    assert_eq!(row["jobs_waiting"], 1);
+    assert!(!row["waiting_since"].is_null());
+
+    // A withdrawn enrolment cannot be used; a used or unknown one cannot be withdrawn.
+    let (_, w) = enrol("dc4", 60);
+    let (wid, wtoken) = (
+        w["id"].as_str().unwrap().to_owned(),
+        w["enrol_token"].as_str().unwrap().to_owned(),
+    );
+    let withdraw = |i: &str| {
+        call(
+            &a,
+            admin,
+            "DELETE",
+            &format!("/v1/agents/enrolments/{i}?workspace=acme"),
+            None,
+        )
+        .0
+    };
+    assert_eq!(withdraw(&wid), 200);
+    assert_eq!(withdraw(&wid), 422);
+    assert_eq!(
+        call(&a, &wtoken, "POST", "/v1/agent/enrol", Some("{}")).0,
+        401
+    );
+
+    // Revoked: the listing says so.
+    assert_eq!(
+        call(
+            &a,
+            admin,
+            "PUT",
+            "/v1/pipelines/copy/runs-on?workspace=acme",
+            Some(&json!({"agent": null}).to_string())
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        call(&a, admin, "DELETE", "/v1/agents/dc2?workspace=acme", None).0,
+        200
+    );
+    assert_eq!(agent_row(&a)["health"], "revoked");
+    assert_eq!(ping(&fresh), 401);
+
+    let _ = server.kill();
+    let _ = server.wait();
+    drop(control);
+    raw.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
