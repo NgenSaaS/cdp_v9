@@ -91,6 +91,25 @@ def main():
         page.click("tbody tr:has-text('smokeco') button:has-text('Resume')")
         page.wait_for_selector("tbody tr:has-text('smokeco'):has-text('active')")
 
+        # Keys: make one with an expiry, see it once, see it listed, revoke it.
+        page.wait_for_selector("h3:has-text('API keys of')")
+        page.fill("input[aria-label='Key name']", "smoke key")
+        page.select_option("select[aria-label='Key role']", "viewer")
+        page.fill("input[aria-label='Key expires in days']", "30")
+        with page.expect_response(lambda r: r.url.endswith("/keys") and r.request.method == "POST"):
+            page.click("button:has-text('Make key')")
+        page.wait_for_selector("#new-key")
+        shown = page.inner_text("#new-key")
+        check(shown.startswith("cdpk_"), "a new key is shown once")
+        page.wait_for_selector("tbody tr:has-text('smoke key'):has-text('live')")
+        page.reload()
+        page.wait_for_selector("tbody tr:has-text('smoke key')")
+        check(page.locator("#new-key").count() == 0, "the key is not shown again after a reload")
+        with page.expect_response(lambda r: "/keys/" in r.url and r.request.method == "DELETE"):
+            page.click("tbody tr:has-text('smoke key') button:has-text('Revoke')")
+        page.wait_for_selector("tbody tr:has-text('smoke key'):has-text('revoked')")
+        check(True, "a revoked key is listed as revoked")
+
         # With no secret store configured the panel says so, and holds no value field's content.
         page.wait_for_selector("h3:has-text('Secrets of')")
         check(not errors, f"no script error on any page ({errors})")
