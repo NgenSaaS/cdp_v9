@@ -64,6 +64,7 @@ GET /v1/exports/{id}
 GET /v1/exports/{id}/download
 GET /v1/feed/ids
 GET /v1/feed/profiles
+GET /v1/fleet
 GET /v1/groups
 GET /v1/groups/{kind}/keys
 GET /v1/groups/{kind}/members
@@ -84,6 +85,7 @@ GET /v1/pipelines/{name}
 GET /v1/pipelines/{name}/diff
 GET /v1/pipelines/{name}/lineage
 GET /v1/pipelines/{name}/versions/{version}
+GET /v1/platform/settings
 GET /v1/privacy-report
 GET /v1/quality/custom-rules
 GET /v1/quality/failed
@@ -153,6 +155,7 @@ POST /v1/backfills
 POST /v1/backfills/{id}/decision
 POST /v1/config/apply
 POST /v1/consent/import
+POST /v1/convert
 POST /v1/customers/batch
 POST /v1/customers/bulk
 POST /v1/customers/erase-bulk

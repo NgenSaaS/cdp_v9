@@ -225,6 +225,11 @@ fn an_agent_runs_the_jobs_of_its_pipelines_and_nothing_else() {
         .find(|j| j.state == "succeeded")
         .expect("reported as succeeded");
     assert_eq!((done.rows_read, done.rows_written), (Some(2), Some(2)));
+    assert_eq!(
+        done.ran_on.as_deref(),
+        Some("agent:dc1"),
+        "the run keeps the agent that took it (E36-27)"
+    );
     let logs = control.logs(done.id, 0, 50).unwrap();
     assert!(
         logs.iter()

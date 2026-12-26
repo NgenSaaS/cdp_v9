@@ -50,6 +50,7 @@ pub mod event_refresh;
 pub mod events;
 pub mod exports;
 pub mod feed;
+pub mod fleet;
 pub mod groups;
 pub mod identity;
 pub mod ingest;
@@ -1707,6 +1708,12 @@ ALTER TABLE {s}.agents
     ADD COLUMN last_error          text,
     ADD COLUMN last_error_at       timestamptz;
 CREATE INDEX agents_prev_key ON {s}.agents (prev_key_hash) WHERE prev_key_hash IS NOT NULL;
+",
+    // Which worker or agent took each run (E36-27). The lease owner is cleared when a run ends,
+    // so the console could not say where a finished run ran; this keeps it.
+    "
+ALTER TABLE {s}.jobs ADD COLUMN ran_on text;
+CREATE INDEX jobs_ran_on ON {s}.jobs (ran_on, started_at) WHERE ran_on IS NOT NULL;
 ",
 ];
 

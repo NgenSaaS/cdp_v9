@@ -103,28 +103,30 @@ try:
         assert page.url.rstrip("/").endswith("/console") or "/console#" in page.url, page.url
         assert "code=" not in page.url, "the code must be removed from the address bar: " + page.url
         shot(page, "oidc-signed-in")
-        # An operator sees the pages but not the controls that need more: no way to add or
-        # index an attribute, no export decisions, and the admin-only list is refused, not shown.
-        page.goto(base + "#/model")
-        page.wait_for_selector("h1:has-text('Customer Attributes')")
-        page.wait_for_selector("table")
-        assert page.locator("button:has-text('Index')").count() == 0, "an operator must not see Index"
-        assert page.locator("input[aria-label='Attribute name']").count() == 0, "an operator must not see Add an attribute"
-        page.goto(base + "#/exports")
-        page.wait_for_selector("h1:has-text('Exports')")
+        # An operator sees the client pages but not the controls that need more: no builder, no
+        # keys to make, no agent enrolment, no approvals, and no platform pages.
+        page.goto(base + "#/overview")
+        page.wait_for_selector("h1:text-is('Overview')")
+        menu = page.locator("#nav a").all_inner_texts()
+        assert "Pipeline builder" not in menu and "Runs" in menu, menu
+        assert page.locator("#viewas").is_hidden(), "an operator has no platform admin view"
+        page.goto(base + "#/access")
+        page.wait_for_selector("h1:text-is('Team and API keys')")
+        assert page.locator("button:has-text('Create key')").count() == 0, "an operator must not see Create key"
+        page.goto(base + "#/runtime")
+        page.wait_for_selector("h1:text-is('Where it runs')")
+        assert page.locator("button:has-text('Create enrolment key')").count() == 0, "an operator must not enrol agents"
+        page.goto(base + "#/governance")
+        page.wait_for_selector("h1:text-is('Approvals and requests')")
         assert page.locator("button:has-text('Approve')").count() == 0, "an operator must not see Approve"
-        page.goto(base + "#/erasures")
-        page.wait_for_selector(".error", timeout=10000)
-        assert page.locator("table").count() == 0, "an operator must not be shown the erasure list"
-        page.goto(base + "#/segments")
-        page.wait_for_selector("h1:has-text('Segments')")
-        assert page.locator(".error").count() == 0, "an operator can open Segments"
+        page.goto(base + "#/clients")
+        page.wait_for_selector("text=This page is for platform administrators.")
         page.click("text=sign out")
         page.wait_for_selector('button:has-text("Sign in with your organisation account")')
         # A state that does not match is refused and no token is kept.
         os.environ["TAMPER"] = "1"
         page.click('button:has-text("Sign in with your organisation account")')
-        page.wait_for_selector(".error:has-text('did not match')", timeout=10000)
+        page.wait_for_selector(".msg.err:has-text('did not match')", timeout=10000)
         shot(page, "oidc-refused")
         assert page.evaluate("sessionStorage.getItem('cdp-token')") is None
         assert not problems, problems

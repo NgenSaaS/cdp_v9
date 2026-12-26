@@ -120,6 +120,12 @@ fn many_tables_are_planned_registered_and_run_by_a_worker() {
     );
     assert_eq!(status, 200, "{planned}");
     assert_eq!(planned["count"], 3);
+    // Every table has a primary key, so each is upserted on it, though the request named a key
+    // for one table only: the platform read the others from the source (E36-27).
+    for row in planned["pipelines"].as_array().unwrap() {
+        assert_eq!(row["mode"], "upsert", "{row}");
+        assert_eq!(row["keys"], json!(["id"]), "{row}");
+    }
     let yaml = planned["pipelines"][0]["yaml"].as_str().unwrap();
     assert!(
         yaml.contains("ref: shop") && yaml.contains("ref: warehouse") && yaml.contains("upsert"),

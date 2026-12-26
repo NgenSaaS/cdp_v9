@@ -144,6 +144,8 @@ pub struct CatalogColumn {
     pub column: String,
     pub data_type: String,
     pub nullable: bool,
+    /// Part of the table's primary key.
+    pub key: bool,
 }
 
 /// The most catalog rows one discovery reads.
@@ -156,10 +158,10 @@ pub const CATALOG_LIMIT: usize = 20_000;
 /// The connection diagnostics, or `PLAT-MY-002` when the catalog cannot be read.
 pub fn catalog(url: &str, config: &Value, schema: &str) -> Result<Vec<CatalogColumn>, Diagnostic> {
     let mut conn = connect(url, config)?;
-    let rows: Vec<(String, String, String, String, String, String)> = conn
+    let rows: Vec<(String, String, String, String, String, String, String)> = conn
         .exec(
             format!(
-                "SELECT c.table_schema, c.table_name, t.table_type, c.column_name, c.data_type, c.is_nullable \
+                "SELECT c.table_schema, c.table_name, t.table_type, c.column_name, c.data_type, c.is_nullable, c.column_key \
                  FROM information_schema.columns c \
                  JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name \
                  WHERE c.table_schema NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys') \
@@ -174,13 +176,14 @@ pub fn catalog(url: &str, config: &Value, schema: &str) -> Result<Vec<CatalogCol
     Ok(rows
         .into_iter()
         .map(
-            |(schema, table, kind, column, data_type, nullable)| CatalogColumn {
+            |(schema, table, kind, column, data_type, nullable, key)| CatalogColumn {
                 schema,
                 table,
                 kind: kind.to_lowercase(),
                 column,
                 data_type,
                 nullable: nullable == "YES",
+                key: key == "PRI",
             },
         )
         .collect())

@@ -335,8 +335,29 @@ pub fn discover(
         source,
         &Discovery {
             schema,
-            table: None,
-            samples: 0,
+            ..Discovery::default()
+        },
+        secrets,
+    )
+}
+
+/// Like [`discover`], with up to `max_tables` tables instead of the usual 500: the many-tables
+/// migration plans a whole database in one request.
+///
+/// # Errors
+/// As [`discover`].
+pub fn discover_many(
+    source: &Source,
+    schema: Option<&str>,
+    secrets: &PlatformSecrets,
+    max_tables: usize,
+) -> Result<Value, Diagnostic> {
+    discover_with(
+        source,
+        &Discovery {
+            schema,
+            max_tables,
+            ..Discovery::default()
         },
         secrets,
     )
@@ -351,6 +372,8 @@ pub struct Discovery<'a> {
     pub table: Option<&'a str>,
     /// How many sample rows to take, 0 for none, at most `MAX_SAMPLES`.
     pub samples: usize,
+    /// The most tables to list; 0 for the usual `MAX_TABLES`.
+    pub max_tables: usize,
 }
 
 /// The most sample values shown for a column.
@@ -425,19 +448,27 @@ pub fn discover_with(
     in_scope(source)?;
     let samples = ask.samples.min(MAX_SAMPLES);
     let schema = ask.schema.unwrap_or("");
+    let cap = if ask.max_tables == 0 {
+        MAX_TABLES
+    } else {
+        ask.max_tables
+    };
     let mut found = match source.connector.as_str() {
         "csv" => return discover_csv(source, secrets, samples),
         "sftp" => return discover_sftp(source, secrets, samples),
         "mysql" => {
             let url = config_text(&source.config, "url", secrets)?;
-            tables_from(connectors::mysql_io::catalog(&url, &source.config, schema)?)
+            tables_from(
+                connectors::mysql_io::catalog(&url, &source.config, schema)?,
+                cap,
+            )
         }
         "sqlserver" => {
             let url = config_text(&source.config, "url", secrets)?;
             let mut conn = connectors::sqlserver_io::connect(&url, &source.config)?;
-            tables_from(conn.catalog(schema)?)
+            tables_from(conn.catalog(schema)?, cap)
         }
-        "postgresql" => discover_pg(source, schema, secrets)?,
+        "postgresql" => discover_pg(source, schema, secrets, cap)?,
         other => {
             return Err(failure(
                 "PLAT-DSRC-100",
@@ -523,12 +554,18 @@ fn discover_pg(
     source: &Source,
     schema: &str,
     secrets: &PlatformSecrets,
+    cap: usize,
 ) -> Result<Value, Diagnostic> {
     let url = config_text(&source.config, "url", secrets)?;
     let (mut client, _) = connectors::pg::connect(&url, &source.config)?;
     let rows = client
         .query(
-            "SELECT c.table_schema, c.table_name, t.table_type, c.column_name, c.data_type, c.is_nullable
+            "SELECT c.table_schema, c.table_name, t.table_type, c.column_name, c.data_type, c.is_nullable,
+                    EXISTS (SELECT 1 FROM information_schema.table_constraints tc
+                            JOIN information_schema.key_column_usage k
+                              ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
+                            WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = c.table_schema
+                              AND tc.table_name = c.table_name AND k.column_name = c.column_name)
              FROM information_schema.columns c
              JOIN information_schema.tables t
                ON t.table_schema = c.table_schema AND t.table_name = c.table_name
@@ -544,21 +581,26 @@ fn discover_pg(
                 "grant the account access to the catalog",
             )
         })?;
-    Ok(tables_from(rows.iter().map(|row| {
-        connectors::mysql_io::CatalogColumn {
+    Ok(tables_from(
+        rows.iter().map(|row| connectors::mysql_io::CatalogColumn {
             schema: row.get(0),
             table: row.get(1),
             kind: row.get::<_, String>(2).to_lowercase(),
             column: row.get(3),
             data_type: row.get(4),
             nullable: row.get::<_, String>(5) == "YES",
-        }
-    })))
+            key: row.get(6),
+        }),
+        cap,
+    ))
 }
 
-/// Groups catalog rows (in table order) into the `tables` answer: at most `MAX_TABLES`, with
+/// Groups catalog rows (in table order) into the `tables` answer: at most `cap` tables, with
 /// `truncated` saying there were more.
-fn tables_from(rows: impl IntoIterator<Item = connectors::mysql_io::CatalogColumn>) -> Value {
+fn tables_from(
+    rows: impl IntoIterator<Item = connectors::mysql_io::CatalogColumn>,
+    cap: usize,
+) -> Value {
     let mut tables: Vec<Map<String, Value>> = Vec::new();
     let mut truncated = false;
     for row in rows {
@@ -566,7 +608,7 @@ fn tables_from(rows: impl IntoIterator<Item = connectors::mysql_io::CatalogColum
             .last()
             .is_none_or(|t| t["schema"] != row.schema || t["table"] != row.table);
         if fresh {
-            if tables.len() == MAX_TABLES {
+            if tables.len() == cap {
                 truncated = true;
                 break;
             }
@@ -575,7 +617,14 @@ fn tables_from(rows: impl IntoIterator<Item = connectors::mysql_io::CatalogColum
             t.insert("table".into(), json!(row.table));
             t.insert("type".into(), json!(row.kind));
             t.insert("columns".into(), json!([]));
+            t.insert("primary_key".into(), json!([]));
             tables.push(t);
+        }
+        if row.key
+            && let Some(Value::Array(key)) =
+                tables.last_mut().and_then(|t| t.get_mut("primary_key"))
+        {
+            key.push(json!(row.column));
         }
         if let Some(Value::Array(columns)) = tables.last_mut().and_then(|t| t.get_mut("columns")) {
             columns.push(json!({

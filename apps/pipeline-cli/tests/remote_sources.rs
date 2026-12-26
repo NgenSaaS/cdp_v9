@@ -152,6 +152,11 @@ fn a_mysql_source_is_tested_and_read_for_its_schema() {
         .unwrap_or_else(|| panic!("{found}"));
     assert_eq!(mine["schema"], database.as_str());
     assert_eq!(mine["type"], "base table");
+    assert_eq!(
+        mine["primary_key"],
+        json!(["id"]),
+        "the primary key is found"
+    );
     let columns = mine["columns"].as_array().unwrap();
     let by = |name: &str| columns.iter().find(|c| c["name"] == name).unwrap();
     assert_eq!(
@@ -276,6 +281,11 @@ fn a_sql_server_source_is_tested_and_read_for_its_schema() {
         .unwrap_or_else(|| panic!("{found}"));
     assert_eq!(mine["schema"], "dbo");
     assert_eq!(mine["type"], "base table");
+    assert_eq!(
+        mine["primary_key"],
+        json!(["id"]),
+        "the primary key is found"
+    );
     let columns = mine["columns"].as_array().unwrap();
     let by = |name: &str| columns.iter().find(|c| c["name"] == name).unwrap();
     assert_eq!(
