@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 /// The longest failure message in a feed item.
 const MAX_ERROR: usize = 200;
+/// An agent that has been quiet this long, with work waiting this long, is an alert (E36-26).
+const AGENT_ALERT_MINUTES: i64 = 10;
 /// Quarantined records count as a breach when this recent.
 const REJECT_WINDOW_HOURS: i64 = 24;
 
@@ -41,6 +43,51 @@ fn cap(mut text: String) -> String {
 }
 
 impl Control {
+    /// Agents that are offline while jobs wait for them: one error item per agent, dated when
+    /// it became so (ten minutes after the later of its last call and its oldest waiting job),
+    /// so a digest reports it once and a new outage is a new item. It goes away when the agent
+    /// is heard from again or the work is gone.
+    fn agent_items(
+        &mut self,
+        s: &str,
+        workspace: &str,
+    ) -> Result<Vec<(DateTime<Utc>, Value)>, Diagnostic> {
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT g.name, count(j.id), min(j.created_at),
+                            greatest(coalesce(g.last_seen_at, g.created_at), coalesce(g.reported_at, g.created_at))
+                     FROM {s}.agents g
+                     JOIN {s}.pipelines p ON p.agent_id = g.id
+                     JOIN {s}.jobs j ON j.pipeline = p.name AND j.state = 'queued' AND j.run_after <= now()
+                     WHERE g.workspace = $1 AND g.revoked_at IS NULL
+                     GROUP BY g.id, g.name
+                     HAVING greatest(coalesce(g.last_seen_at, g.created_at), coalesce(g.reported_at, g.created_at))
+                                < now() - make_interval(mins => {AGENT_ALERT_MINUTES}::int)
+                        AND min(j.created_at) < now() - make_interval(mins => {AGENT_ALERT_MINUTES}::int)"
+                ),
+                &[&workspace],
+            )
+            .map_err(|e| db_error("activity", &e))?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let (name, waiting): (String, i64) = (r.get(0), r.get(1));
+                let (oldest, heard): (DateTime<Utc>, DateTime<Utc>) = (r.get(2), r.get(3));
+                let at = oldest.max(heard) + chrono::Duration::minutes(AGENT_ALERT_MINUTES);
+                (
+                    at,
+                    json!({
+                        "kind": "agent_offline", "level": "error", "at": at.to_rfc3339(),
+                        "text": format!("Agent {name} is offline and {waiting} job(s) are waiting for it"),
+                        "agent": name, "count": waiting,
+                    }),
+                )
+            })
+            .collect())
+    }
+
     /// The newest activity first, at most `limit` items.
     ///
     /// # Errors
@@ -143,6 +190,7 @@ impl Control {
         }
 
         items.extend(self.freshness_items(workspace)?);
+        items.extend(self.agent_items(&s, workspace)?);
 
         items.sort_by_key(|i| std::cmp::Reverse(i.0));
         items.truncate(limit);

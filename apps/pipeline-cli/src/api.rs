@@ -3179,6 +3179,22 @@ async fn agent_enrol(State(state): State<Shared>, headers: HeaderMap, body: Stri
             None => ApiError::from(Diagnostic::invalid("enrolment", "could not enrol")),
         }
     })?;
+    // The enrolment token is the proof, so there is no signed-in person: the entry names the
+    // agent that was made, and the enrolment's own entry names who made the enrolment.
+    record(
+        &state,
+        &customer,
+        AuditEntry {
+            actor: format!("agent:{id}"),
+            role: Some("agent".to_owned()),
+            action: "agent.enrolled".to_owned(),
+            resource: "/v1/agent/enrol".to_owned(),
+            outcome: AuditOutcome::Succeeded,
+            detail: Some(format!("{customer}: agent {id} ({name})")),
+            source: "api".to_owned(),
+        },
+    )
+    .await?;
     Ok(ok(
         json!({ "id": id, "name": name, "workspace": customer, "token": token }),
     ))
@@ -3211,6 +3227,7 @@ async fn agent_rotate(
         .unwrap_or(10);
     let id = agent_id(&principal);
     let customer = principal.workspace.clone().unwrap_or_default();
+    let workspace_of = customer.clone();
     let (_, token) = new_token(AGENT_KEY_PREFIX, Some(&id))?;
     let hash = hash_key(&token);
     let rotated = with_control(&state, {
@@ -3223,6 +3240,20 @@ async fn agent_rotate(
             .with_code("PLAT-AGENT-001")
             .into());
     }
+    record(
+        &state,
+        &workspace_of,
+        AuditEntry {
+            actor: principal.subject.clone(),
+            role: Some("agent".to_owned()),
+            action: "agent.rotated_self".to_owned(),
+            resource: "/v1/agent/rotate".to_owned(),
+            outcome: AuditOutcome::Succeeded,
+            detail: Some(format!("{workspace_of}: agent {id}")),
+            source: "api".to_owned(),
+        },
+    )
+    .await?;
     Ok(ok(json!({ "token": token, "grace_minutes": grace })))
 }
 

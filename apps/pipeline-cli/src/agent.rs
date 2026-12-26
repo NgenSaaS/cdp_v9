@@ -44,6 +44,10 @@ pub struct AgentOptions {
     pub token_file: Option<std::path::PathBuf>,
     /// Rotate the token this often (`None`: never). The old token stays valid for ten minutes.
     pub rotate_every: Option<Duration>,
+    /// Where a finished run's report waits until the platform has taken it. A report that cannot
+    /// be delivered stays here and is sent again, also after the agent is restarted. `None`:
+    /// reports are only retried while the agent runs.
+    pub spool_dir: Option<std::path::PathBuf>,
 }
 
 impl AgentOptions {
@@ -60,6 +64,7 @@ impl AgentOptions {
             stop: Arc::new(AtomicBool::new(false)),
             token_file: None,
             rotate_every: None,
+            spool_dir: None,
         }
     }
 }
@@ -401,6 +406,7 @@ fn wait(options: &AgentOptions) {
 fn run_slot(options: &AgentOptions, token: &Arc<Mutex<String>>) -> Result<AgentReport, Diagnostic> {
     let client = Client::new(options, token);
     let mut report = AgentReport::default();
+    flush_spool(&client, options);
     loop {
         if options.stop.load(Ordering::Relaxed) {
             return Ok(report);
@@ -429,6 +435,7 @@ fn run_slot(options: &AgentOptions, token: &Arc<Mutex<String>>) -> Result<AgentR
                 }
                 tracing::warn!(%error, "the platform could not be reached; trying again");
                 wait(options);
+                flush_spool(&client, options);
                 continue;
             }
         };
@@ -437,6 +444,7 @@ fn run_slot(options: &AgentOptions, token: &Arc<Mutex<String>>) -> Result<AgentR
                 return Ok(report);
             }
             wait(options);
+            flush_spool(&client, options);
             continue;
         };
         if run_job(&client, job, options) {
@@ -583,10 +591,27 @@ fn run_job(client: &Client, job: &Value, options: &AgentOptions) -> bool {
             false,
         ),
     };
-    // The result matters more than the run's speed: try again a few times before giving up.
+    // The result matters more than the run's speed. It is written down first, so a platform
+    // that is away, or an agent that is stopped meanwhile, loses nothing: the report is sent
+    // again by `flush_spool`.
+    let kept = options
+        .spool_dir
+        .as_deref()
+        .and_then(|dir| match spool_write(dir, id, &body) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                tracing::warn!(job = id, %error, "the report could not be written to the spool");
+                None
+            }
+        });
     for attempt in 0..4 {
         match client.post(&format!("/v1/agent/jobs/{id}/complete"), &body) {
-            Ok(_) => break,
+            Ok(_) => {
+                if let Some(path) = &kept {
+                    let _ = std::fs::remove_file(path);
+                }
+                return ok;
+            }
             Err(error) => {
                 tracing::warn!(job = id, %error, "could not report the result");
                 if attempt < 3 {
@@ -595,7 +620,114 @@ fn run_job(client: &Client, job: &Value, options: &AgentOptions) -> bool {
             }
         }
     }
+    if kept.is_some() {
+        tracing::warn!(job = id, "the report is kept and will be sent again");
+    }
     ok
+}
+
+/// Writes a report to the spool: to a new file beside it, then over it. Private to this account.
+fn spool_write(
+    dir: &std::path::Path,
+    job: i64,
+    body: &Value,
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{job}.json"));
+    let temp = dir.join(format!("{job}.json.new"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    file.write_all(body.to_string().as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temp, &path)?;
+    Ok(path)
+}
+
+/// One flush at a time per agent process.
+static FLUSHING: Mutex<()> = Mutex::new(());
+
+/// Sends the reports waiting in the spool, oldest job first. A report the platform took, or
+/// refused for good (it no longer holds that job, or the report is not acceptable), is
+/// removed; one that could not be delivered because the platform is away, or refused this
+/// agent's token, stays. Returns how many were taken.
+fn flush_spool(client: &Client, options: &AgentOptions) -> usize {
+    let Some(dir) = options.spool_dir.as_deref() else {
+        return 0;
+    };
+    let Ok(_only_one) = FLUSHING.try_lock() else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut waiting: Vec<(i64, std::path::PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let path = e.path();
+            let id = path
+                .file_name()?
+                .to_str()?
+                .strip_suffix(".json")?
+                .parse()
+                .ok()?;
+            Some((id, path))
+        })
+        .collect();
+    waiting.sort();
+    let mut sent = 0;
+    for (id, path) in waiting {
+        let Some(body) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        else {
+            tracing::warn!(
+                job = id,
+                "a spooled report could not be read and was removed"
+            );
+            let _ = std::fs::remove_file(&path);
+            continue;
+        };
+        match client.post(&format!("/v1/agent/jobs/{id}/complete"), &body) {
+            Ok(answer) => {
+                if answer.get("accepted") == Some(&Value::Bool(false)) {
+                    tracing::warn!(
+                        job = id,
+                        "the platform no longer holds this job for this agent; its report was dropped"
+                    );
+                } else {
+                    sent += 1;
+                    tracing::info!(job = id, "a spooled report was delivered");
+                }
+                let _ = std::fs::remove_file(&path);
+            }
+            Err(error) => {
+                let code = error
+                    .rsplit("answered ")
+                    .next()
+                    .and_then(|c| c.parse::<u16>().ok());
+                match code {
+                    // Not acceptable and never will be: say so and let it go.
+                    Some(c) if (400..500).contains(&c) && !matches!(c, 401 | 403 | 408 | 429) => {
+                        tracing::warn!(job = id, %error, "a spooled report was refused and removed");
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    // The platform is away or the token is not taken: try again later.
+                    _ => {
+                        tracing::warn!(job = id, %error, "a spooled report could not be delivered yet");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    sent
 }
 
 #[cfg(test)]
@@ -639,6 +771,91 @@ mod tests {
         }
         options.token_file = Some(dir.join("missing"));
         assert!(!reread_token(&options, &shared), "no file, no change");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server that answers each request with the next scripted status line and body.
+    fn scripted(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = vec![0_u8; 65536];
+                let n = stream.read(&mut buffer).unwrap();
+                let head = String::from_utf8_lossy(&buffer[..n]).to_string();
+                paths.push(head.lines().next().unwrap_or_default().to_owned());
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+            paths
+        });
+        (address, handle)
+    }
+
+    #[test]
+    fn a_spooled_report_is_kept_until_the_platform_takes_it() {
+        let dir = std::env::temp_dir().join(format!("agent-spool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for job in [11, 12, 13, 14] {
+            spool_write(&dir, job, &json!({ "state": "succeeded", "job": job })).unwrap();
+        }
+        // 11: the platform is away (503): kept, and the rest wait for the next pass.
+        let (server, handle) = scripted(vec![(503, "{}")]);
+        let mut options = AgentOptions::new(server, "t");
+        options.spool_dir = Some(dir.clone());
+        let client = Client::new(&options, &Arc::new(Mutex::new("t".into())));
+        assert_eq!(flush_spool(&client, &options), 0);
+        assert_eq!(
+            handle.join().unwrap().len(),
+            1,
+            "it stops at the first one that cannot be sent"
+        );
+        assert!(dir.join("11.json").exists() && dir.join("14.json").exists());
+        // Next pass: 11 taken, 12 no longer held by this agent (dropped), 13 not acceptable
+        // (422, dropped), 14 taken.
+        let (server, handle) = scripted(vec![
+            (200, r#"{"accepted":true}"#),
+            (200, r#"{"accepted":false}"#),
+            (422, "{}"),
+            (200, r#"{"accepted":true}"#),
+        ]);
+        options.server = server;
+        let client = Client::new(&options, &Arc::new(Mutex::new("t".into())));
+        assert_eq!(flush_spool(&client, &options), 2);
+        let paths = handle.join().unwrap();
+        assert!(paths[0].contains("/v1/agent/jobs/11/complete"), "{paths:?}");
+        assert!(paths[3].contains("/v1/agent/jobs/14/complete"), "{paths:?}");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "nothing is left in the spool"
+        );
+        // A refused token is not a reason to drop a report.
+        spool_write(&dir, 15, &json!({ "state": "failed" })).unwrap();
+        let (server, handle) = scripted(vec![(401, "{}")]);
+        options.server = server;
+        let client = Client::new(&options, &Arc::new(Mutex::new("t".into())));
+        assert_eq!(flush_spool(&client, &options), 0);
+        handle.join().unwrap();
+        assert!(dir.join("15.json").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(dir.join("15.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
