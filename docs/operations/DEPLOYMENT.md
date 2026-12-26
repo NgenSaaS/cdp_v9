@@ -239,4 +239,10 @@ A customer's own scripts and people use a key instead of the platform admin toke
 
 A key only sees its own customer's workspace, even when a request names no workspace. It cannot name another customer or use the platform account routes, and it stops working while the customer is suspended. Tested against a local PostgreSQL only; there are no per-customer logins or console page for keys yet.
 
+### Customer keys: expiry and the console
+
+`POST /v1/accounts/<customer>/keys` also takes `"expires_in_days"` (1 to 3650). Leave it out for a key that does not expire. An expired key answers 401 like a revoked one, and the list shows `expires_at`. The Customers page has an "API keys of <customer>" panel for the customer you are working in: it lists keys with their state, makes a key (the key is shown once, at the top of the page, and is gone after a reload) and revokes one.
+
+A customer signs in to the console by pasting one of these keys, or an identity-provider token whose customers claim names them (`CDP_OIDC_CUSTOMERS_CLAIM`). The platform does not keep user names and passwords.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

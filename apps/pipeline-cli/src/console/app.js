@@ -3210,7 +3210,41 @@ async function accountsView() {
     table(['Customer', 'Name', 'Status', 'Created', 'Runs at once', ''], rows),
     h('p', { class: 'mute' }, 'Runs at once is the most runs of this customer the workers run together; empty means no limit. A suspended customer\'s schedules are paused and its queued runs wait.'),
     h('div', { class: 'pn', style: 'margin-top:12px' }, h('h3', {}, 'New customer'), h('div', { class: 'pb row' }, id, name, create)),
+    await keysPanel(),
     await secretsPanel());
+}
+
+async function keysPanel() {
+  const base = '/v1/accounts/' + encodeURIComponent(WORKSPACE) + '/keys';
+  let list = null;
+  let problem = null;
+  try { list = (await get(base)).keys; } catch (e) { problem = String(e.message || e); }
+  const kname = h('input', { type: 'text', placeholder: 'name, e.g. nightly load', 'aria-label': 'Key name', autocomplete: 'off' });
+  const role = h('select', { 'aria-label': 'Key role' }, ['viewer', 'operator', 'engineer'].map((r) => h('option', { value: r }, r)));
+  const days = h('input', { type: 'number', min: '1', max: '3650', step: '1', style: 'width:6em', placeholder: 'no expiry', 'aria-label': 'Key expires in days' });
+  const make = h('button', { class: 'primary', type: 'button' }, 'Make key');
+  make.addEventListener('click', async () => {
+    try {
+      const body = { name: kname.value.trim(), role: role.value };
+      if (days.value.trim() !== '') body.expires_in_days = Number(days.value);
+      const done = await call('POST', base, JSON.stringify(body));
+      try { sessionStorage.setItem('cdp-keynote', done.key); } catch (e) { /* ignore */ }
+      route();
+    } catch (e) { showError(e); }
+  });
+  let shown = null;
+  try { shown = sessionStorage.getItem('cdp-keynote'); sessionStorage.removeItem('cdp-keynote'); } catch (e) { shown = null; }
+  const state = (k) => k.revoked_at ? 'revoked' : (k.expires_at && new Date(k.expires_at) < new Date()) ? 'expired' : 'live';
+  const rows = (list || []).map((k) => ({ cells: [k.id, k.name, k.role, h('span', { class: 'badge ' + (state(k) === 'live' ? 'succeeded' : 'failed') }, state(k)), k.expires_at ? when(k.expires_at) : 'never', when(k.created_at),
+    state(k) === 'live' ? h('button', { type: 'button', 'aria-label': 'Revoke key ' + k.id, onclick: async () => { try { await call('DELETE', base + '/' + encodeURIComponent(k.id)); route(); } catch (e) { showError(e); } } }, 'Revoke') : ''] }));
+  return h('div', { class: 'pn', style: 'margin-top:12px' },
+    h('h3', {}, 'API keys of ' + WORKSPACE),
+    h('div', { class: 'pb' },
+      shown ? h('div', { class: 'note' }, 'New key (shown once, copy it now): ', h('code', { id: 'new-key' }, shown)) : null,
+      problem ? h('p', { class: 'mute' }, problem) : [
+        list.length ? table(['Id', 'Name', 'Role', 'State', 'Expires', 'Created', ''], rows) : h('p', { class: 'mute' }, 'No keys yet.'),
+        h('div', { class: 'row' }, kname, role, days, make),
+        h('p', { class: 'mute' }, 'A key signs in to the console or the API as this customer only, with the role you pick. Paste it on the sign-in page. It stops working when it expires, is revoked, or the customer is suspended.')]));
 }
 
 async function secretsPanel() {
