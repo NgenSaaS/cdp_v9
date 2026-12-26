@@ -1,5 +1,6 @@
 # Every v1 route. A line is never removed or renamed (docs/reference/API_COMPATIBILITY.md).
 DELETE /v1/accounts/{id}/keys/{key_id}
+DELETE /v1/agents/enrolments/{id}
 DELETE /v1/agents/{name}
 DELETE /v1/customers/model/attributes/{name}
 DELETE /v1/event-refresh/{segment}
@@ -20,6 +21,7 @@ GET /v1/accounts/{id}
 GET /v1/accounts/{id}/keys
 GET /v1/activity
 GET /v1/agents
+GET /v1/agents/enrolments
 GET /v1/approvals
 GET /v1/audiences
 GET /v1/audiences/{name}
@@ -135,10 +137,15 @@ POST /v1/accounts/{id}/resume
 POST /v1/accounts/{id}/suspend
 POST /v1/activity/seen
 POST /v1/agent/claim
+POST /v1/agent/enrol
 POST /v1/agent/jobs/{id}/complete
 POST /v1/agent/jobs/{id}/heartbeat
 POST /v1/agent/jobs/{id}/log
+POST /v1/agent/ping
+POST /v1/agent/rotate
 POST /v1/agents
+POST /v1/agents/enrolments
+POST /v1/agents/{name}/rotate
 POST /v1/audiences/{name}/sync
 POST /v1/audiences/{name}/syncs/{id}/ack
 POST /v1/audiences/{name}/syncs/{id}/delivery/run

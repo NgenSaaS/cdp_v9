@@ -303,13 +303,43 @@ Only the agent calls out, so no port needs to be opened into the customer's netw
 4. Revoke with `DELETE /v1/agents/<name>`; refused while a pipeline is set to run on it. A
    suspended or archived customer's agents are refused.
 
-What goes to the platform: the job's status, its log lines, and the counts of rows read and written.
-What stays on the agent's machine: the data, the secrets (a pipeline names them by `secret://`
-reference and the agent resolves them from its own environment), the rows a quality rule set aside,
-and the checkpoints of incremental sources (the agent's state location, `CDP_STATE_DIR`).
+**Enrolling instead of copying a token (E36-25).** A long-lived token copied by hand is the weak
+point, so an admin can hand over a one-time enrolment instead: console **Where it runs**, "Enrol a
+new agent", or `POST /v1/agents/enrolments?workspace=<customer>` with
+`{ "name": "acme-dc2", "expires_minutes": 60 }` (5 minutes to 7 days). The answer holds the
+enrolment token once (`cdpe_...`); it works once and stops working at the time shown, and an admin can
+withdraw it before then (`DELETE /v1/agents/enrolments/<id>`). On the customer's machine, put it in a
+file and start the agent with a token file that does not exist yet:
+`pipeline-cli agent --server https://<platform> --enrol-token-file <enrol file> --token-file <new file>`.
+The agent trades the enrolment for its own token, writes it to the new file (readable by its account
+only; an existing file is never overwritten) and starts. An enrolment token opens nothing else.
 
-Not done: the run's evidence files and lineage are not sent to the platform; an agent has no
-browser-visible health beyond "last seen"; there is no one-time enrolment key or token rotation
-(revoke and make another); a long-running source on an agent is not supported.
+**Rotating the token.** An admin can rotate it (console **Rotate token**, or
+`POST /v1/agents/<name>/rotate` with `{ "grace_minutes": 60 }`, 0 to 1440). The new token is shown
+once; the old one keeps working for the grace period so the file can be replaced without a gap. An
+agent that is refused its token re-reads its token file before giving up, so replacing the file is
+enough. An agent can also rotate itself: `--rotate-every-days <n>` (default 0, never) asks for a new
+token on that schedule, uses it at once, and writes it to the token file; the previous token works
+for ten more minutes.
+
+**Health.** The agent tells the platform its version and host when it starts and about every half
+minute, and every call counts as being heard from. The console shows, per agent: `online` (heard
+within 2 minutes), `online, last run failed`, `quiet for minutes` (2 to 10 minutes), `offline`,
+`not connected yet` or `revoked`; version and host; runs done and failed since it was made; the last
+error (secrets removed); the jobs waiting for it and since when; and when its token was last rotated.
+An agent that is offline with jobs waiting is the case to watch for. Nothing alerts on it yet.
+
+What goes to the platform: the job's status, its log lines, the counts of rows read and written, the
+run's evidence files (`evidence.json`, `evidence.html`, `plan.json`, as for a worker) and its lineage
+(the datasets read and written, with columns). None of these holds rows. Evidence and lineage that
+would not fit in one request (about 1.5 MB and 0.4 MB) are left out and the job's log says so. Lineage
+that names a dataset another customer's runs already catalogued is left out too, and the log says so,
+because an agent speaks for its own customer only. What stays on the agent's machine: the data, the
+secrets (a pipeline names them by `secret://` reference and the agent resolves them from its own
+environment), the rows a quality rule set aside, and the checkpoints of incremental sources (the
+agent's state location, `CDP_STATE_DIR`).
+
+Not done: a long-running source on an agent is not supported; redeeming an enrolment is not in the audit log
+(making and withdrawing one is; the agent's record names the enrolment that made it); no alert fires when an agent goes offline.
 
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

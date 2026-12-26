@@ -361,7 +361,7 @@ pub fn check_trigger(
 
 /// The evidence bundle's files, to keep with the job. A file that cannot be
 /// read is reported and left out: the run itself succeeded.
-fn evidence_artifacts(directory: &std::path::Path) -> Vec<Artifact> {
+pub(crate) fn evidence_artifacts(directory: &std::path::Path) -> Vec<Artifact> {
     [
         ("evidence.json", "application/json"),
         ("evidence.html", "text/html; charset=utf-8"),

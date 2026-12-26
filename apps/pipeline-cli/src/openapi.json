@@ -8815,10 +8815,93 @@
     },
     "/v1/agent/jobs/{id}/complete": {
       "post": {
-        "summary": "Agent only: report how a job ended (succeeded with counts, or failed with an error)",
+        "summary": "Agent only: report how a job ended (succeeded with counts, evidence files and lineage, or failed with an error)",
         "responses": {
           "200": {
             "description": "Whether the report was accepted"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/agents/enrolments": {
+      "get": {
+        "summary": "A customer's agent enrolments: pending, used in the last week, expired (never a token)",
+        "responses": {
+          "200": {
+            "description": "The enrolments"
+          }
+        }
+      },
+      "post": {
+        "summary": "Make a one-time enrolment for a new agent; its token is shown once, works once and expires",
+        "responses": {
+          "201": {
+            "description": "The enrolment token, once"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/agents/enrolments/{id}": {
+      "delete": {
+        "summary": "Withdraw an enrolment that has not been used",
+        "responses": {
+          "200": {
+            "description": "Withdrawn"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/agents/{name}/rotate": {
+      "post": {
+        "summary": "Give an agent a new token; the old one works for a grace period; the new token is shown once",
+        "responses": {
+          "200": {
+            "description": "The new token, once"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/agent/enrol": {
+      "post": {
+        "summary": "Agent: trade an enrolment token (the bearer token) for the agent's own token; works once",
+        "responses": {
+          "200": {
+            "description": "The agent token, once"
+          },
+          "401": {
+            "description": "The enrolment is not usable"
+          }
+        }
+      }
+    },
+    "/v1/agent/ping": {
+      "post": {
+        "summary": "Agent only: say which version runs on which host, so the console can show its health",
+        "responses": {
+          "200": {
+            "description": "Recorded"
+          }
+        }
+      }
+    },
+    "/v1/agent/rotate": {
+      "post": {
+        "summary": "Agent only: rotate the agent's own token; the old one works for a grace period",
+        "responses": {
+          "200": {
+            "description": "The new token, once"
           },
           "422": {
             "description": "Refused"
