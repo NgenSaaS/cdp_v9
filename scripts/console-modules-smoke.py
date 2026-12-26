@@ -564,6 +564,40 @@ def main():
         page.get_by_text("Connection test · passed").wait_for(timeout=15000)
         check(api("GET", "/v1/sources/wizard-s3").get("connector") == "parquet", "connect: object storage files are a parquet source with an s3 path")
 
+        # PostgreSQL changes (CDC) and Iceberg are set up from their own fields; neither has a
+        # connection test, so the page says it saved them.
+        page.select_option("select[aria-label='Connector']", "postgresql_cdc")
+        page.fill("input[aria-label='Source name']", "wizard-cdc")
+        page.fill("input[aria-label='Connection secret reference']", "secret://env/SMOKE_CDC_URL")
+        page.fill("input[aria-label='Table']", "public.orders")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("Slot and publication").wait_for(timeout=15000)
+        check("wizard-cdc" not in source_names(), "connect: CDC without a slot and publication is refused")
+        page.fill("input[aria-label='Replication slot']", "smoke_slot")
+        page.fill("input[aria-label='Publication']", "smoke_pub")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("no connection test for them yet").wait_for(timeout=15000)
+        cdc = api("GET", "/v1/sources/wizard-cdc")
+        check(cdc.get("connector") == "postgresql_cdc" and cdc["config"].get("slot") == "smoke_slot"
+              and cdc["config"].get("publication") == "smoke_pub" and cdc["config"].get("table") == "public.orders",
+              "connect: a CDC source is saved with its slot, publication and table")
+        page.select_option("select[aria-label='Connector']", "iceberg")
+        page.fill("input[aria-label='Source name']", "wizard-iceberg")
+        page.fill("input[aria-label='Connection secret reference']", "secret://env/SMOKE_ICEBERG_URL")
+        page.fill("input[aria-label='Table']", "analytics.orders")
+        page.select_option("select[aria-label='Iceberg catalog type']", "sql")
+        page.fill("input[aria-label='Iceberg warehouse']", "s3://bucket/warehouse")
+        page.fill("input[aria-label='Iceberg token secret reference']", "plain-token")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("The token must be a secret reference").wait_for(timeout=15000)
+        page.fill("input[aria-label='Iceberg token secret reference']", "secret://env/SMOKE_ICEBERG_TOKEN")
+        page.click("button:text-is('Connect and test')")
+        page.get_by_text("no connection test for them yet").wait_for(timeout=15000)
+        ice = api("GET", "/v1/sources/wizard-iceberg")["config"]
+        check(ice.get("catalog") == {"type": "sql", "warehouse": "s3://bucket/warehouse"} and ice.get("mode") == "append"
+              and ice.get("token") == "secret://env/SMOKE_ICEBERG_TOKEN" and ice.get("table") == "analytics.orders",
+              "connect: an Iceberg target is saved with its catalog, token reference and append mode")
+
         # Data Quality: the profile panel names the attributes.
         open_page("quality", "h3:text-is('What the attributes hold')")
         page.get_by_text("Sampled").wait_for(timeout=15000)

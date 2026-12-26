@@ -239,4 +239,10 @@ A customer's own scripts and people use a key instead of the platform admin toke
 
 A key only sees its own customer's workspace, even when a request names no workspace. It cannot name another customer or use the platform account routes, and it stops working while the customer is suspended. Tested against a local PostgreSQL only; there are no per-customer logins or console page for keys yet.
 
+### Connect forms for CDC and Iceberg, and column types in the builder
+
+The Connect page has two more connectors. **PostgreSQL changes (CDC)** asks for the connection reference, the table, a replication slot and a publication; the source database needs `wal_level=logical` and a role with `REPLICATION`, and an unread slot holds back WAL there. **Apache Iceberg** is a target only: it asks for the catalog address (a secret reference), the table as `namespace.table`, the catalog type, an optional warehouse and an optional token reference; it always writes in append mode, and the Iceberg writer exists only in images built with the `iceberg` feature. The platform has no connection test for either, so the page saves the source and tells you to check it with `--dry-run`.
+
+In **Build a pipeline**, a line in Column mapping can end with `: integer` (or `string`, `float`, `boolean`, `date`) to convert that column, for example `amount -> total : float`. The builder writes a `cast` step after the mapping, on the target column's name. An Iceberg target is refused any mode except append.
+
 Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.

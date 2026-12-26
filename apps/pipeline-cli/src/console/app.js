@@ -1910,6 +1910,8 @@ const CONNECT_KINDS = [
   { id: 'odbc', label: 'ODBC database', key: 'table', target: 'Table', placeholder: 'dbo.customers', hint: 'the table the ODBC connection reads', untested: true },
   { id: 'delta', label: 'Delta table', key: 'path', target: 'Path', placeholder: '/data/delta/customers or s3://bucket/delta/customers', hint: 'the table folder', noSecret: true },
   { id: 'objects', label: 'Object storage files (S3)', key: 'path', target: 'Path', placeholder: 's3://bucket/customers/*.csv', hint: 'the bucket path; the format below says how to read it', noSecret: true, format: true },
+  { id: 'postgresql_cdc', label: 'PostgreSQL changes (CDC)', key: 'table', target: 'Table', placeholder: 'public.orders', hint: 'one table per pipeline; inserts, updates and deletes arrive as rows with _op', cdc: true, untested: true },
+  { id: 'iceberg', label: 'Apache Iceberg (target only)', key: 'table', target: 'Table', placeholder: 'analytics.orders', hint: 'namespace.table; append only; use it as a pipeline target', iceberg: true, untested: true },
   { id: 'csv', label: 'CSV files', key: 'path', target: 'Path', placeholder: '/data/customers.csv or s3://bucket/customers/*.csv', hint: 'a path the worker can read, or an object-store URL', noSecret: true },
   { id: 'json', label: 'JSON files', key: 'path', target: 'Path', placeholder: '/data/customers.json or s3://bucket/customers/*.json', hint: 'a path the worker can read, or an object-store URL', noSecret: true },
   { id: 'parquet', label: 'Parquet files', key: 'path', target: 'Path', placeholder: '/data/customers.parquet or s3://bucket/customers/', hint: 'a path the worker can read, or an object-store URL', noSecret: true },
@@ -1934,6 +1936,11 @@ async function connectView() {
     authName: h('input', { type: 'text', placeholder: 'X-API-Key', 'aria-label': 'Header name' }),
     authSecret: h('input', { type: 'text', placeholder: 'secret://env/PARTNER_API_KEY', 'aria-label': 'Key or token secret reference' }),
     objFormat: h('select', { 'aria-label': 'Object file format' }, ['csv', 'json', 'parquet'].map((x) => h('option', { value: x }, x))),
+    slot: h('input', { type: 'text', placeholder: 'cdp_orders_slot', 'aria-label': 'Replication slot' }),
+    publication: h('input', { type: 'text', placeholder: 'cdp_orders_pub', 'aria-label': 'Publication' }),
+    catalogType: h('select', { 'aria-label': 'Iceberg catalog type' }, ['rest', 'sql'].map((x) => h('option', { value: x }, x))),
+    warehouse: h('input', { type: 'text', placeholder: 's3://bucket/warehouse (optional)', 'aria-label': 'Iceberg warehouse' }),
+    icebergToken: h('input', { type: 'text', placeholder: 'secret://env/ICEBERG_TOKEN (optional)', 'aria-label': 'Iceberg token secret reference' }),
     extra: h('textarea', { rows: '4', placeholder: '{ "query": "select ..." }', 'aria-label': 'Extra settings (JSON)', style: 'width:100%;font-family:monospace' }),
   };
   const connector = h('select', { 'aria-label': 'Connector' }, CONNECT_KINDS.map((k) => h('option', { value: k.id }, k.label)));
@@ -1943,6 +1950,8 @@ async function connectView() {
   const hostRow = h('div', { class: 'row' });
   const apiRows = h('div', {});
   const objRow = h('div', { class: 'row' });
+  const cdcRows = h('div', {});
+  const icebergRows = h('div', {});
   const secretRow = h('div', { class: 'row' }, h('b', {}, 'Secret'), f.url, h('span', { class: 'mute' }, 'a reference to where the connection URL is kept'));
   const adapt = () => {
     const k = kind();
@@ -1952,6 +1961,15 @@ async function connectView() {
     formatRow.replaceChildren(...(k.file ? [h('b', {}, 'File format'), f.format, h('span', { class: 'mute' }, 'how the files are read')] : []));
     hostRow.replaceChildren(...(k.file ? [h('b', {}, 'Host key'), f.hostKey, h('span', { class: 'mute' }, 'the server public key to trust; not a secret')] : []));
     objRow.replaceChildren(...(k.format ? [h('b', {}, 'File format'), f.objFormat, h('span', { class: 'mute' }, 'how the objects are read')] : []));
+    cdcRows.replaceChildren(...(k.cdc ? [
+      h('div', { class: 'row' }, h('b', {}, 'Slot'), f.slot, h('span', { class: 'mute' }, 'the logical replication slot this pipeline owns; one slot per pipeline')),
+      h('div', { class: 'row' }, h('b', {}, 'Publication'), f.publication, h('span', { class: 'mute' }, 'created for the table when it is missing; the role must own the table')),
+      h('p', { class: 'mute' }, 'Needs wal_level=logical and a role with REPLICATION. An unread slot holds back WAL on the source.')] : []));
+    icebergRows.replaceChildren(...(k.iceberg ? [
+      h('div', { class: 'row' }, h('b', {}, 'Catalog'), f.catalogType, h('span', { class: 'mute' }, 'rest catalog or sql catalog')),
+      h('div', { class: 'row' }, h('b', {}, 'Warehouse'), f.warehouse, h('span', { class: 'mute' }, 'where the catalog keeps data files, when it needs telling')),
+      h('div', { class: 'row' }, h('b', {}, 'Token'), f.icebergToken, h('span', { class: 'mute' }, 'a reference to the catalog bearer token, if it needs one')),
+      h('p', { class: 'mute' }, 'The connection above is the catalog address. The Iceberg writer is built only into images made with the iceberg feature.')] : []));
     const authRows = () => (f.auth.value === 'none' ? [] : [
       ...(f.auth.value === 'api_key' ? [h('div', { class: 'row' }, h('b', {}, 'Header'), f.authName, h('span', { class: 'mute' }, 'the header that carries the key'))] : []),
       h('div', { class: 'row' }, h('b', {}, 'Secret'), f.authSecret, h('span', { class: 'mute' }, 'a reference to where the key or token is kept')),
@@ -1976,6 +1994,8 @@ async function connectView() {
     if (k.api && f.auth.value !== 'none' && !f.authSecret.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The key or token must be a secret reference such as secret://env/PARTNER_API_KEY. The platform never stores it.')); return; }
     if (k.api && f.auth.value === 'api_key' && !f.authName.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Name the header that carries the key.')); return; }
     if (!k.noSecret && !f.url.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The connection must be a secret reference such as secret://env/CRM_DATABASE_URL. The platform never stores a password.')); return; }
+    if (k.cdc && (!/^[a-z0-9_]{1,63}$/.test(f.slot.value.trim()) || !/^[a-z0-9_]{1,63}$/.test(f.publication.value.trim()))) { message.replaceChildren(h('div', { class: 'error' }, 'Slot and publication: 1 to 63 lower-case letters, digits or _.')); return; }
+    if (k.iceberg && f.icebergToken.value.trim() && !f.icebergToken.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The token must be a secret reference such as secret://env/ICEBERG_TOKEN.')); return; }
     if (k.target && !f.table.value.trim()) { message.replaceChildren(h('div', { class: 'error' }, 'Name the ' + k.target.toLowerCase() + ' to read.')); return; }
     if (k.target && f.table.value.trim().startsWith('secret://')) { message.replaceChildren(h('div', { class: 'error' }, 'The ' + k.target.toLowerCase() + ' is a plain name, not a secret reference.')); return; }
     save.disabled = true;
@@ -1983,6 +2003,14 @@ async function connectView() {
       const config = {};
       if (!k.noSecret) config.url = f.url.value.trim();
       if (k.key) config[k.key] = f.table.value.trim();
+      if (k.cdc) { config.slot = f.slot.value.trim(); config.publication = f.publication.value.trim(); }
+      if (k.iceberg) {
+        const catalog = { type: f.catalogType.value };
+        if (f.warehouse.value.trim()) catalog.warehouse = f.warehouse.value.trim();
+        config.catalog = catalog;
+        if (f.icebergToken.value.trim()) config.token = f.icebergToken.value.trim();
+        config.mode = 'append';
+      }
       if (k.api) {
         config.url = f.apiUrl.value.trim();
         if (f.records.value.trim()) config.records = f.records.value.trim();
@@ -2016,7 +2044,7 @@ async function connectView() {
   view.replaceChildren(h('h1', {}, 'Connect a data source'),
     h('p', { class: 'lead' }, 'Three steps: describe it, say where it lives, test it. PostgreSQL, MySQL, SQL Server, SFTP, Kafka, NATS and CSV, JSON or Parquet files can be tested here; REST API, Delta and S3 object files are set up here too. ODBC is saved without a test. Other connectors are registered through the API (PUT /v1/sources/{name}).'),
     h('div', { class: 'pn' }, h('h3', {}, '1 · Details'), h('div', { class: 'pb' }, row('Name', f.name, 'lower-case, no spaces'), row('Description', f.description), row('Owner', f.owner))),
-    h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Connector', connector), secretRow, apiRows, tableRow, objRow, formatRow, hostRow, row('Extra settings', f.extra, 'optional JSON for settings this form has no field for; secrets must be references'))),
+    h('div', { class: 'pn' }, h('h3', {}, '2 · Connection'), h('div', { class: 'pb' }, row('Connector', connector), secretRow, apiRows, tableRow, cdcRows, icebergRows, objRow, formatRow, hostRow, row('Extra settings', f.extra, 'optional JSON for settings this form has no field for; secrets must be references'))),
     h('div', { class: 'pn' }, h('h3', {}, '3 · Test'), h('div', { class: 'pb' }, h('div', { class: 'row' }, save), message)),
     result);
 }
@@ -2034,17 +2062,23 @@ async function builderView() {
     mode: h('select', { 'aria-label': 'Write mode' }, ['append', 'upsert', 'replace'].map((m) => h('option', { value: m }, m))),
     keys: h('input', { 'aria-label': 'Key columns', placeholder: 'id, tenant_id' }),
     cron: h('input', { 'aria-label': 'Schedule', placeholder: 'leave empty to run once, or */15 * * * *' }),
-    columns: h('textarea', { rows: '4', 'aria-label': 'Column mapping', style: 'width:100%;font-family:monospace', placeholder: 'one per line: source_column -> target_column\nleave empty to copy every column as it is' }),
+    columns: h('textarea', { rows: '4', 'aria-label': 'Column mapping', style: 'width:100%;font-family:monospace', placeholder: 'one per line: source_column -> target_column\nadd : integer to convert (string, integer, float, boolean, date)\nleave empty to copy every column as it is' }),
     filter: h('input', { 'aria-label': 'Row filter', placeholder: "optional, e.g. amount > 0" }),
   };
   if (list.length > 1) f.target.selectedIndex = 1;
   const yamlBox = h('pre', { id: 'builder-yaml', class: 'code' });
   const message = h('div', { id: 'builder-msg' });
   const quote = (v) => "'" + v.replace(/'/g, "''") + "'";
-  // 'a -> b' renames a to b; a line with only 'a' keeps the name. Returns [from, to] pairs.
+  // 'a -> b' renames a to b; a line with only 'a' keeps the name; ': integer' at the end converts the
+  // column (string, integer, float, boolean or date). Returns [from, to, type] triples; a type the
+  // engine does not know comes back as the text 'bad:<type>' so it can be reported.
+  const CAST_TYPES = ['string', 'integer', 'float', 'boolean', 'date'];
   const columnPairs = () => f.columns.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    let type = null;
+    const at = l.lastIndexOf(':');
+    if (at > 0) { type = l.slice(at + 1).trim(); l = l.slice(0, at).trim(); if (!CAST_TYPES.includes(type)) type = 'bad:' + type; }
     const [from, to] = l.split('->').map((x) => x.trim());
-    return [from, to || from];
+    return [from, to || from, type];
   });
   const compose = () => {
     const name = f.name.value.trim();
@@ -2059,6 +2093,7 @@ async function builderView() {
       lines.push('  transformations:');
       if (filter) lines.push('    - { type: filter, expression: ' + quote(filter) + ' }');
       if (pairs.length) lines.push('    - { type: project, mapping: { ' + pairs.map(([from, to]) => quote(to) + ': ' + quote(from)).join(', ') + ' } }');
+      pairs.filter((p) => p[2]).forEach(([, to, type]) => lines.push('    - { type: cast, field: ' + quote(to) + ', to: ' + type + ' }'));
     }
     lines.push('  source:', '    ref: ' + f.source.value, '    config: { table: ' + quote(f.from.value.trim()) + ' }',
       '  sink:', '    ref: ' + f.target.value,
@@ -2070,7 +2105,11 @@ async function builderView() {
     if (!f.from.value.trim() || !f.to.value.trim()) return 'Name the source table and the target table.';
     if (f.mode.value === 'upsert' && !f.keys.value.trim()) return 'Upsert needs the key columns.';
     const pairs = columnPairs();
-    if (pairs.some(([from, to]) => !from || !to)) return 'Column mapping: write each line as source_column -> target_column.';
+    if (pairs.some(([from, to]) => !from || !to)) return 'Column mapping: write each line as source_column -> target_column, with : integer (or string, float, boolean, date) to convert it.';
+    const badType = pairs.find((p) => p[2] && p[2].startsWith('bad:'));
+    if (badType) return 'Column mapping: the type ' + badType[2].slice(4) + ' is not one of string, integer, float, boolean, date.';
+    const targetKind = (list.find((x) => x.name === f.target.value) || {}).connector;
+    if (targetKind === 'iceberg' && f.mode.value !== 'append') return 'An Iceberg target takes append only.';
     if (new Set(pairs.map((p) => p[1])).size !== pairs.length) return 'Column mapping: two columns go to the same target name.';
     return null;
   };
