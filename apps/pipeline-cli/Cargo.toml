@@ -34,6 +34,7 @@ connectors = { path = "../../crates/connectors" }
 control = { path = "../../crates/control" }
 postgres = "0.19"
 kettle = { path = "../../crates/kettle" }
+roxmltree = "0.20"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 executor-native = { path = "../../crates/executor-native" }
 executor-risingwave = { path = "../../crates/executor-risingwave" }

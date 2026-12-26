@@ -88,6 +88,16 @@ enum Command {
         #[arg(long, default_value = "UTC")]
         timezone: String,
     },
+    /// Converts Talend jobs (.item) that are one straight flow (input, optional tMap,
+    /// output) into pipelines and a report; anything else is named, not guessed.
+    ConvertTalend {
+        /// Files or directories (searched recursively).
+        #[arg(required = true)]
+        paths: Vec<std::path::PathBuf>,
+        /// Directory for the pipelines and report.md.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Sizes a Kettle estate: inventory, complexity scores and effort. Nothing
     /// is converted on disk; passwords are never read.
     AssessKettle {
@@ -1407,6 +1417,19 @@ fn main() {
             out,
             timezone,
         } => convert_kettle(&paths, &out, timezone),
+        Command::ConvertTalend { paths, out } => {
+            match pipeline_cli::talend::convert(&paths)
+                .and_then(|c| pipeline_cli::talend::write(&c, &out).map(|()| c))
+            {
+                Ok(c) => println!(
+                    "talend: {}/{} jobs converted, report in {}",
+                    c.jobs.iter().filter(|j| j.pipeline.is_some()).count(),
+                    c.jobs.len(),
+                    out.join("report.md").display()
+                ),
+                Err(error) => print_diagnostics(vec![error]),
+            }
+        }
         Command::Init {
             solution,
             name,
