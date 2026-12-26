@@ -621,7 +621,7 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 // How long revealed personal data stays on screen (E24-8).
 const REVEAL_SECONDS = 60;
 const NAV = [
-  ['WORKSPACE', [['Customers', '#/accounts', 'sources', 'admin'], ['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Segments', '#/segments', 'segments', 'viewer'], ['Audiences', '#/audiences', 'audiences', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
+  ['WORKSPACE', [['Customers', '#/accounts', 'sources', 'admin'], ['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
   ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Data Contracts', '#/contracts', 'quality', 'viewer'], ['Groups', '#/groups', 'data', 'viewer'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
   ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Build a pipeline', '#/builder', 'pipes', 'engineer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
 ];
@@ -669,9 +669,8 @@ async function jumpTargets(query) {
     known = { at: Date.now(), ws: here, pipelines, segments, audiences };
   }
   const all = base
-    .concat(known.pipelines.map((p) => ({ label: p, href: '#/pipelines/' + encodeURIComponent(p), hint: 'Pipeline' })))
-    .concat(known.segments.map((p) => ({ label: p, href: '#/segment/' + encodeURIComponent(p), hint: 'Segment' })))
-    .concat(known.audiences.map((p) => ({ label: p, href: '#/audience/' + encodeURIComponent(p), hint: 'Audience' })));
+    .concat(known.pipelines.map((p) => ({ label: p, href: '#/pipelines/' + encodeURIComponent(p), hint: 'Pipeline' })));
+  // Segments and audiences are out of the menu and search for now; the pages still open by address.
   const run = /^#?(\d+)$/.exec(query.trim());
   if (run) all.unshift({ label: 'Run #' + run[1], href: '#/run/' + run[1], hint: 'Run' });
   const q = query.trim().toLowerCase();
