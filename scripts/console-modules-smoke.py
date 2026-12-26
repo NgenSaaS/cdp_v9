@@ -162,7 +162,7 @@ def main():
         # Every page renders without an error box or a script error.
         for route, heading in [("overview", "Overview"), ("customers", "Customer Explorer"),
                                ("segments", "Segments"), ("audiences", "Audiences"),
-                               ("sources", "Connections"), ("ingestion", "Event intake"),
+                               ("sources", "Connections"), ("ingestion", "Event intake"), ("agents", "Where it runs"),
                                ("quality", "Data Quality"), ("identity", "Identity Resolution"),
                                ("model", "Customer Attributes"), ("exports", "Exports"),
                                ("erasures", "Erasures"), ("requests", "Requests"), ("contracts", "Data Contracts"), ("groups", "Groups"), ("privacy", "Privacy"), ("pipelines", "Pipelines"),
@@ -240,6 +240,16 @@ def main():
         page.click("button:has-text('Keep apart')")
         page.get_by_text("1 kept apart").wait_for(timeout=15000)
         check(True, "identity: keeping a pair apart is recorded")
+
+        # Where it runs: an agent is made, its token is shown once, and it can be revoked.
+        open_page("agents", "input[aria-label='Agent name']")
+        page.fill("input[aria-label='Agent name']", "smoke-dc1")
+        page.click("button:has-text('Add agent')")
+        page.wait_for_selector("#new-agent-token", timeout=15000)
+        check(page.inner_text("#new-agent-token").startswith("cdpa_"), "agents: the new agent's token is shown once")
+        page.locator("tr", has_text="smoke-dc1").get_by_role("button", name="Revoke").click()
+        page.locator("tr", has_text="smoke-dc1").get_by_text("revoked").wait_for(timeout=15000)
+        check(True, "agents: a revoked agent shows as revoked")
 
         # Customer Attributes: add an attribute, then index it.
         open_page("model", "input[aria-label='Attribute name']")

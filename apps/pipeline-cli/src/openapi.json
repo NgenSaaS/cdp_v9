@@ -8735,6 +8735,96 @@
           }
         }
       }
+    },
+    "/v1/agents": {
+      "get": {
+        "summary": "A customer's client agents: name, when last seen, what each is running, how many pipelines are set to run on it (never a token)",
+        "responses": {
+          "200": {
+            "description": "The agents"
+          }
+        }
+      },
+      "post": {
+        "summary": "Make a client agent for the customer; its token is shown once",
+        "responses": {
+          "201": {
+            "description": "The token, once"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/agents/{name}": {
+      "delete": {
+        "summary": "Revoke a client agent; refused while a pipeline is set to run on it",
+        "responses": {
+          "200": {
+            "description": "Revoked"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/pipelines/{name}/runs-on": {
+      "put": {
+        "summary": "Set where a pipeline runs: a named client agent, or null for the cloud workers",
+        "responses": {
+          "200": {
+            "description": "Set"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/agent/claim": {
+      "post": {
+        "summary": "Agent only: claim the next job of the agent's pipelines; the answer holds the job and its pipeline, which names secrets by reference",
+        "responses": {
+          "200": {
+            "description": "A job, or null"
+          }
+        }
+      }
+    },
+    "/v1/agent/jobs/{id}/heartbeat": {
+      "post": {
+        "summary": "Agent only: keep the lease on a job",
+        "responses": {
+          "200": {
+            "description": "Whether the lease is still held"
+          }
+        }
+      }
+    },
+    "/v1/agent/jobs/{id}/log": {
+      "post": {
+        "summary": "Agent only: add a log line to a job it holds",
+        "responses": {
+          "200": {
+            "description": "Whether the lease is held"
+          }
+        }
+      }
+    },
+    "/v1/agent/jobs/{id}/complete": {
+      "post": {
+        "summary": "Agent only: report how a job ended (succeeded with counts, or failed with an error)",
+        "responses": {
+          "200": {
+            "description": "Whether the report was accepted"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      }
     }
   },
   "components": {

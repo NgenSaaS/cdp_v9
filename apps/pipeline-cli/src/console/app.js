@@ -625,7 +625,7 @@ const NAV = [
   ['PLATFORM', [['Clients', '#/accounts', 'sources', 'admin']]],
   ['CONNECT', [['Connections', '#/sources', 'sources', 'viewer'], ['Event intake', '#/ingestion', 'ingest', 'viewer'], ['Data contracts', '#/contracts', 'quality', 'viewer']]],
   ['BUILD', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Build a pipeline', '#/builder', 'pipes', 'engineer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
-  ['OPERATE', [['Runs', '#/runs', 'runs', 'viewer'], ['Data quality', '#/quality', 'quality', 'viewer']]],
+  ['OPERATE', [['Runs', '#/runs', 'runs', 'viewer'], ['Where it runs', '#/agents', 'runs', 'viewer'], ['Data quality', '#/quality', 'quality', 'viewer']]],
   ['GOVERN', [['Approvals', '#/approvals', 'quality', 'admin'], ['Exports', '#/exports', 'data', 'viewer'], ['Data requests', '#/requests', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin'], ['Privacy and retention', '#/privacy', 'quality', 'admin']]],
   // The customer-profile add-on: off until someone switches it on (the switch is at the foot of the menu).
   ['CUSTOMER 360 ADD-ON', [['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Customer Attributes', '#/model', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Groups', '#/groups', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer']]],
@@ -3362,12 +3362,59 @@ async function secretsPanel() {
         h('p', { class: 'mute' }, 'Values go to the secret store and are not shown again. A source or pipeline of this customer refers to one by its reference.')]));
 }
 
+// Where a customer's pipelines run: the platform's own workers, or an agent in the customer's network (E36-24).
+async function agentsView() {
+  const admin = can('admin');
+  const engineer = can('engineer');
+  let list = [];
+  let problem = null;
+  try { list = (await get(ws('/v1/agents'))).agents; } catch (e) { problem = String(e.message || e); }
+  let pipelines = [];
+  try { pipelines = (await get(ws('/v1/pipelines'))).map((p) => p.name); } catch (e) { pipelines = []; }
+  let shown = null;
+  try { shown = sessionStorage.getItem('cdp-agent-token'); sessionStorage.removeItem('cdp-agent-token'); } catch (e) { shown = null; }
+  const live = list.filter((a) => !a.revoked_at);
+  const ago = (t) => (t ? when(t) : 'never');
+  const rows = list.map((a) => ({ cells: [a.name, a.revoked_at ? h('span', { class: 'badge failed' }, 'revoked') : h('span', { class: 'badge succeeded' }, 'live'),
+    ago(a.last_seen_at), n(a.running), n(a.pipelines),
+    admin && !a.revoked_at ? h('button', { type: 'button', 'aria-label': 'Revoke agent ' + a.name, onclick: async () => { try { await call('DELETE', ws('/v1/agents/' + encodeURIComponent(a.name))); route(); } catch (e) { showError(e); } } }, 'Revoke') : ''] }));
+  const aname = h('input', { type: 'text', placeholder: 'name, e.g. acme-dc1', 'aria-label': 'Agent name', autocomplete: 'off' });
+  const make = h('button', { class: 'primary', type: 'button' }, 'Add agent');
+  make.addEventListener('click', async () => {
+    try {
+      const done = await call('POST', ws('/v1/agents'), JSON.stringify({ name: aname.value.trim() }));
+      try { sessionStorage.setItem('cdp-agent-token', done.token); } catch (e) { /* ignore */ }
+      route();
+    } catch (e) { showError(e); }
+  });
+  const pipe = h('select', { 'aria-label': 'Pipeline' }, pipelines.map((p) => h('option', { value: p }, p)));
+  const where = h('select', { 'aria-label': 'Runs on' }, [h('option', { value: '' }, 'Zorvek cloud workers')].concat(live.map((a) => h('option', { value: a.name }, 'Agent ' + a.name))));
+  const move = h('button', { class: 'primary', type: 'button' }, 'Set where it runs');
+  move.addEventListener('click', async () => {
+    try {
+      await call('PUT', ws('/v1/pipelines/' + encodeURIComponent(pipe.value) + '/runs-on'), JSON.stringify({ agent: where.value || null }));
+      route();
+    } catch (e) { showError(e); }
+  });
+  view.replaceChildren(h('h1', {}, 'Where it runs'),
+    h('p', { class: 'mute' }, 'A pipeline runs on the platform\'s own workers or on an agent inside your network. An agent asks the platform for work, reads its secrets on its own machine and sends back only status, log lines and row counts. Nothing connects in to your network.'),
+    problem ? h('p', { class: 'mute' }, problem) : null,
+    h('div', { class: 'pn' }, h('h3', {}, 'Agents of ' + WORKSPACE), h('div', { class: 'pb' },
+      shown ? h('div', { class: 'note' }, 'New agent token (shown once, copy it now): ', h('code', { id: 'new-agent-token' }, shown),
+        h('p', {}, 'Save it in a file on the agent\'s machine, then start the agent with: ', h('code', {}, 'pipeline-cli agent --server https://<this platform> --token-file <that file>'))) : null,
+      list.length ? table(['Name', 'State', 'Last seen', 'Running now', 'Pipelines on it', ''], rows) : h('p', { class: 'mute' }, 'No agents yet: every pipeline runs on the platform\'s workers.'),
+      admin ? h('div', { class: 'row' }, aname, make) : h('p', { class: 'mute' }, 'Adding or revoking an agent needs the admin role.'))),
+    engineer && pipelines.length ? h('div', { class: 'pn', style: 'margin-top:12px' }, h('h3', {}, 'Choose where a pipeline runs'), h('div', { class: 'pb' },
+      h('div', { class: 'row' }, pipe, where, move),
+      h('p', { class: 'mute' }, 'A run that is already going finishes where it is. A pipeline on an agent waits while that agent is offline. The agent does not send the run\'s evidence files or lineage to the platform yet.'))) : null);
+}
+
 async function route() {
   clearTimeout(timer);
   if (!token && !(await open())) return login();
   const hash = location.hash || '#/';
   const parts = hash.slice(2).split('?')[0].split('/').map(decodeURIComponent);
-  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' || parts[0] === 'builder' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'contracts' ? '#/contracts' : parts[0] === 'groups' ? '#/groups' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'accounts' ? '#/accounts' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
+  const section = parts[0] === 'run' || parts[0] === 'runs' ? '#/runs' : parts[0] === 'pipelines' || parts[0] === 'builder' ? '#/pipelines' : parts[0] === 'datasets' ? '#/datasets' : parts[0] === 'sources' || parts[0] === 'connect' ? '#/sources' : parts[0] === 'quality' ? '#/quality' : parts[0] === 'identity' ? '#/identity' : parts[0] === 'model' ? '#/model' : parts[0] === 'exports' ? '#/exports' : parts[0] === 'vector' ? '#/vector' : parts[0] === 'traits' ? '#/traits' : parts[0] === 'approvals' ? '#/approvals' : parts[0] === 'contracts' ? '#/contracts' : parts[0] === 'groups' ? '#/groups' : parts[0] === 'privacy' ? '#/privacy' : parts[0] === 'requests' ? '#/requests' : parts[0] === 'erasures' ? '#/erasures' : parts[0] === 'ingestion' ? '#/ingestion' : parts[0] === 'agents' ? '#/agents' : parts[0] === 'accounts' ? '#/accounts' : parts[0] === 'overview' ? '#/overview' : parts[0] === 'customers' || parts[0] === 'customer' ? '#/customers' : parts[0] === 'segments' || parts[0] === 'segment' ? '#/segments' : parts[0] === 'audiences' || parts[0] === 'audience' ? '#/audiences' : '#/';
   markNav(section);
   approvalsBadge();
   loading();
@@ -3400,6 +3447,7 @@ async function route() {
     else if (parts[0] === 'privacy') { crumbs(['Govern', '#/'], ['Privacy and retention']); await privacyView(); }
     else if (parts[0] === 'requests') { crumbs(['Govern', '#/'], ['Data requests']); await requestsView(); }
     else if (parts[0] === 'erasures') { crumbs(['Govern', '#/'], ['Erasures']); await erasuresView(); }
+    else if (parts[0] === 'agents') { crumbs(['Operate', '#/'], ['Where it runs']); await agentsView(); }
     else if (parts[0] === 'quality') { crumbs(['Operate', '#/'], ['Data quality']); await qualityView(parts[1]); }
     else if (parts[0] === 'sources') { crumbs(['Connect', '#/'], ['Connections']); await sourcesView(); }
     else if (parts[0] === 'runs') { crumbs(['Workspace', '#/'], ['Runs']); await runsView(new URLSearchParams((parts[1] || '').replace(/^\?/, '')).get('p')); }

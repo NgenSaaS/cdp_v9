@@ -284,6 +284,28 @@ enum Command {
         #[command(flatten)]
         db: DbArgs,
     },
+    /// Runs in a customer's own network: asks the platform for that customer's jobs, runs them
+    /// here with secrets from this machine, and reports how they ended. Only this program calls
+    /// out; the data and the secrets stay here.
+    Agent {
+        /// The platform's address (https; http only for this machine).
+        #[arg(long, env = "CDP_AGENT_SERVER")]
+        server: String,
+        /// A file whose first line is the agent's token (given once when the agent is made).
+        #[arg(long, env = "CDP_AGENT_TOKEN_FILE", value_name = "FILE")]
+        token_file: std::path::PathBuf,
+        #[arg(long, default_value_t = 1)]
+        concurrency: usize,
+        /// Lease in seconds; heartbeats renew it every third of that.
+        #[arg(long, default_value_t = 60)]
+        lease: i32,
+        /// Exit when no job is runnable.
+        #[arg(long)]
+        once: bool,
+        /// This environment's overlay file, applied to every job it runs.
+        #[arg(long, env = "CDP_OVERLAY", value_name = "FILE")]
+        overlay: Option<std::path::PathBuf>,
+    },
     /// Serves the REST API (its description is at /v1/openapi.json).
     Serve {
         /// Address to listen on. A non-loopback address needs OIDC or a token.
@@ -820,6 +842,44 @@ fn control_command(command: Command) {
             }
         }
         _ => unreachable!("not a control-plane command"),
+    }
+}
+
+fn agent_command(command: Command) {
+    let Command::Agent {
+        server,
+        token_file,
+        concurrency,
+        lease,
+        once,
+        overlay,
+    } = command
+    else {
+        unreachable!("only the agent command comes here")
+    };
+    let overlay = overlay.as_deref();
+    let (server, token_file) = (server.as_str(), token_file.as_path());
+    let token =
+        pipeline_cli::agent::read_token(token_file).unwrap_or_else(|e| fail(vec![e], false));
+    let mut options = pipeline_cli::agent::AgentOptions::new(server, token);
+    options.concurrency = concurrency;
+    options.lease_seconds = lease;
+    options.once = once;
+    options.run.parameters.overlay = overlay.map(|path| {
+        pipeline_cli::load_overlay(path).unwrap_or_else(|error| fail(vec![error], false))
+    });
+    // The first SIGTERM or Ctrl-C stops claiming; runs in flight finish.
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        if let Err(error) = signal_hook::flag::register(signal, options.stop.clone()) {
+            eprintln!("warning: cannot handle signal {signal}: {error}");
+        }
+    }
+    match pipeline_cli::agent::run_agent(&options) {
+        Ok(report) => println!(
+            "agent succeeded={} failed={}",
+            report.succeeded, report.failed
+        ),
+        Err(error) => print_diagnostics(vec![error]),
     }
 }
 
@@ -1417,6 +1477,7 @@ fn main() {
             out,
             timezone,
         } => convert_kettle(&paths, &out, timezone),
+        command @ Command::Agent { .. } => agent_command(command),
         Command::ConvertTalend { paths, out } => {
             match pipeline_cli::talend::convert(&paths)
                 .and_then(|c| pipeline_cli::talend::write(&c, &out).map(|()| c))

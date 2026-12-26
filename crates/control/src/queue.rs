@@ -75,7 +75,7 @@ pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
 }
 
 /// Values stored as a JSON object of strings.
-fn parameters(value: serde_json::Value) -> BTreeMap<String, String> {
+pub(crate) fn parameters(value: serde_json::Value) -> BTreeMap<String, String> {
     serde_json::from_value(value).unwrap_or_default()
 }
 
@@ -165,7 +165,37 @@ impl Control {
     /// # Errors
     /// Returns a database diagnostic.
     pub fn claim(&mut self, worker: &str, lease_seconds: i32) -> Result<Option<Job>, Diagnostic> {
+        self.claim_for(worker, lease_seconds, None)
+    }
+
+    /// As [`Control::claim`], for the jobs of pipelines that run on this client agent (E36-24).
+    /// A cloud worker never takes those, and an agent takes nothing else.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn claim_for_agent(
+        &mut self,
+        agent_id: &str,
+        worker: &str,
+        lease_seconds: i32,
+    ) -> Result<Option<Job>, Diagnostic> {
+        self.claim_for(worker, lease_seconds, Some(agent_id))
+    }
+
+    #[allow(clippy::too_many_lines)] // the one claim query, shared by workers and agents
+    fn claim_for(
+        &mut self,
+        worker: &str,
+        lease_seconds: i32,
+        agent: Option<&str>,
+    ) -> Result<Option<Job>, Diagnostic> {
         let s = self.s().to_owned();
+        let owner = if agent.is_some() {
+            "EXISTS (SELECT 1 FROM {s}.pipelines pg WHERE pg.name = q.pipeline AND pg.agent_id = $3)"
+        } else {
+            "NOT EXISTS (SELECT 1 FROM {s}.pipelines pg WHERE pg.name = q.pipeline AND pg.agent_id IS NOT NULL)"
+        }
+        .replace("{s}", &s);
         let mut tx = self
             .client
             .transaction()
@@ -176,6 +206,11 @@ impl Control {
             &[&format!("cdp-claim-{s}")],
         )
         .map_err(|e| db_error("claim", &e))?;
+        let lease = f64::from(lease_seconds);
+        let mut params: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&worker, &lease];
+        if let Some(agent) = &agent {
+            params.push(agent);
+        }
         let row = tx
             .query_opt(
                 &format!(
@@ -186,6 +221,7 @@ impl Control {
                      WHERE j.id = (
                          SELECT q.id FROM {s}.jobs q
                          WHERE q.state = 'queued' AND q.run_after <= now()
+                           AND {owner}
                            AND NOT EXISTS (SELECT 1 FROM {s}.jobs r
                                            WHERE r.pipeline = q.pipeline AND r.state = 'running')
                            AND NOT EXISTS (
@@ -214,7 +250,7 @@ impl Control {
                      RETURNING j.id, j.pipeline, j.version, j.scheduled_for, j.attempts, j.max_attempts,
                                j.parameters"
                 ),
-                &[&worker, &f64::from(lease_seconds)],
+                &params,
             )
             .map_err(|e| db_error("claim", &e))?;
         tx.commit().map_err(|e| db_error("claim", &e))?;
