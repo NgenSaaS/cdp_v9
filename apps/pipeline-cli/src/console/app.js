@@ -621,17 +621,33 @@ const icon = (d) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidde
 // How long revealed personal data stays on screen (E24-8).
 const REVEAL_SECONDS = 60;
 const NAV = [
-  ['WORKSPACE', [['Customers', '#/accounts', 'sources', 'admin'], ['Overview', '#/overview', 'overview', 'viewer'], ['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Command Center', '#/', 'home', 'viewer'], ['Runs', '#/runs', 'runs', 'viewer']]],
-  ['DATA MANAGEMENT', [['Data Sources', '#/sources', 'sources', 'viewer'], ['Data Ingestion', '#/ingestion', 'ingest', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Data Quality', '#/quality', 'quality', 'viewer'], ['Exports', '#/exports', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer'], ['Approvals', '#/approvals', 'quality', 'admin'], ['Requests', '#/requests', 'quality', 'admin'], ['Data Contracts', '#/contracts', 'quality', 'viewer'], ['Groups', '#/groups', 'data', 'viewer'], ['Privacy', '#/privacy', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin']]],
-  ['DATA', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Build a pipeline', '#/builder', 'pipes', 'engineer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
+  ['HOME', [['Overview', '#/overview', 'overview', 'viewer'], ['Command Center', '#/', 'home', 'viewer']]],
+  ['PLATFORM', [['Clients', '#/accounts', 'sources', 'admin']]],
+  ['CONNECT', [['Connections', '#/sources', 'sources', 'viewer'], ['Event intake', '#/ingestion', 'ingest', 'viewer'], ['Data contracts', '#/contracts', 'quality', 'viewer']]],
+  ['BUILD', [['Pipelines', '#/pipelines', 'pipes', 'viewer'], ['Build a pipeline', '#/builder', 'pipes', 'engineer'], ['Datasets', '#/datasets', 'data', 'viewer']]],
+  ['OPERATE', [['Runs', '#/runs', 'runs', 'viewer'], ['Data quality', '#/quality', 'quality', 'viewer']]],
+  ['GOVERN', [['Approvals', '#/approvals', 'quality', 'admin'], ['Exports', '#/exports', 'data', 'viewer'], ['Data requests', '#/requests', 'quality', 'admin'], ['Erasures', '#/erasures', 'quality', 'admin'], ['Privacy and retention', '#/privacy', 'quality', 'admin']]],
+  // The customer-profile add-on: off until someone switches it on (the switch is at the foot of the menu).
+  ['CUSTOMER 360 ADD-ON', [['Customer Explorer', '#/customers', 'explore', 'viewer'], ['Identity Resolution', '#/identity', 'quality', 'viewer'], ['Customer Attributes', '#/model', 'data', 'viewer'], ['Traits', '#/traits', 'data', 'viewer'], ['Groups', '#/groups', 'data', 'viewer'], ['Vector Sync', '#/vector', 'data', 'viewer']]],
 ];
+const addOn = () => { try { return localStorage.getItem('cdp-c360') === '1'; } catch (e) { return false; } };
+const navGroups = () => NAV.filter(([g]) => addOn() || !g.endsWith('ADD-ON'));
 const visible = (items) => items.filter((i) => !role || can(i[3]));
 function buildNav() {
   const nav = document.getElementById('nav');
-  nav.replaceChildren(...NAV.flatMap(([group, items]) => [
-    h('div', { class: 'ng' }, group),
-    ...visible(items).map(([label, href, ic]) => h('a', { class: 'ni', href, title: label }, icon(ICONS[ic]), h('span', { class: 'lbl' }, label))),
-  ]));
+  const toggle = h('button', { class: 'ni', type: 'button', title: 'Show or hide the customer-profile pages', 'aria-pressed': String(addOn()) },
+    h('span', { class: 'lbl' }, (addOn() ? 'Hide' : 'Show') + ' Customer 360 add-on'));
+  toggle.addEventListener('click', () => {
+    try { localStorage.setItem('cdp-c360', addOn() ? '0' : '1'); } catch (e) { /* kept for this page only */ }
+    buildNav();
+  });
+  nav.replaceChildren(...navGroups().flatMap(([group, items]) => {
+    const shown = visible(items);
+    return shown.length ? [
+      h('div', { class: 'ng' }, group),
+      ...shown.map(([label, href, ic]) => h('a', { class: 'ni', href, title: label }, icon(ICONS[ic]), h('span', { class: 'lbl' }, label))),
+    ] : [];
+  }), toggle);
 }
 function markNav(section) {
   for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('on', a.getAttribute('href') === section);
@@ -657,7 +673,7 @@ let known = { at: 0, ws: '', pipelines: [], segments: [], audiences: [] };
 // The palette only lists what the server returns for this role and workspace, so a user never gets
 // a result they cannot open. A failed list (403, offline) leaves that group out.
 async function jumpTargets(query) {
-  const base = NAV.flatMap(([, items]) => visible(items).map(([label, href]) => ({ label, href, hint: 'Page' })));
+  const base = navGroups().flatMap(([, items]) => visible(items).map(([label, href]) => ({ label, href, hint: 'Page' })));
   const here = ws('/x');
   if (Date.now() - known.at > 30000 || known.ws !== here) {
     const names = async (path, key) => { try { return ((await get(path))[key] || []).map((x) => x.name); } catch (e) { return []; } };
@@ -2174,7 +2190,7 @@ async function sourcesView() {
   const [list, health] = await Promise.all([get(ws('/v1/sources')), get(ws('/v1/sources/health'))]);
   const byName = {};
   health.sources.forEach((x) => { byName[x.name] = x; });
-  view.replaceChildren(h('h1', {}, 'Data Sources'),
+  view.replaceChildren(h('h1', {}, 'Connections'),
     h('p', { class: 'lead' }, 'Where customer data comes from. A source holds secret references, never credentials. '),
     can('engineer') ? h('p', {}, h('a', { href: '#/connect' }, 'Connect a data source')) : null,
     list.length ? sourceTable(list, byName) : h('div', { class: 'empty' }, 'No data sources yet.'));
@@ -2472,7 +2488,7 @@ async function ingestionView(minutes) {
   const t = mon.totals;
   const lag = mon.lag_seconds == null ? 'no events yet' : mon.lag_seconds < 90 ? mon.lag_seconds + ' s' : Math.round(mon.lag_seconds / 60) + ' min';
   const card = (label, value, note) => h('div', { class: 'kpi' }, h('div', { class: 'l' }, label), h('div', { class: 'v' }, value), h('div', { class: 'd' }, note));
-  view.replaceChildren(h('h1', {}, 'Data Ingestion'),
+  view.replaceChildren(h('h1', {}, 'Event intake'),
     h('p', { class: 'lead' }, 'Events taken in by the collection API. Collection is synchronous, so a batch is stored or refused and nothing waits: there is no backlog. Event streams (Kafka and NATS) are read continuously and show their own lag below.'),
     h('div', { class: 'row' }, picker),
     h('div', { class: 'grid g3' },
@@ -3272,7 +3288,7 @@ async function accountsView() {
         a.status !== 'archived' && a.id !== 'default' ? act(a, 'archive', 'Archive') : null)],
   }));
   view.replaceChildren(
-    h('h1', {}, 'Customers'),
+    h('h1', {}, 'Clients'),
     h('p', { class: 'mute' }, 'A customer is an organisation whose data is moved. Its workspace holds its secrets, sources and pipelines; nothing is shared between customers.'),
     table(['Customer', 'Name', 'Status', 'Created', 'Runs at once', ''], rows),
     h('p', { class: 'mute' }, 'Runs at once is the most runs of this customer the workers run together; empty means no limit. A suspended customer\'s schedules are paused and its queued runs wait.'),
@@ -3364,28 +3380,28 @@ async function route() {
     else if (parts[0] === 'customer' && parts[1]) { crumbs(['Workspace', '#/'], ['Customer Explorer', '#/customers'], [parts[1]]); await customer360(parts[1]); }
     else if (parts[0] === 'segment' && parts[1]) { crumbs(['Workspace', '#/'], ['Segments', '#/segments'], [parts[1]]); await segmentView(parts[1]); }
     else if (parts[0] === 'audience' && parts[1]) { crumbs(['Workspace', '#/'], ['Audiences', '#/audiences'], [parts[1]]); await audienceView(parts[1]); }
-    else if (parts[0] === 'traits') { crumbs(['Data Management', '#/'], ['Traits']); await traitsView(); }
-    else if (parts[0] === 'vector') { crumbs(['Data Management', '#/'], ['Vector Sync']); await vectorView(); }
+    else if (parts[0] === 'traits') { crumbs(['Customer 360', '#/'], ['Traits']); await traitsView(); }
+    else if (parts[0] === 'vector') { crumbs(['Customer 360', '#/'], ['Vector Sync']); await vectorView(); }
     else if (parts[0] === 'audiences') { crumbs(['Workspace', '#/'], ['Audiences']); await audiencesView(); }
     else if (parts[0] === 'segments') { crumbs(['Workspace', '#/'], ['Segments']); await segmentsView(); }
     else if (parts[0] === 'customers') { crumbs(['Workspace', '#/'], ['Customer Explorer']); await customersView(); }
-    else if (parts[0] === 'accounts') { crumbs(['Workspace', '#/'], ['Customers']); await accountsView(); }
+    else if (parts[0] === 'accounts') { crumbs(['Platform', '#/'], ['Clients']); await accountsView(); }
     else if (parts[0] === 'overview') { crumbs(['Workspace', '#/'], ['Overview']); await overviewView(); }
     else if (parts[0] === 'builder') { crumbs(['Data', '#/pipelines'], ['Pipelines', '#/pipelines'], ['Build']); await builderView(); }
-    else if (parts[0] === 'connect') { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], ['Connect']); await connectView(); }
-    else if (parts[0] === 'sources' && parts[1]) { crumbs(['Data management', '#/sources'], ['Data Sources', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
-    else if (parts[0] === 'ingestion') { crumbs(['Data management', '#/sources'], ['Data Ingestion']); await ingestionView(parts[1]); }
-    else if (parts[0] === 'model') { crumbs(['Data management', '#/sources'], ['Customer Attributes']); await modelView(); }
-    else if (parts[0] === 'identity') { crumbs(['Data management', '#/sources'], ['Identity Resolution']); await identityView(); }
-    else if (parts[0] === 'approvals') { crumbs(['Workspace', '#/'], ['Approvals']); await approvalsView(); }
-    else if (parts[0] === 'exports') { crumbs(['Workspace', '#/'], ['Exports']); await exportsView(); }
-    else if (parts[0] === 'groups') { crumbs(['Data management', '#/sources'], ['Groups']); await groupsView(parts[1] || null); }
-    else if (parts[0] === 'contracts') { crumbs(['Data management', '#/sources'], ['Data Contracts']); await contractsView(); }
-    else if (parts[0] === 'privacy') { crumbs(['Data management', '#/sources'], ['Privacy']); await privacyView(); }
-    else if (parts[0] === 'requests') { crumbs(['Data management', '#/sources'], ['Requests']); await requestsView(); }
-    else if (parts[0] === 'erasures') { crumbs(['Data management', '#/sources'], ['Erasures']); await erasuresView(); }
-    else if (parts[0] === 'quality') { crumbs(['Data management', '#/sources'], ['Data Quality']); await qualityView(parts[1]); }
-    else if (parts[0] === 'sources') { crumbs(['Data management', '#/sources'], ['Data Sources']); await sourcesView(); }
+    else if (parts[0] === 'connect') { crumbs(['Connect', '#/'], ['Connections', '#/sources'], ['Connect']); await connectView(); }
+    else if (parts[0] === 'sources' && parts[1]) { crumbs(['Connect', '#/'], ['Connections', '#/sources'], [parts[1]]); await sourceView(parts[1]); }
+    else if (parts[0] === 'ingestion') { crumbs(['Connect', '#/'], ['Event intake']); await ingestionView(parts[1]); }
+    else if (parts[0] === 'model') { crumbs(['Customer 360', '#/'], ['Customer Attributes']); await modelView(); }
+    else if (parts[0] === 'identity') { crumbs(['Customer 360', '#/'], ['Identity Resolution']); await identityView(); }
+    else if (parts[0] === 'approvals') { crumbs(['Govern', '#/'], ['Approvals']); await approvalsView(); }
+    else if (parts[0] === 'exports') { crumbs(['Govern', '#/'], ['Exports']); await exportsView(); }
+    else if (parts[0] === 'groups') { crumbs(['Customer 360', '#/'], ['Groups']); await groupsView(parts[1] || null); }
+    else if (parts[0] === 'contracts') { crumbs(['Connect', '#/'], ['Data contracts']); await contractsView(); }
+    else if (parts[0] === 'privacy') { crumbs(['Govern', '#/'], ['Privacy and retention']); await privacyView(); }
+    else if (parts[0] === 'requests') { crumbs(['Govern', '#/'], ['Data requests']); await requestsView(); }
+    else if (parts[0] === 'erasures') { crumbs(['Govern', '#/'], ['Erasures']); await erasuresView(); }
+    else if (parts[0] === 'quality') { crumbs(['Operate', '#/'], ['Data quality']); await qualityView(parts[1]); }
+    else if (parts[0] === 'sources') { crumbs(['Connect', '#/'], ['Connections']); await sourcesView(); }
     else if (parts[0] === 'runs') { crumbs(['Workspace', '#/'], ['Runs']); await runsView(new URLSearchParams((parts[1] || '').replace(/^\?/, '')).get('p')); }
     else { crumbs(['Workspace', '#/'], ['Command Center']); await commandCenter(); }
   } catch (error) {

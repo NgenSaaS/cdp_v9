@@ -18,6 +18,7 @@ a{color:var(--accent-text)}
 .nav{flex:1;overflow:auto;padding:8px 0}
 .ng{font-size:10px;letter-spacing:.16em;color:var(--mute);padding:14px 16px 6px;white-space:nowrap}
 .ni{display:flex;align-items:center;gap:12px;height:34px;padding:0 16px;color:var(--mute);text-decoration:none;border-left:2px solid transparent;white-space:nowrap}
+button.ni{background:none;border:0;border-left:2px solid transparent;width:100%;font:inherit;cursor:pointer;margin-top:12px;font-size:12px}
 .ni:hover{color:var(--ink);background:var(--hover)}
 .ni.on{color:var(--ink);background:var(--hover);border-left-color:var(--accent)}
 .ni.on svg{stroke:var(--accent-text)}
