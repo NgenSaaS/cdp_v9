@@ -107,7 +107,7 @@ fn a_client_works_from_a_terminal_with_its_own_key() {
     let document = format!(
         "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: copy }}\nspec:\n  lifecycle: one_time\n  source: {{ ref: db, config: {{ table: {data}.src }} }}\n  sink: {{ ref: db, config: {{ table: {data}.dst, mode: upsert, keys: [id] }} }}\n"
     );
-    let file = dir.join("copy.yaml");
+    let file = dir.join("copy-source.yaml");
     std::fs::write(&file, &document).unwrap();
     let theirs = format!(
         "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: theirs }}\nspec:\n  lifecycle: one_time\n  source: {{ ref: db, config: {{ table: {data}.src }} }}\n  sink: {{ ref: db, config: {{ table: {data}.dst, mode: upsert, keys: [id] }} }}\n"
@@ -233,6 +233,116 @@ fn a_client_works_from_a_terminal_with_its_own_key() {
         "{}",
         says(&o)
     );
+
+    // Portable downloads run on a machine of the client's own, with no platform involved: the
+    // connections are filled in, the secrets are references read from this machine (E36-30).
+    let offline = |args: &[&str]| -> Output {
+        Command::new(CLI)
+            .args(args)
+            .current_dir(&dir)
+            .env("CDP_IT_PG_URL", &url)
+            .env("CDP_STATE_DIR", dir.join("state"))
+            .env("CDP_EVIDENCE_DIR", dir.join("evidence"))
+            .env_remove("CDP_CONTROL_URL")
+            .output()
+            .unwrap()
+    };
+    let o = Command::new(CLI)
+        .current_dir(&dir)
+        .args(["remote", "download", "copy"])
+        .env("CDP_URL", format!("http://{a}"))
+        .env("CDP_API_KEY_FILE", &key_file)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success() && says(&o).contains("secret://env/CDP_IT_PG_URL"),
+        "{}",
+        says(&o)
+    );
+    let saved = std::fs::read_to_string(dir.join("copy.yaml")).unwrap();
+    assert!(
+        !saved.contains("ref:") && saved.contains("connector: postgresql"),
+        "connections filled in: {saved}"
+    );
+    assert!(!saved.contains(&url), "no secret value in the file");
+    let o = Command::new(CLI)
+        .current_dir(&dir)
+        .args(["remote", "download", "copy"])
+        .env("CDP_URL", format!("http://{a}"))
+        .env("CDP_API_KEY_FILE", &key_file)
+        .output()
+        .unwrap();
+    assert!(
+        !o.status.success(),
+        "an existing file is not replaced: {}",
+        says(&o)
+    );
+    db.execute(&format!("DELETE FROM {data}.dst"), &[]).unwrap();
+    let o = offline(&["run", "copy.yaml"]);
+    assert!(
+        o.status.success() && says(&o).contains("rows_written=7"),
+        "{}",
+        says(&o)
+    );
+    let broken_doc = document
+        .replace("name: copy", "name: broken")
+        .replace(".src }", ".missing }");
+    let (s, body) = call(&a, &key, "POST", "/v1/pipelines", &broken_doc);
+    assert!((200..300).contains(&s), "{body}");
+    let (s, body) = call(
+        &a,
+        &key,
+        "PUT",
+        "/v1/jobs/fragile",
+        r#"{"stages": [["copy"], ["broken"]]}"#,
+    );
+    assert_eq!(s, 200, "{body}");
+    for job in ["nightly", "fragile"] {
+        let o = Command::new(CLI)
+            .current_dir(&dir)
+            .args(["remote", "download-job", job])
+            .env("CDP_URL", format!("http://{a}"))
+            .env("CDP_API_KEY_FILE", &key_file)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", says(&o));
+    }
+    let o = offline(&["validate", "nightly.job.yaml"]);
+    assert!(
+        o.status.success() && says(&o).contains("valid job=nightly stages=1"),
+        "{}",
+        says(&o)
+    );
+    let o = offline(&["run", "nightly.job.yaml"]);
+    assert!(
+        o.status.success()
+            && says(&o).contains("stage 1 copy: completed")
+            && says(&o).contains("job nightly succeeded"),
+        "{}",
+        says(&o)
+    );
+    let o = offline(&["run", "fragile.job.yaml"]);
+    assert!(
+        !o.status.success()
+            && says(&o).contains("stage 2 broken: failed")
+            && says(&o).contains("--from-stage 2"),
+        "{}",
+        says(&o)
+    );
+    let o = offline(&["run", "fragile.job.yaml", "--from-stage", "2"]);
+    assert!(
+        !o.status.success() && !says(&o).contains("stage 1 copy"),
+        "stage 1 is not run again: {}",
+        says(&o)
+    );
+    let o = offline(&["run", "fragile.job.yaml", "--from-stage", "3"]);
+    assert!(
+        !o.status.success() && says(&o).contains("no stage 3"),
+        "{}",
+        says(&o)
+    );
+    let (s, _) = call(&a, &key, "GET", "/v1/pipelines/theirs/portable", "");
+    assert_eq!(s, 404, "another client's pipeline cannot be downloaded");
 
     // A key is not sent in the clear to another machine.
     let o = Command::new(CLI)

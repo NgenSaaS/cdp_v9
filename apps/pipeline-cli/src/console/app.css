@@ -105,3 +105,4 @@ svg.graph text.s{fill:var(--mute);font-size:11px}
   .top{padding:10px 14px}
 }
 @media (prefers-reduced-motion: reduce){.side{transition:none}}
+.msg.info{white-space:pre-wrap}

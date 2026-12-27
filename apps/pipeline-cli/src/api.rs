@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 258] = [
+pub const ROUTES: [Route; 260] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -177,6 +177,19 @@ pub const ROUTES: [Route; 258] = [
         Some("job.resume"),
     ),
     route("get", "/v1/job-runs/{id}", Permission::Read, None),
+    // Portable downloads (E36-30): connections filled in, secrets as references only.
+    route(
+        "get",
+        "/v1/pipelines/{name}/portable",
+        Permission::Read,
+        Some("pipeline.download"),
+    ),
+    route(
+        "get",
+        "/v1/jobs/{name}/portable",
+        Permission::Read,
+        Some("job.download"),
+    ),
     route(
         "post",
         "/v1/job-runs/{id}/{action}",
@@ -1601,6 +1614,8 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/jobs/{name}/pause", post(pause_job))
         .route("/v1/jobs/{name}/resume", post(resume_job))
         .route("/v1/job-runs/{id}", get(get_job_run))
+        .route("/v1/pipelines/{name}/portable", get(portable_pipeline))
+        .route("/v1/jobs/{name}/portable", get(portable_job))
         .route("/v1/job-runs/{id}/{action}", post(job_run_action))
         .route("/v1/accounts/adopt", post(adopt_accounts))
         .route("/v1/accounts/{id}", get(get_account))
@@ -2684,6 +2699,74 @@ fn kettle_as_job(
         pipelines,
         json!({ "name": name, "stages": stages, "schedule": schedule }),
     )
+}
+
+/// A pipeline's current version with each `ref` replaced by the connection it names, in the
+/// client's own workspace. Its secrets stay references.
+fn portable_document(
+    c: &mut Control,
+    ws: &str,
+    name: &str,
+) -> Result<(String, i32, String), Vec<Diagnostic>> {
+    let key = control::pipeline_key(ws, name);
+    let row = c.pipeline(&key).map_err(|e| vec![e])?;
+    let version = c.version(&key, row.version).map_err(|e| vec![e])?;
+    let yaml = crate::refs::expand(c, ws, &version.yaml)?;
+    Ok((yaml, row.version, row.hash))
+}
+
+/// A pipeline to run on a machine of the client's own with `pipeline-cli run <file>`.
+async fn portable_pipeline(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let file = format!("{name}.yaml");
+    let (yaml, version, hash) =
+        with_control_many(&state, move |c| portable_document(c, &ws, &name)).await?;
+    let secrets = crate::bundle::secret_references(&yaml);
+    let text = format!(
+        "# A Zorvek pipeline, version {version}: run it with `pipeline-cli run {file}`.\n# Secrets are references, read on the machine that runs it: {}.\n{yaml}",
+        if secrets.is_empty() {
+            "none".to_owned()
+        } else {
+            secrets.join(", ")
+        }
+    );
+    Ok(ok(
+        json!({ "file": file, "version": version, "hash": hash, "secrets": secrets, "yaml": text }),
+    ))
+}
+
+/// A whole job as one file: its stages and each pipeline's portable document.
+async fn portable_job(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let job_name = name.clone();
+    let bundle = with_control_many(&state, move |c| {
+        let job = c.job_def(&ws, &job_name).map_err(|e| vec![e])?;
+        let stages: Vec<Vec<String>> =
+            serde_json::from_value(job["stages"].clone()).unwrap_or_default();
+        let mut pipelines = std::collections::BTreeMap::new();
+        for p in stages.iter().flatten() {
+            pipelines.insert(p.clone(), portable_document(c, &ws, p)?.0);
+        }
+        Ok(crate::bundle::JobBundle {
+            name: job_name,
+            stages,
+            pipelines,
+        })
+    })
+    .await?;
+    let text = crate::bundle::write(&bundle)?;
+    let secrets = crate::bundle::secret_references(&text);
+    Ok(ok(
+        json!({ "file": format!("{name}.job.yaml"), "secrets": secrets, "yaml": text, "pipelines": bundle.pipelines.len() }),
+    ))
 }
 
 /// The most files one conversion takes.

@@ -33,7 +33,29 @@ The program refuses a plain `http` address unless it is this machine, so a key n
 | `remote run-job <job> [--from-stage n] [--wait]` | Starts a job; with `--wait`, follows each stage and exits with 1 if it fails |
 | `remote resume-job <job run> [--wait]` | Starts a failed job run again from the stage that failed |
 
+| `remote download <pipeline> [--out file]` | Saves the pipeline to run on a machine of your own (see below) |
+| `remote download-job <job> [--out file]` | Saves a whole job as one file |
+
 `--json` prints the platform's JSON answer instead of text, for scripts.
+
+## Running on a machine of your own (portable pipelines and jobs)
+
+A downloaded pipeline is its current version with each connection filled in. It holds no password: every secret stays a `secret://` reference, and the download says which ones. On the machine that runs it, make each one readable:
+
+- `secret://env/NAME`: set the environment variable `NAME`;
+- `secret://vault/...`: give the machine `VAULT_ADDR` and a read-only token for that path.
+
+Then, with only the `pipeline-cli` program and the file:
+
+```
+pipeline-cli validate orders.yaml
+pipeline-cli dry-run orders.yaml
+pipeline-cli run orders.yaml
+```
+
+A downloaded job is one file holding its stages and every pipeline. `pipeline-cli run nightly-load.job.yaml` runs the stages in order (the pipelines of a stage one after another), stops at the first failure, and says how to start again from that stage with `--from-stage N`.
+
+A run on your own machine reports nothing to the platform: no run history, logs, set-aside rows or lineage appear in the console, and a schedule is yours to set (cron, Task Scheduler, an orchestrator). For runs in your own network that do report back, use an agent (console, Where it runs). The console's pipeline and job pages have the same **Download portable** button.
 
 ## In a scheduler of your own
 

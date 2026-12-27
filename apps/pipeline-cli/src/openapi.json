@@ -9053,6 +9053,32 @@
           }
         }
       }
+    },
+    "/v1/pipelines/{name}/portable": {
+      "get": {
+        "summary": "The pipeline's current version to run on a machine of the client's own with `pipeline-cli run`: each connection filled in, secrets as secret:// references only (audited)",
+        "responses": {
+          "200": {
+            "description": "{file, version, hash, secrets, yaml}"
+          },
+          "404": {
+            "description": "No such pipeline in this client"
+          }
+        }
+      }
+    },
+    "/v1/jobs/{name}/portable": {
+      "get": {
+        "summary": "The whole job as one file (kind: JobBundle): its stages and each pipeline's portable document; `pipeline-cli run` runs it stage by stage (audited)",
+        "responses": {
+          "200": {
+            "description": "{file, secrets, pipelines, yaml}"
+          },
+          "404": {
+            "description": "No such job in this client"
+          }
+        }
+      }
     }
   },
   "components": {

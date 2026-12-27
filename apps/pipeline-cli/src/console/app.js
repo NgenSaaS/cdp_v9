@@ -633,6 +633,13 @@ function importCard() {
     h('div', { class: 'row' }, field('Kind', kind), field('Files', files), field('Time zone of the old schedules', tz), h('div', { style: 'flex:0 0 auto' }, convert)), out);
 }
 
+// What to do with a downloaded pipeline or job.
+function portableNote(got) {
+  return msg('info', 'Saved ' + got.file + '. Run it on your own machine with: pipeline-cli run ' + got.file + (got.pipelines ? ' (add --from-stage N to start at a later stage)' : '') + '.\n' +
+    (got.secrets.length ? 'The file holds no passwords. That machine must be able to read: ' + got.secrets.join(', ') + ' (environment variables for secret://env/…, a vault token for secret://vault/…).' : 'It uses no secrets.') +
+    '\nA run there reports nothing back to Zorvek; for run history here, use an agent (Where it runs).');
+}
+
 // --- Jobs ----------------------------------------------------------------------------------------------
 
 const JOB_STATE = { running: ['info', 'Running'], succeeded: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['mut', 'Cancelled'] };
@@ -666,6 +673,7 @@ async function jobScreen(name) {
     page(job.name, (job.description ? job.description + ' · ' : '') + job.stages.length + ' stage' + (job.stages.length === 1 ? '' : 's') + ' · ' + (job.schedule ? job.schedule.cron + ' ' + job.schedule.timezone + (job.schedule.enabled ? ', next ' + when(job.schedule.next_fire_at) : ', paused') : 'started by hand'),
       can('operator') && !running ? button('Run now', async () => { const r = await post(ws('/v1/jobs/' + enc + '/runs'), {}); location.hash = '#/job-runs/' + r.id; }, { primary: true, out }) : null,
       can('operator') && job.schedule ? button(job.schedule.enabled ? 'Pause schedule' : 'Resume schedule', async () => { await post(ws('/v1/jobs/' + enc + (job.schedule.enabled ? '/pause' : '/resume'))); route(); }, { out }) : null,
+      button('Download portable', async () => { const got = await get(ws('/v1/jobs/' + enc + '/portable')); download(got.file, got.yaml, 'application/yaml'); out.replaceChildren(portableNote(got)); }, { out }),
       can('engineer') ? h('a', { class: 'b', href: '#/jobs/' + enc + '/edit', style: 'text-decoration:none;display:inline-flex;align-items:center' }, 'Edit') : null),
     out,
     card('Steps', h('div', { class: 'acts', style: 'align-items:stretch' }, job.stages.flatMap((st, i) => [
@@ -796,7 +804,8 @@ async function pipelineScreen(name) {
   try { const graph = await get(ws('/v1/pipelines/' + enc + '/lineage')); lineage = graph.edges.length ? lineageGraph(name, graph) : note('Lineage appears after the pipeline has run.'); } catch (e) { lineage = msg('err', e.message); }
   const vs = p.versions || [];
   view.replaceChildren(
-    page(p.name, endText(summary.from) + ' → ' + endText(summary.to) + ' · ' + (summary.mode || '') + ' · v' + p.version, operator ? runNow : null, operator ? flip : null),
+    page(p.name, endText(summary.from) + ' → ' + endText(summary.to) + ' · ' + (summary.mode || '') + ' · v' + p.version, operator ? runNow : null, operator ? flip : null,
+      button('Download portable', async () => { const got = await get(ws('/v1/pipelines/' + enc + '/portable')); download(got.file, got.yaml, 'application/yaml'); out.replaceChildren(portableNote(got)); }, { out })),
     out,
     h('div', { class: 'g2' },
       card('About', table(['', ''], [
