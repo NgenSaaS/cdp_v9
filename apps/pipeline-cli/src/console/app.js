@@ -123,12 +123,23 @@ const select = (options, value, attrs) => h('select', Object.assign({ class: 'in
   const [v, l] = Array.isArray(o) ? o : [o, o];
   return h('option', { value: v, selected: v === value ? true : null }, l);
 }));
+// A column whose every filled cell is a plain number (1,204 · 97.8% · 24.1M) is right-aligned,
+// header included, so figures line up for comparison.
+const NUMERIC = /^[-+]?\d[\d,. \u00a0\u202f]*(%|[kMB])?$/;
+function numericColumns(rows) {
+  const width = Math.max(0, ...rows.map((r) => (Array.isArray(r) ? r : r.cells).length));
+  return Array.from({ length: width }, (_, i) => {
+    const vals = rows.map((r) => (Array.isArray(r) ? r : r.cells)[i]).filter((c) => c != null && c !== '' && c !== false);
+    return vals.length > 0 && vals.every((c) => (typeof c === 'number' || typeof c === 'string') && NUMERIC.test(String(c).trim()));
+  });
+}
 function table(headers, rows, onclick) {
   if (!rows.length) return null;
-  const t = h('table', { class: 't' }, headers.some(Boolean) ? h('thead', {}, h('tr', {}, headers.map((x) => h('th', { scope: 'col' }, x)))) : null,
+  const num = numericColumns(rows);
+  const t = h('table', { class: 't' }, headers.some(Boolean) ? h('thead', {}, h('tr', {}, headers.map((x, i) => h('th', { scope: 'col', class: num[i] ? 'num' : null }, x)))) : null,
     h('tbody', {}, rows.map((r) => {
       const cells = Array.isArray(r) ? r : r.cells;
-      const tr = h('tr', onclick ? { class: 'click' + (r.selected ? ' sel' : '') } : {}, cells.map((c) => h('td', {}, c)));
+      const tr = h('tr', onclick ? { class: 'click' + (r.selected ? ' sel' : '') } : {}, cells.map((c, i) => h('td', { class: num[i] ? 'num' : null }, c)));
       if (onclick) {
         tr.tabIndex = 0;
         tr.addEventListener('click', (e) => { if (!e.target.closest('button,a,input,select')) onclick(r); });

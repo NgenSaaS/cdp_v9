@@ -64,7 +64,7 @@ The fonts are latin subsets of variable fonts under the SIL Open Font License (`
   - component rules in `app.css`, which use only those properties.
 - **Applying a look.** The page sets the colour properties on `<html>`, plus `data-mode`, `data-menu`, `data-density`, `data-corners` and `data-font`. It keeps the last look in the browser, so the next visit paints in it at once.
 - **High contrast.** With the operating system's "increase contrast" setting (`prefers-contrast: more`), quiet text and lines take their stronger shades.
-- **Numbers.** All figures use tabular (fixed-width) digits.
+- **Numbers.** All figures use tabular (fixed-width) digits. A table column whose every filled cell is a plain number is right-aligned, header included.
 
 ## Tests
 

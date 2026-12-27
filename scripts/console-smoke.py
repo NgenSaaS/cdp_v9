@@ -112,6 +112,8 @@ def main():
         check(page.locator("text=smoke-orders").count() >= 1, "overview: the run is listed")
         open_page("runs", "Runs")
         check(page.locator("tr:has-text('smoke-orders') >> text=Zorvek cloud").count() == 1, "runs: where it ran is shown")
+        rows_head = page.locator("th:text-is('Rows')").first
+        check("num" in (rows_head.get_attribute("class") or "") and page.evaluate("getComputedStyle(document.querySelector('th.num')).textAlign") == "right", "runs: the Rows column is right-aligned for comparison")
         page.click("tr:has-text('smoke-orders')")
         page.wait_for_selector("h1:has-text('smoke-orders')")
         check(page.locator(".log").count() == 1 and page.locator("text=price_positive").count() == 1, "run page: log and quality rule")
