@@ -577,6 +577,7 @@ fn run_stream_poller(db: &ControlDb) {
 ///
 /// # Errors
 /// Returns a control-database or schedule diagnostic.
+#[allow(clippy::too_many_lines)] // one loop: every periodic duty of the scheduler, in turn
 pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<usize, Diagnostic> {
     let mut control = db.connect()?;
     let mut queued = 0;
@@ -601,6 +602,23 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
             }
         }
         queued += tick.queued.len();
+        // Jobs (E36-28): start the ones whose schedule is due, and move running ones on.
+        match control.fire_due_jobs(Utc::now()) {
+            Ok(fired) => {
+                for (workspace, job, run) in fired {
+                    match run {
+                        Some(run) => eprintln!("started job {workspace}/{job} (job run {run})"),
+                        None => eprintln!(
+                            "job {workspace}/{job} was due but is still running; this fire time is skipped"
+                        ),
+                    }
+                }
+            }
+            Err(error) => eprintln!("warning: could not start due jobs: {error}"),
+        }
+        if let Err(error) = control.advance_jobs() {
+            eprintln!("warning: could not move jobs on: {error}");
+        }
         match control.snapshot_due_quality() {
             Ok(done) => {
                 for (workspace, source) in done {

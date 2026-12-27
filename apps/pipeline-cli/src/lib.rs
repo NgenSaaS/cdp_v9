@@ -1237,6 +1237,28 @@ pub(crate) fn config_string(
         )
         .map(|value| value.expose_for_connector().to_owned())
 }
+/// A job name from a Kettle job file's name: lower case, other characters as `-`, at most 64.
+#[must_use]
+pub fn kettle_job_name(stem: &str) -> String {
+    let mut name: String = stem
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    name = name.trim_matches('-').chars().take(64).collect();
+    if name.is_empty() {
+        "imported-job".into()
+    } else {
+        name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     fn scratch_csv(name: &str, body: &str) -> std::path::PathBuf {

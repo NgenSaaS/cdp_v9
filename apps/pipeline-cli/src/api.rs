@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 248] = [
+pub const ROUTES: [Route; 258] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -142,6 +142,47 @@ pub const ROUTES: [Route; 248] = [
     route("get", "/v1/platform/settings", Permission::Accounts, None),
     // Kettle and Talend files turned into pipeline documents in the browser; nothing is registered.
     route("post", "/v1/convert", Permission::Register, None),
+    // Jobs (E36-28): a client's pipelines in stages, run as one unit.
+    route("get", "/v1/jobs", Permission::Read, None),
+    route("get", "/v1/jobs/{name}", Permission::Read, None),
+    route(
+        "put",
+        "/v1/jobs/{name}",
+        Permission::Register,
+        Some("job.save"),
+    ),
+    route(
+        "delete",
+        "/v1/jobs/{name}",
+        Permission::Register,
+        Some("job.delete"),
+    ),
+    route(
+        "post",
+        "/v1/jobs/{name}/runs",
+        Permission::Operate,
+        Some("job.run"),
+    ),
+    route("get", "/v1/jobs/{name}/runs", Permission::Read, None),
+    route(
+        "post",
+        "/v1/jobs/{name}/pause",
+        Permission::Operate,
+        Some("job.pause"),
+    ),
+    route(
+        "post",
+        "/v1/jobs/{name}/resume",
+        Permission::Operate,
+        Some("job.resume"),
+    ),
+    route("get", "/v1/job-runs/{id}", Permission::Read, None),
+    route(
+        "post",
+        "/v1/job-runs/{id}/{action}",
+        Permission::Operate,
+        Some("job.run_action"),
+    ),
     route(
         "post",
         "/v1/accounts",
@@ -1114,8 +1155,10 @@ impl From<Vec<Diagnostic>> for ApiError {
 pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
     let first = diagnostics.iter().find(|d| d.is_error());
     match first.map(|d| d.code.as_str()) {
-        Some("PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404") => StatusCode::NOT_FOUND,
-        Some("PLAT-CTL-004" | "PLAT-ACCT-003") => StatusCode::CONFLICT,
+        Some("PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404" | "PLAT-JOB-404") => {
+            StatusCode::NOT_FOUND
+        }
+        Some("PLAT-CTL-004" | "PLAT-ACCT-003" | "PLAT-JOB-002") => StatusCode::CONFLICT,
         Some("PLAT-CTL-001" | "PLAT-API-503") => StatusCode::SERVICE_UNAVAILABLE,
         Some("PLAT-SECRET-011") => StatusCode::NOT_IMPLEMENTED,
         Some("PLAT-SECRET-012") => StatusCode::BAD_GATEWAY,
@@ -1549,6 +1592,16 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/fleet", get(fleet))
         .route("/v1/platform/settings", get(platform_settings))
         .route("/v1/convert", post(convert_files))
+        .route("/v1/jobs", get(list_jobs))
+        .route(
+            "/v1/jobs/{name}",
+            get(get_job).put(save_job).delete(delete_job),
+        )
+        .route("/v1/jobs/{name}/runs", post(start_job).get(list_job_runs))
+        .route("/v1/jobs/{name}/pause", post(pause_job))
+        .route("/v1/jobs/{name}/resume", post(resume_job))
+        .route("/v1/job-runs/{id}", get(get_job_run))
+        .route("/v1/job-runs/{id}/{action}", post(job_run_action))
         .route("/v1/accounts/adopt", post(adopt_accounts))
         .route("/v1/accounts/{id}", get(get_account))
         .route("/v1/accounts/{id}/suspend", post(suspend_account))
@@ -2407,6 +2460,232 @@ async fn platform_settings(State(state): State<Shared>) -> ApiResult {
     })))
 }
 
+// --- Jobs (E36-28) ------------------------------------------------------------------------------
+
+async fn list_jobs(State(state): State<Shared>, Query(scope): Query<Scope>) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    Ok(ok(Value::Array(
+        with_control(&state, move |c| c.job_defs(&ws)).await?,
+    )))
+}
+
+async fn get_job(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    Ok(ok(
+        with_control(&state, move |c| c.job_def(&ws, &name)).await?
+    ))
+}
+
+/// Creates or replaces a job: `{description, stages: [["a"], ["b", "c"], ["d"]], schedule: {cron, timezone}}`.
+async fn save_job(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-JOB-001")?;
+    let spec = control::job_defs::JobSpec::parse(&document)?;
+    let ws = workspace(scope.workspace);
+    let by = principal.subject;
+    Ok(ok(with_control(&state, move |c| {
+        c.save_job(&ws, &name, &spec, &by)
+    })
+    .await?))
+}
+
+async fn delete_job(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    with_control(&state, move |c| c.delete_job(&ws, &name)).await?;
+    Ok(ok(json!({ "deleted": true })))
+}
+
+/// Starts a job; `{"from_stage": n}` (counted from 0) starts it part-way.
+async fn start_job(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+    body: String,
+) -> ApiResult {
+    let from = if body.trim().is_empty() {
+        0
+    } else {
+        body_json(&body, "PLAT-JOB-001")?["from_stage"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0)
+    };
+    let ws = workspace(scope.workspace);
+    let by = principal.subject;
+    Ok(ok(with_control(&state, move |c| {
+        c.start_job(&ws, &name, from, "trigger", &by)
+    })
+    .await?))
+}
+
+async fn list_job_runs(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    Ok(ok(Value::Array(
+        with_control(&state, move |c| c.job_runs(&ws, &name, 50)).await?,
+    )))
+}
+
+async fn pause_job(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.set_job_enabled(&ws, &name, false)
+    })
+    .await?))
+}
+
+async fn resume_job(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    Ok(ok(with_control(&state, move |c| {
+        c.set_job_enabled(&ws, &name, true)
+    })
+    .await?))
+}
+
+async fn get_job_run(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    Ok(ok(with_control(&state, move |c| c.job_run(&ws, id)).await?))
+}
+
+/// `cancel` stops a running job run; `resume` starts a failed one again from its failed stage.
+async fn job_run_action(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+    Path((id, action)): Path<(i64, String)>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let by = principal.subject;
+    Ok(ok(with_control(&state, move |c| match action.as_str() {
+        "cancel" => c.cancel_job_run(&ws, id),
+        "resume" => c.resume_job_run(&ws, id, &by),
+        _ => Err(
+            Diagnostic::invalid("action", "the action is cancel or resume")
+                .with_code("PLAT-JOB-001"),
+        ),
+    })
+    .await?))
+}
+
+/// A Kettle job (`.kjb`) converts to pipelines whose `schedule.depends_on` gives their order.
+/// That order becomes a job (E36-28): stages in dependency order, the job's schedule taken from
+/// the pipelines', and each pipeline's own schedule removed so it runs only as part of the job.
+/// Pipelines with no dependencies between them are returned as they are, with no job.
+fn kettle_as_job(
+    converted: Vec<(String, String, String)>,
+    name: Option<String>,
+) -> (Vec<Value>, Value) {
+    let docs: Vec<(String, String, String, Option<serde_yaml_ng::Value>)> = converted
+        .into_iter()
+        .map(|(n, f, y)| {
+            let doc = serde_yaml_ng::from_str(&y).ok();
+            (n, f, y, doc)
+        })
+        .collect();
+    let deps = |doc: &Option<serde_yaml_ng::Value>| -> Vec<String> {
+        doc.as_ref()
+            .and_then(|d| {
+                d.get("spec")?
+                    .get("schedule")?
+                    .get("depends_on")?
+                    .as_sequence()
+                    .cloned()
+            })
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    };
+    let plain = |docs: &[(String, String, String, Option<serde_yaml_ng::Value>)]| {
+        docs.iter()
+            .map(|(n, f, y, _)| json!({"name": n, "file": f, "yaml": y}))
+            .collect::<Vec<_>>()
+    };
+    let names: Vec<String> = docs.iter().map(|d| d.0.clone()).collect();
+    if name.is_none() || !docs.iter().any(|d| !deps(&d.3).is_empty()) {
+        return (plain(&docs), Value::Null);
+    }
+    // Layer by dependency: a pipeline goes in the first stage after every pipeline it needs.
+    let mut stage_of: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for _ in 0..=docs.len() {
+        for d in &docs {
+            let needs: Vec<String> = deps(&d.3)
+                .into_iter()
+                .filter(|x| names.contains(x))
+                .collect();
+            if needs.iter().all(|x| stage_of.contains_key(x)) {
+                let at = needs.iter().map(|x| stage_of[x] + 1).max().unwrap_or(0);
+                stage_of.insert(d.0.clone(), at);
+            }
+        }
+    }
+    if stage_of.len() != docs.len() {
+        return (plain(&docs), Value::Null); // a cycle: leave it to the person
+    }
+    let count = stage_of.values().max().map_or(0, |m| m + 1);
+    let mut stages = vec![Vec::new(); count];
+    for d in &docs {
+        stages[stage_of[&d.0]].push(d.0.clone());
+    }
+    let mut schedule = Value::Null;
+    let pipelines = docs
+        .iter()
+        .map(|(n, f, y, doc)| {
+            let Some(mut doc) = doc.clone() else {
+                return json!({"name": n, "file": f, "yaml": y});
+            };
+            if let Some(spec) = doc.get_mut("spec").and_then(serde_yaml_ng::Value::as_mapping_mut) {
+                if let Some(sc) = spec.remove("schedule")
+                    && schedule.is_null()
+                {
+                    schedule = json!({
+                        "cron": sc.get("cron").and_then(serde_yaml_ng::Value::as_str),
+                        "timezone": sc.get("timezone").and_then(serde_yaml_ng::Value::as_str).unwrap_or("UTC"),
+                    });
+                }
+                if spec.get("lifecycle").and_then(serde_yaml_ng::Value::as_str) == Some("scheduled") {
+                    spec.insert("lifecycle".into(), "one_time".into());
+                }
+            }
+            let yaml = serde_yaml_ng::to_string(&doc).unwrap_or_else(|_| y.clone());
+            json!({"name": n, "file": f, "yaml": yaml})
+        })
+        .collect();
+    (
+        pipelines,
+        json!({ "name": name, "stages": stages, "schedule": schedule }),
+    )
+}
+
 /// The most files one conversion takes.
 const MAX_CONVERT_FILES: usize = 50;
 
@@ -2444,9 +2723,19 @@ async fn convert_files(body: String) -> ApiResult {
                 .into_iter()
                 .map(|(name, text)| kettle::Input { path: name.into(), text })
                 .collect();
+            let job_name = inputs
+                .iter()
+                .find(|i| i.path.extension().is_some_and(|e| e == "kjb"))
+                .and_then(|i| i.path.file_stem())
+                .map(|stem| crate::kettle_job_name(&stem.to_string_lossy()));
             let done = crate::kettle::convert_inputs(&inputs, &kettle::Options { timezone });
+            let (pipelines, job) = kettle_as_job(
+                done.pipelines.iter().map(|p| (p.name.clone(), p.file.clone(), p.yaml.clone())).collect(),
+                job_name,
+            );
             Ok(json!({
-                "pipelines": done.pipelines.iter().map(|p| json!({"name": p.name, "file": p.file, "yaml": p.yaml})).collect::<Vec<_>>(),
+                "pipelines": pipelines,
+                "job": job,
                 "notes": done.findings.iter().map(|f| json!({
                     "file": f.file, "pipeline": f.pipeline, "step": f.step,
                     "severity": format!("{:?}", f.severity).to_lowercase(), "message": f.message,

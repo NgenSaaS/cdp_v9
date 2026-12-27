@@ -385,6 +385,13 @@ impl Control {
                 .map_err(|e| db_error("complete", &e))?,
         };
         tx.commit().map_err(|e| db_error("complete", &e))?;
+        // A run that belongs to a job moves the job on at once (E36-28). If that fails, the
+        // scheduler's next tick does it, so the run's own outcome stands either way.
+        if changed == 1
+            && let Ok(Some(run)) = self.job_run_of(job.id)
+        {
+            let _ = self.advance_job_run(run);
+        }
         Ok(changed == 1)
     }
 

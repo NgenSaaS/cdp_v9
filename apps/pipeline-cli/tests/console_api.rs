@@ -313,6 +313,49 @@ fn the_console_pages_read_what_they_show() {
         1,
         "converting registers nothing"
     );
+    // A Kettle job (.kjb) becomes a job: stages in the order of its transformations, its
+    // schedule, and pipelines without schedules of their own (E36-28).
+    let estate = |n: &str| {
+        std::fs::read_to_string(format!(
+            "{}/../../crates/kettle/tests/fixtures/estate/{n}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    };
+    let files: Vec<Value> = [
+        "nightly.kjb",
+        "customers.ktr",
+        "daily_sales.ktr",
+        "load_orders.ktr",
+        "legacy_scoring.ktr",
+    ]
+    .iter()
+    .map(|n| json!({"name": n, "text": estate(n)}))
+    .collect();
+    let (s, done) = call(
+        &a,
+        &key,
+        "POST",
+        "/v1/convert",
+        Some(&json!({"kind": "kettle", "files": files}).to_string()),
+    );
+    assert_eq!(s, 200, "{done}");
+    assert_eq!(done["job"]["name"], "nightly", "{done}");
+    assert_eq!(done["job"]["schedule"]["cron"], "30 2 * * *", "{done}");
+    let stages = done["job"]["stages"].as_array().unwrap();
+    assert!(stages.len() >= 2, "{done}");
+    assert!(
+        stages
+            .last()
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .contains(&json!("daily-sales")),
+        "{done}"
+    );
+    for p in done["pipelines"].as_array().unwrap() {
+        assert!(!p["yaml"].as_str().unwrap().contains("schedule:"), "{p}");
+    }
     let (s, done) = call(
         &a,
         &key,
