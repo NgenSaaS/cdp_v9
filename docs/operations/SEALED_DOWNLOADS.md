@@ -12,7 +12,7 @@ On the machine:
 pipeline-cli machine init --out machine.key
 ```
 
-This writes the machine's private key to `machine.key`. The file can be read by its owner only, and an existing file is never replaced. The command then prints the public key, `zvk1:…`. The private key never leaves the machine: do not copy it.
+This writes the machine's private key to `machine.key`. On Linux and macOS only the file's owner can read it. On Windows it gets the folder's usual permissions, so keep it in a folder only the run account can read. An existing file is never replaced. The command then prints the public key, `zvk1:…`. The private key never leaves the machine: do not copy it.
 
 An **admin** of the client then adds the public key in one of two ways:
 - the console: **Where it runs → Machines for sealed files → Add machine**;
