@@ -150,6 +150,7 @@ pub fn plan_yaml_with(input: &str, parameters: &RunParameters) -> Result<Planned
 
 pub mod agent;
 pub mod api;
+pub mod appearance;
 pub mod audience_delivery;
 pub mod auth;
 pub mod bundle;

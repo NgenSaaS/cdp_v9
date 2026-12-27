@@ -34,9 +34,11 @@ The menu is the storyboard's (the Zorvek 1.0 mockup). A person works in one clie
 | Operate | Data quality | The rules in this client's pipelines: rows checked and failing, rows set aside (masked), rules failing now, pass rate per rule; source column changes to review | `/v1/quality/results`, `/v1/quality/failed`, `/v1/schema-changes` |
 | Govern | Approvals and requests | Backfills and exports waiting for a second person; requests from the people the data is about; how long each kind of data is kept | `/v1/approvals`, `/v1/subject-requests`, `/v1/retention` |
 | Govern | Team and API keys | Who you are signed in as and the roles; the client's API keys (shown once, with expiry); configuration as code (export, preview, apply) | `/v1/me`, `/v1/accounts/{id}/keys`, `/v1/config/…` |
+| Govern | Appearance | The client's look: one of five themes, a font, an accent colour, the menu style, density and corners; a preview as you choose; settings the platform locks are shown but cannot change. See [THEMING.md](THEMING.md) | `/v1/appearance` |
 | Platform | Clients | Every client with pipelines, runs in 24 hours, runs at once, agents and state; create, open, suspend, resume, archive | `/v1/accounts` (with `usage`) |
 | Platform | Workers and agents | Cloud workers (known by the runs they took in the last 7 days), every client's agents, the queue and the failed share | `GET /v1/fleet` |
 | Platform | Platform settings | Health, the secret manager, sign-in, alerts and approval settings (by presence: no secret is shown), and the audit trail | `GET /v1/platform/settings`, `/readyz`, `/v1/audit` |
+| Platform | Appearance | The admin console's own look; the look every client starts with; which settings clients may not change | `/v1/appearance?workspace=default` |
 
 The customer-profile pages of earlier versions (Customer Explorer, Identity Resolution, Customer Attributes, Traits, Groups, Vector Sync, Segments, Audiences, Exports, Erasures, Data Contracts) are not in the console. Their API routes are unchanged.
 

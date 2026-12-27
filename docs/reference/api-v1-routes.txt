@@ -24,6 +24,7 @@ GET /v1/accounts/{id}/keys
 GET /v1/activity
 GET /v1/agents
 GET /v1/agents/enrolments
+GET /v1/appearance
 GET /v1/approvals
 GET /v1/audiences
 GET /v1/audiences/{name}
@@ -236,6 +237,7 @@ POST /v1/traits/{name}/preview
 POST /v1/validate
 POST /v1/write-keys
 PUT /v1/accounts/{id}/limits
+PUT /v1/appearance
 PUT /v1/audiences/{name}
 PUT /v1/customers/model/attributes/{name}
 PUT /v1/customers/{id}

@@ -1,0 +1,1716 @@
+{
+ "$description": "Zorvek console themes (E36-32), in the Design Tokens Community Group format 2025.10: each theme is a group of colour tokens; console-only settings are under $extensions.",
+ "zorvek": {
+  "themes": {
+   "graphite": {
+    "$type": "color",
+    "$extensions": {
+     "com.zorvek.theme": {
+      "name": "Graphite",
+      "mode": "light",
+      "font": "inter",
+      "menu": "side-dark",
+      "about": "Neutral greys with a teal accent. The default: calm for long sessions.",
+      "accents": [
+       "#0a7766",
+       "#1d5bd8",
+       "#3d3fb0",
+       "#b0372b",
+       "#8a5a00"
+      ]
+     }
+    },
+    "bg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9569,
+       0.9608,
+       0.9686
+      ],
+      "hex": "#f4f5f7"
+     }
+    },
+    "surface": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "hex": "#ffffff"
+     }
+    },
+    "surface2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9686,
+       0.9725,
+       0.9804
+      ],
+      "hex": "#f7f8fa"
+     }
+    },
+    "border": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8745,
+       0.8902,
+       0.9098
+      ],
+      "hex": "#dfe3e8"
+     }
+    },
+    "borderStrong": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.498,
+       0.5373,
+       0.5961
+      ],
+      "hex": "#7f8998"
+     }
+    },
+    "text": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0549,
+       0.0667,
+       0.0863
+      ],
+      "hex": "#0e1116"
+     }
+    },
+    "text2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1647,
+       0.1922,
+       0.2314
+      ],
+      "hex": "#2a313b"
+     }
+    },
+    "muted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.3294,
+       0.3686,
+       0.4196
+      ],
+      "hex": "#545e6b"
+     }
+    },
+    "navBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0549,
+       0.0667,
+       0.0863
+      ],
+      "hex": "#0e1116"
+     }
+    },
+    "navText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.7882,
+       0.8196,
+       0.8588
+      ],
+      "hex": "#c9d1db"
+     }
+    },
+    "navMuted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.5451,
+       0.5843,
+       0.6392
+      ],
+      "hex": "#8b95a3"
+     }
+    },
+    "navHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1059,
+       0.1255,
+       0.1569
+      ],
+      "hex": "#1b2028"
+     }
+    },
+    "accent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0392,
+       0.4667,
+       0.4
+      ],
+      "hex": "#0a7766"
+     }
+    },
+    "accentHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0314,
+       0.3961,
+       0.3412
+      ],
+      "hex": "#086557"
+     }
+    },
+    "codeBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9686,
+       0.9725,
+       0.9804
+      ],
+      "hex": "#f7f8fa"
+     }
+    },
+    "logBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0549,
+       0.0667,
+       0.0863
+      ],
+      "hex": "#0e1116"
+     }
+    },
+    "logText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8902,
+       0.9059,
+       0.9255
+      ],
+      "hex": "#e3e7ec"
+     }
+    },
+    "onAccent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "hex": "#ffffff"
+     }
+    },
+    "focus": {
+     "$value": "{zorvek.themes.graphite.accent}"
+    },
+    "okBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8902,
+       0.9608,
+       0.9176
+      ],
+      "hex": "#e3f5ea"
+     }
+    },
+    "okText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0588,
+       0.3529,
+       0.1804
+      ],
+      "hex": "#0f5a2e"
+     }
+    },
+    "warnBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9922,
+       0.9451,
+       0.8471
+      ],
+      "hex": "#fdf1d8"
+     }
+    },
+    "warnText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.4784,
+       0.2902,
+       0.0
+      ],
+      "hex": "#7a4a00"
+     }
+    },
+    "badBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9882,
+       0.898,
+       0.898
+      ],
+      "hex": "#fce5e5"
+     }
+    },
+    "badText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.5569,
+       0.1059,
+       0.1059
+      ],
+      "hex": "#8e1b1b"
+     }
+    },
+    "infoBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8824,
+       0.9333,
+       0.9843
+      ],
+      "hex": "#e1eefb"
+     }
+    },
+    "infoText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0431,
+       0.2902,
+       0.502
+      ],
+      "hex": "#0b4a80"
+     }
+    },
+    "planBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9255,
+       0.9098,
+       0.9843
+      ],
+      "hex": "#ece8fb"
+     }
+    },
+    "planText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.2941,
+       0.1647,
+       0.6
+      ],
+      "hex": "#4b2a99"
+     }
+    }
+   },
+   "polar": {
+    "$type": "color",
+    "$extensions": {
+     "com.zorvek.theme": {
+      "name": "Polar",
+      "mode": "light",
+      "font": "ibm-plex-sans",
+      "menu": "side-light",
+      "about": "Cool white and steel blue. Maximum clarity for dense tables.",
+      "accents": [
+       "#1d5bd8",
+       "#0a7766",
+       "#6a3fc4",
+       "#c2410c",
+       "#0e6e9e"
+      ]
+     }
+    },
+    "bg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.949,
+       0.9608,
+       0.9765
+      ],
+      "hex": "#f2f5f9"
+     }
+    },
+    "surface": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "hex": "#ffffff"
+     }
+    },
+    "surface2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9608,
+       0.9725,
+       0.9882
+      ],
+      "hex": "#f5f8fc"
+     }
+    },
+    "border": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.851,
+       0.8824,
+       0.9255
+      ],
+      "hex": "#d9e1ec"
+     }
+    },
+    "borderStrong": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.4627,
+       0.5255,
+       0.6275
+      ],
+      "hex": "#7686a0"
+     }
+    },
+    "text": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0392,
+       0.0863,
+       0.1569
+      ],
+      "hex": "#0a1628"
+     }
+    },
+    "text2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1412,
+       0.2039,
+       0.302
+      ],
+      "hex": "#24344d"
+     }
+    },
+    "muted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.3059,
+       0.3647,
+       0.4549
+      ],
+      "hex": "#4e5d74"
+     }
+    },
+    "navBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "hex": "#ffffff"
+     }
+    },
+    "navText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1412,
+       0.2039,
+       0.302
+      ],
+      "hex": "#24344d"
+     }
+    },
+    "navMuted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.3569,
+       0.4157,
+       0.502
+      ],
+      "hex": "#5b6a80"
+     }
+    },
+    "navHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9333,
+       0.9529,
+       0.9804
+      ],
+      "hex": "#eef3fa"
+     }
+    },
+    "accent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1137,
+       0.3569,
+       0.8471
+      ],
+      "hex": "#1d5bd8"
+     }
+    },
+    "accentHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0902,
+       0.2941,
+       0.7098
+      ],
+      "hex": "#174bb5"
+     }
+    },
+    "codeBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9608,
+       0.9725,
+       0.9882
+      ],
+      "hex": "#f5f8fc"
+     }
+    },
+    "logBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0392,
+       0.0863,
+       0.1569
+      ],
+      "hex": "#0a1628"
+     }
+    },
+    "logText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8667,
+       0.902,
+       0.949
+      ],
+      "hex": "#dde6f2"
+     }
+    },
+    "onAccent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "hex": "#ffffff"
+     }
+    },
+    "focus": {
+     "$value": "{zorvek.themes.polar.accent}"
+    },
+    "okBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8902,
+       0.9608,
+       0.9176
+      ],
+      "hex": "#e3f5ea"
+     }
+    },
+    "okText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0588,
+       0.3529,
+       0.1804
+      ],
+      "hex": "#0f5a2e"
+     }
+    },
+    "warnBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9922,
+       0.9451,
+       0.8471
+      ],
+      "hex": "#fdf1d8"
+     }
+    },
+    "warnText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.4784,
+       0.2902,
+       0.0
+      ],
+      "hex": "#7a4a00"
+     }
+    },
+    "badBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9882,
+       0.898,
+       0.898
+      ],
+      "hex": "#fce5e5"
+     }
+    },
+    "badText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.5569,
+       0.1059,
+       0.1059
+      ],
+      "hex": "#8e1b1b"
+     }
+    },
+    "infoBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8824,
+       0.9333,
+       0.9843
+      ],
+      "hex": "#e1eefb"
+     }
+    },
+    "infoText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0431,
+       0.2902,
+       0.502
+      ],
+      "hex": "#0b4a80"
+     }
+    },
+    "planBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9255,
+       0.9098,
+       0.9843
+      ],
+      "hex": "#ece8fb"
+     }
+    },
+    "planText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.2941,
+       0.1647,
+       0.6
+      ],
+      "hex": "#4b2a99"
+     }
+    }
+   },
+   "ledger": {
+    "$type": "color",
+    "$extensions": {
+     "com.zorvek.theme": {
+      "name": "Ledger",
+      "mode": "light",
+      "font": "source-sans-3",
+      "menu": "side-dark",
+      "about": "Warm paper neutrals, ink navigation, indigo accent. For finance and audit work.",
+      "accents": [
+       "#3d3fb0",
+       "#0a7766",
+       "#9b2335",
+       "#1d5bd8",
+       "#6b4e16"
+      ]
+     }
+    },
+    "bg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9647,
+       0.9608,
+       0.9451
+      ],
+      "hex": "#f6f5f1"
+     }
+    },
+    "surface": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       1.0,
+       1.0,
+       0.9961
+      ],
+      "hex": "#fffffe"
+     }
+    },
+    "surface2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9765,
+       0.9725,
+       0.9569
+      ],
+      "hex": "#f9f8f4"
+     }
+    },
+    "border": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8863,
+       0.8745,
+       0.8392
+      ],
+      "hex": "#e2dfd6"
+     }
+    },
+    "borderStrong": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.5294,
+       0.5098,
+       0.4471
+      ],
+      "hex": "#878272"
+     }
+    },
+    "text": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0902,
+       0.0824,
+       0.0588
+      ],
+      "hex": "#17150f"
+     }
+    },
+    "text2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.2118,
+       0.1961,
+       0.1647
+      ],
+      "hex": "#36322a"
+     }
+    },
+    "muted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.3608,
+       0.3412,
+       0.298
+      ],
+      "hex": "#5c574c"
+     }
+    },
+    "navBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1098,
+       0.102,
+       0.1412
+      ],
+      "hex": "#1c1a24"
+     }
+    },
+    "navText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8392,
+       0.8275,
+       0.8706
+      ],
+      "hex": "#d6d3de"
+     }
+    },
+    "navMuted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.6078,
+       0.5922,
+       0.6588
+      ],
+      "hex": "#9b97a8"
+     }
+    },
+    "navHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1647,
+       0.1529,
+       0.2
+      ],
+      "hex": "#2a2733"
+     }
+    },
+    "accent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.2392,
+       0.2471,
+       0.6902
+      ],
+      "hex": "#3d3fb0"
+     }
+    },
+    "accentHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1843,
+       0.1922,
+       0.5804
+      ],
+      "hex": "#2f3194"
+     }
+    },
+    "codeBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9765,
+       0.9725,
+       0.9569
+      ],
+      "hex": "#f9f8f4"
+     }
+    },
+    "logBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1098,
+       0.102,
+       0.1412
+      ],
+      "hex": "#1c1a24"
+     }
+    },
+    "logText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8941,
+       0.8824,
+       0.9176
+      ],
+      "hex": "#e4e1ea"
+     }
+    },
+    "onAccent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "hex": "#ffffff"
+     }
+    },
+    "focus": {
+     "$value": "{zorvek.themes.ledger.accent}"
+    },
+    "okBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8902,
+       0.9608,
+       0.9176
+      ],
+      "hex": "#e3f5ea"
+     }
+    },
+    "okText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0588,
+       0.3529,
+       0.1804
+      ],
+      "hex": "#0f5a2e"
+     }
+    },
+    "warnBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9922,
+       0.9451,
+       0.8471
+      ],
+      "hex": "#fdf1d8"
+     }
+    },
+    "warnText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.4784,
+       0.2902,
+       0.0
+      ],
+      "hex": "#7a4a00"
+     }
+    },
+    "badBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9882,
+       0.898,
+       0.898
+      ],
+      "hex": "#fce5e5"
+     }
+    },
+    "badText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.5569,
+       0.1059,
+       0.1059
+      ],
+      "hex": "#8e1b1b"
+     }
+    },
+    "infoBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8824,
+       0.9333,
+       0.9843
+      ],
+      "hex": "#e1eefb"
+     }
+    },
+    "infoText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0431,
+       0.2902,
+       0.502
+      ],
+      "hex": "#0b4a80"
+     }
+    },
+    "planBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9255,
+       0.9098,
+       0.9843
+      ],
+      "hex": "#ece8fb"
+     }
+    },
+    "planText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.2941,
+       0.1647,
+       0.6
+      ],
+      "hex": "#4b2a99"
+     }
+    }
+   },
+   "carbon-night": {
+    "$type": "color",
+    "$extensions": {
+     "com.zorvek.theme": {
+      "name": "Carbon Night",
+      "mode": "dark",
+      "font": "inter",
+      "menu": "side-dark",
+      "about": "Near-black slate with a mint accent. For operations rooms and night shifts.",
+      "accents": [
+       "#2cc6a4",
+       "#5b9bff",
+       "#a78bfa",
+       "#f2a93b",
+       "#ff7a7a"
+      ]
+     }
+    },
+    "bg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0431,
+       0.051,
+       0.0627
+      ],
+      "hex": "#0b0d10"
+     }
+    },
+    "surface": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0745,
+       0.0863,
+       0.1059
+      ],
+      "hex": "#13161b"
+     }
+    },
+    "surface2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.102,
+       0.1176,
+       0.1412
+      ],
+      "hex": "#1a1e24"
+     }
+    },
+    "border": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.149,
+       0.1686,
+       0.2
+      ],
+      "hex": "#262b33"
+     }
+    },
+    "borderStrong": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.3922,
+       0.4275,
+       0.4824
+      ],
+      "hex": "#646d7b"
+     }
+    },
+    "text": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9098,
+       0.9216,
+       0.9373
+      ],
+      "hex": "#e8ebef"
+     }
+    },
+    "text2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.7647,
+       0.7882,
+       0.8196
+      ],
+      "hex": "#c3c9d1"
+     }
+    },
+    "muted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.6039,
+       0.6392,
+       0.6824
+      ],
+      "hex": "#9aa3ae"
+     }
+    },
+    "navBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0314,
+       0.0353,
+       0.0431
+      ],
+      "hex": "#08090b"
+     }
+    },
+    "navText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.7647,
+       0.7882,
+       0.8196
+      ],
+      "hex": "#c3c9d1"
+     }
+    },
+    "navMuted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.5216,
+       0.5569,
+       0.6078
+      ],
+      "hex": "#858e9b"
+     }
+    },
+    "navHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0863,
+       0.102,
+       0.1216
+      ],
+      "hex": "#161a1f"
+     }
+    },
+    "accent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1725,
+       0.7765,
+       0.6431
+      ],
+      "hex": "#2cc6a4"
+     }
+    },
+    "accentHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.2941,
+       0.8392,
+       0.7176
+      ],
+      "hex": "#4bd6b7"
+     }
+    },
+    "codeBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0588,
+       0.0706,
+       0.0863
+      ],
+      "hex": "#0f1216"
+     }
+    },
+    "logBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0314,
+       0.0353,
+       0.0431
+      ],
+      "hex": "#08090b"
+     }
+    },
+    "logText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8392,
+       0.8627,
+       0.8902
+      ],
+      "hex": "#d6dce3"
+     }
+    },
+    "onAccent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0431,
+       0.0431,
+       0.0431
+      ],
+      "hex": "#0b0b0b"
+     }
+    },
+    "focus": {
+     "$value": "{zorvek.themes.carbon-night.accent}"
+    },
+    "okBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0588,
+       0.1647,
+       0.1098
+      ],
+      "hex": "#0f2a1c"
+     }
+    },
+    "okText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.4941,
+       0.8863,
+       0.6588
+      ],
+      "hex": "#7ee2a8"
+     }
+    },
+    "warnBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1804,
+       0.1412,
+       0.0627
+      ],
+      "hex": "#2e2410"
+     }
+    },
+    "warnText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9529,
+       0.7843,
+       0.4196
+      ],
+      "hex": "#f3c86b"
+     }
+    },
+    "badBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.2,
+       0.0784,
+       0.0784
+      ],
+      "hex": "#331414"
+     }
+    },
+    "badText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       1.0,
+       0.6118,
+       0.6118
+      ],
+      "hex": "#ff9c9c"
+     }
+    },
+    "infoBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0549,
+       0.1333,
+       0.2118
+      ],
+      "hex": "#0e2236"
+     }
+    },
+    "infoText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.549,
+       0.7686,
+       1.0
+      ],
+      "hex": "#8cc4ff"
+     }
+    },
+    "planBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1373,
+       0.102,
+       0.2275
+      ],
+      "hex": "#231a3a"
+     }
+    },
+    "planText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.7647,
+       0.6902,
+       1.0
+      ],
+      "hex": "#c3b0ff"
+     }
+    }
+   },
+   "terminal": {
+    "$type": "color",
+    "$extensions": {
+     "com.zorvek.theme": {
+      "name": "Terminal",
+      "mode": "dark",
+      "font": "jetbrains-mono",
+      "menu": "rail",
+      "about": "True black, amber accent, monospaced type. For engineers who live in logs.",
+      "accents": [
+       "#f2a93b",
+       "#4ade80",
+       "#5b9bff",
+       "#f472b6",
+       "#e8e8e8"
+      ]
+     }
+    },
+    "bg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "hex": "#000000"
+     }
+    },
+    "surface": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0392,
+       0.0392,
+       0.0392
+      ],
+      "hex": "#0a0a0a"
+     }
+    },
+    "surface2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0706,
+       0.0706,
+       0.0706
+      ],
+      "hex": "#121212"
+     }
+    },
+    "border": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1373,
+       0.1373,
+       0.1373
+      ],
+      "hex": "#232323"
+     }
+    },
+    "borderStrong": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.4,
+       0.4,
+       0.4
+      ],
+      "hex": "#666666"
+     }
+    },
+    "text": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9294,
+       0.9294,
+       0.9294
+      ],
+      "hex": "#ededed"
+     }
+    },
+    "text2": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.7843,
+       0.7843,
+       0.7843
+      ],
+      "hex": "#c8c8c8"
+     }
+    },
+    "muted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.6118,
+       0.6118,
+       0.6118
+      ],
+      "hex": "#9c9c9c"
+     }
+    },
+    "navBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "hex": "#000000"
+     }
+    },
+    "navText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.7843,
+       0.7843,
+       0.7843
+      ],
+      "hex": "#c8c8c8"
+     }
+    },
+    "navMuted": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.502,
+       0.502,
+       0.502
+      ],
+      "hex": "#808080"
+     }
+    },
+    "navHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0784,
+       0.0784,
+       0.0784
+      ],
+      "hex": "#141414"
+     }
+    },
+    "accent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.949,
+       0.6627,
+       0.2314
+      ],
+      "hex": "#f2a93b"
+     }
+    },
+    "accentHover": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9647,
+       0.7373,
+       0.3843
+      ],
+      "hex": "#f6bc62"
+     }
+    },
+    "codeBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0196,
+       0.0196,
+       0.0196
+      ],
+      "hex": "#050505"
+     }
+    },
+    "logBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0196,
+       0.0196,
+       0.0196
+      ],
+      "hex": "#050505"
+     }
+    },
+    "logText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.8784,
+       0.8784,
+       0.8784
+      ],
+      "hex": "#e0e0e0"
+     }
+    },
+    "onAccent": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0431,
+       0.0431,
+       0.0431
+      ],
+      "hex": "#0b0b0b"
+     }
+    },
+    "focus": {
+     "$value": "{zorvek.themes.terminal.accent}"
+    },
+    "okBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0588,
+       0.1647,
+       0.1098
+      ],
+      "hex": "#0f2a1c"
+     }
+    },
+    "okText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.4941,
+       0.8863,
+       0.6588
+      ],
+      "hex": "#7ee2a8"
+     }
+    },
+    "warnBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1804,
+       0.1412,
+       0.0627
+      ],
+      "hex": "#2e2410"
+     }
+    },
+    "warnText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.9529,
+       0.7843,
+       0.4196
+      ],
+      "hex": "#f3c86b"
+     }
+    },
+    "badBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.2,
+       0.0784,
+       0.0784
+      ],
+      "hex": "#331414"
+     }
+    },
+    "badText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       1.0,
+       0.6118,
+       0.6118
+      ],
+      "hex": "#ff9c9c"
+     }
+    },
+    "infoBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.0549,
+       0.1333,
+       0.2118
+      ],
+      "hex": "#0e2236"
+     }
+    },
+    "infoText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.549,
+       0.7686,
+       1.0
+      ],
+      "hex": "#8cc4ff"
+     }
+    },
+    "planBg": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.1373,
+       0.102,
+       0.2275
+      ],
+      "hex": "#231a3a"
+     }
+    },
+    "planText": {
+     "$value": {
+      "colorSpace": "srgb",
+      "components": [
+       0.7647,
+       0.6902,
+       1.0
+      ],
+      "hex": "#c3b0ff"
+     }
+    }
+   }
+  },
+  "fonts": {
+   "$extensions": {
+    "com.zorvek.fonts": {
+     "inter": {
+      "name": "Inter",
+      "family": "Inter Variable",
+      "weights": [
+       100,
+       900
+      ]
+     },
+     "ibm-plex-sans": {
+      "name": "IBM Plex Sans",
+      "family": "IBM Plex Sans Variable",
+      "weights": [
+       100,
+       700
+      ]
+     },
+     "geist": {
+      "name": "Geist",
+      "family": "Geist Variable",
+      "weights": [
+       100,
+       900
+      ]
+     },
+     "source-sans-3": {
+      "name": "Source Sans 3",
+      "family": "Source Sans 3 Variable",
+      "weights": [
+       200,
+       900
+      ]
+     },
+     "manrope": {
+      "name": "Manrope",
+      "family": "Manrope Variable",
+      "weights": [
+       200,
+       800
+      ]
+     },
+     "jetbrains-mono": {
+      "name": "JetBrains Mono",
+      "family": "JetBrains Mono Variable",
+      "weights": [
+       100,
+       800
+      ]
+     },
+     "system": {
+      "name": "System UI",
+      "family": null,
+      "weights": null
+     }
+    }
+   }
+  }
+ }
+}
