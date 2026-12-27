@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 260] = [
+pub const ROUTES: [Route; 265] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -189,6 +189,32 @@ pub const ROUTES: [Route; 260] = [
         "/v1/jobs/{name}/portable",
         Permission::Read,
         Some("job.download"),
+    ),
+    // Sealed downloads (E36-31): a client's machines by public key, and files only one can open.
+    route("get", "/v1/machines", Permission::Read, None),
+    route(
+        "put",
+        "/v1/machines/{name}",
+        Permission::AgentManage,
+        Some("machine.add"),
+    ),
+    route(
+        "delete",
+        "/v1/machines/{name}",
+        Permission::AgentManage,
+        Some("machine.revoke"),
+    ),
+    route(
+        "post",
+        "/v1/pipelines/{name}/sealed",
+        Permission::Secrets,
+        Some("pipeline.seal"),
+    ),
+    route(
+        "post",
+        "/v1/jobs/{name}/sealed",
+        Permission::Secrets,
+        Some("job.seal"),
     ),
     route(
         "post",
@@ -1168,13 +1194,15 @@ impl From<Vec<Diagnostic>> for ApiError {
 pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
     let first = diagnostics.iter().find(|d| d.is_error());
     match first.map(|d| d.code.as_str()) {
-        Some("PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404" | "PLAT-JOB-404") => {
-            StatusCode::NOT_FOUND
+        Some(
+            "PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404" | "PLAT-JOB-404" | "PLAT-MACH-404",
+        ) => StatusCode::NOT_FOUND,
+        Some("PLAT-CTL-004" | "PLAT-ACCT-003" | "PLAT-JOB-002" | "PLAT-MACH-002") => {
+            StatusCode::CONFLICT
         }
-        Some("PLAT-CTL-004" | "PLAT-ACCT-003" | "PLAT-JOB-002") => StatusCode::CONFLICT,
         Some("PLAT-CTL-001" | "PLAT-API-503") => StatusCode::SERVICE_UNAVAILABLE,
-        Some("PLAT-SECRET-011") => StatusCode::NOT_IMPLEMENTED,
-        Some("PLAT-SECRET-012") => StatusCode::BAD_GATEWAY,
+        Some("PLAT-SECRET-011" | "PLAT-SEAL-501") => StatusCode::NOT_IMPLEMENTED,
+        Some("PLAT-SECRET-012" | "PLAT-SEAL-502") => StatusCode::BAD_GATEWAY,
         Some("PLAT-API-401") => StatusCode::UNAUTHORIZED,
         Some("PLAT-API-429") => StatusCode::TOO_MANY_REQUESTS,
         Some("PLAT-API-403" | "PLAT-ACCT-002" | "PLAT-ACCT-005" | "PLAT-SECRET-020") => {
@@ -1616,6 +1644,13 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/job-runs/{id}", get(get_job_run))
         .route("/v1/pipelines/{name}/portable", get(portable_pipeline))
         .route("/v1/jobs/{name}/portable", get(portable_job))
+        .route("/v1/machines", get(list_machines))
+        .route(
+            "/v1/machines/{name}",
+            put(add_machine).delete(revoke_machine),
+        )
+        .route("/v1/pipelines/{name}/sealed", post(seal_pipeline))
+        .route("/v1/jobs/{name}/sealed", post(seal_job))
         .route("/v1/job-runs/{id}/{action}", post(job_run_action))
         .route("/v1/accounts/adopt", post(adopt_accounts))
         .route("/v1/accounts/{id}", get(get_account))
@@ -2739,6 +2774,220 @@ async fn portable_pipeline(
     ))
 }
 
+/// A job's stages and each pipeline's portable document.
+fn job_bundle(
+    c: &mut Control,
+    ws: &str,
+    name: &str,
+) -> Result<crate::bundle::JobBundle, Vec<Diagnostic>> {
+    let job = c.job_def(ws, name).map_err(|e| vec![e])?;
+    let stages: Vec<Vec<String>> =
+        serde_json::from_value(job["stages"].clone()).unwrap_or_default();
+    let mut pipelines = std::collections::BTreeMap::new();
+    for p in stages.iter().flatten() {
+        pipelines.insert(p.clone(), portable_document(c, ws, p)?.0);
+    }
+    Ok(crate::bundle::JobBundle {
+        name: name.to_owned(),
+        stages,
+        pipelines,
+    })
+}
+
+/// A client's machines, revoked ones included.
+async fn list_machines(State(state): State<Shared>, Query(scope): Query<Scope>) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let found = with_control(&state, {
+        let ws = ws.clone();
+        move |c| c.machines(&ws)
+    })
+    .await?;
+    Ok(ok(json!({ "workspace": ws, "machines": found })))
+}
+
+/// Adds a machine by its public key: `{"public_key": "zvk1:...", "description": "..."}`.
+async fn add_machine(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-MACH-001")?;
+    let text = document["public_key"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let public = crate::sealed::parse_public(&text)?;
+    let fingerprint = crate::sealed::fingerprint(&public);
+    let description = document["description"].as_str().map(str::to_owned);
+    let ws = workspace(scope.workspace);
+    let detail = format!("{ws}: machine {name} key {fingerprint}");
+    let by = principal.subject;
+    let saved = with_control(&state, move |c| {
+        c.save_machine(&ws, &name, &text, &fingerprint, description.as_deref(), &by)
+    })
+    .await?;
+    Ok(with_detail(ok(saved), detail))
+}
+
+/// Revokes a machine: no new sealed download is made for it.
+async fn revoke_machine(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let detail = format!("{ws}: machine {name} revoked");
+    let by = principal.subject;
+    let done = with_control(&state, move |c| c.revoke_machine(&ws, &name, &by)).await?;
+    Ok(with_detail(
+        ok(
+            json!({ "machine": done, "note": "Files already sealed for this machine stay readable on it until they expire: rotate the secrets they hold." }),
+        ),
+        detail,
+    ))
+}
+
+async fn seal_pipeline(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+    body: String,
+) -> ApiResult {
+    seal_download(
+        state,
+        principal,
+        workspace(scope.workspace),
+        "pipeline",
+        name,
+        body,
+    )
+    .await
+}
+
+async fn seal_job(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+    body: String,
+) -> ApiResult {
+    seal_download(
+        state,
+        principal,
+        workspace(scope.workspace),
+        "job",
+        name,
+        body,
+    )
+    .await
+}
+
+/// Seals a pipeline or a job for one of the client's machines: `{"machine": "...", "days": 7}`.
+/// The document is built here; the secret values are read and the file encrypted by the seal
+/// service, so this process never holds a value.
+async fn seal_download(
+    state: Shared,
+    principal: Principal,
+    ws: String,
+    kind: &'static str,
+    name: String,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-SEAL-005")?;
+    let bad = |m: &str| {
+        ApiError::from(Diagnostic::invalid("seal", m.to_owned()).with_code("PLAT-SEAL-005"))
+    };
+    let machine = document["machine"].as_str().unwrap_or_default().to_owned();
+    if machine.is_empty() {
+        return Err(bad("name the machine to seal it for"));
+    }
+    let days = match &document["days"] {
+        Value::Null => crate::sealed::DEFAULT_DAYS,
+        v => v.as_i64().ok_or_else(|| bad("days is a whole number"))?,
+    };
+    if !(1..=crate::sealed::MAX_DAYS).contains(&days) {
+        return Err(bad("a sealed download lasts 1 to 90 days"));
+    }
+    let (doc, version, hash, row) = with_control_many(&state, {
+        let (ws, name, machine) = (ws.clone(), name.clone(), machine.clone());
+        move |c| {
+            let row = c.machine(&ws, &machine).map_err(|e| vec![e])?;
+            if row["state"] != "active" {
+                return Err(vec![
+                    Diagnostic::invalid(
+                        "machine",
+                        format!("machine {machine} is revoked: add it again with a new key"),
+                    )
+                    .with_code("PLAT-MACH-002"),
+                ]);
+            }
+            let (doc, version, hash) = if kind == "pipeline" {
+                let (yaml, version, hash) = portable_document(c, &ws, &name)?;
+                (yaml, Some(i64::from(version)), Some(hash))
+            } else {
+                (
+                    crate::bundle::write(&job_bundle(c, &ws, &name)?).map_err(|e| vec![e])?,
+                    None,
+                    None,
+                )
+            };
+            Ok((doc, version, hash, row))
+        }
+    })
+    .await?;
+    // The seal service checks this too; checking here gives the clearer answer first.
+    crate::secret_scope::check(&ws, &doc, &std::collections::BTreeMap::new())?;
+    let expires = (chrono::Utc::now() + chrono::Duration::days(days))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let request = json!({
+        "workspace": ws, "kind": kind, "name": name, "version": version, "hash": hash,
+        "machine": machine, "public_key": row["public_key"], "document": doc,
+        "expires_at": expires, "sealed_by": principal.subject,
+    });
+    let sealed =
+        blocking(move || crate::sealer::request_seal(&request).map_err(ApiError::from)).await?;
+    let secrets: Vec<String> = sealed["secrets"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    with_control(&state, {
+        let (ws, machine) = (ws.clone(), machine.clone());
+        move |c| c.note_sealed(&ws, &machine)
+    })
+    .await?;
+    let detail = format!(
+        "{ws}: {kind} {name}{} for machine {machine} ({}) until {expires}; secrets: {}",
+        version.map(|v| format!(" version {v}")).unwrap_or_default(),
+        row["fingerprint"].as_str().unwrap_or(""),
+        if secrets.is_empty() {
+            "none".to_owned()
+        } else {
+            secrets.join(", ")
+        }
+    );
+    let file = if kind == "pipeline" {
+        format!("{name}.{machine}.sealed")
+    } else {
+        format!("{name}.job.{machine}.sealed")
+    };
+    Ok(with_detail(
+        ok(json!({
+            "file": file, "machine": machine, "fingerprint": row["fingerprint"], "version": version,
+            "expires_at": expires, "secrets": secrets, "sealed": sealed["file"],
+        })),
+        detail,
+    ))
+}
+
 /// A whole job as one file: its stages and each pipeline's portable document.
 async fn portable_job(
     State(state): State<Shared>,
@@ -2747,21 +2996,7 @@ async fn portable_job(
 ) -> ApiResult {
     let ws = workspace(scope.workspace);
     let job_name = name.clone();
-    let bundle = with_control_many(&state, move |c| {
-        let job = c.job_def(&ws, &job_name).map_err(|e| vec![e])?;
-        let stages: Vec<Vec<String>> =
-            serde_json::from_value(job["stages"].clone()).unwrap_or_default();
-        let mut pipelines = std::collections::BTreeMap::new();
-        for p in stages.iter().flatten() {
-            pipelines.insert(p.clone(), portable_document(c, &ws, p)?.0);
-        }
-        Ok(crate::bundle::JobBundle {
-            name: job_name,
-            stages,
-            pipelines,
-        })
-    })
-    .await?;
+    let bundle = with_control_many(&state, move |c| job_bundle(c, &ws, &job_name)).await?;
     let text = crate::bundle::write(&bundle)?;
     let secrets = crate::bundle::secret_references(&text);
     Ok(ok(

@@ -247,8 +247,29 @@ fn allowed(list: &str) -> Vec<String> {
         .collect()
 }
 
+/// Values opened from a sealed download (E36-31), by `provider/key`; set once, by the process that
+/// runs the sealed file, and kept in memory only.
+static SEALED: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+    std::sync::OnceLock::new();
+
+/// Makes every [`PlatformSecrets`] in this process resolve these references (`provider/key`) to
+/// these values before asking any provider. It can be set once; a second call is ignored and
+/// returns false.
+pub fn use_sealed_values(values: std::collections::BTreeMap<String, String>) -> bool {
+    for value in values.values() {
+        platform_core::register_secret(value);
+    }
+    SEALED.set(values).is_ok()
+}
+
 impl SecretProvider for PlatformSecrets {
     fn resolve(&self, reference: &SecretReference) -> Result<SecretValue, Diagnostic> {
+        if let Some(value) = SEALED
+            .get()
+            .and_then(|m| m.get(&format!("{}/{}", reference.provider, reference.key)))
+        {
+            return Ok(SecretValue::resolved(value.clone()));
+        }
         if let Some(allowed) = &self.allowed
             && !allowed.contains(&reference.provider)
         {

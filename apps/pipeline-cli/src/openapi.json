@@ -9079,6 +9079,163 @@
           }
         }
       }
+    },
+    "/v1/machines": {
+      "get": {
+        "summary": "The client's machines that may open sealed downloads (E36-31), revoked ones included",
+        "responses": {
+          "200": {
+            "description": "{workspace, machines: [{name, public_key, fingerprint, description, state, created_at, revoked_at, seals, last_sealed_at}]}"
+          }
+        }
+      }
+    },
+    "/v1/machines/{name}": {
+      "put": {
+        "summary": "Add a machine by the public key `pipeline-cli machine init` printed on it, or give it a new key (admin; audited)",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "public_key"
+                ],
+                "properties": {
+                  "public_key": {
+                    "type": "string",
+                    "description": "zvk1:<key>"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The machine"
+          },
+          "422": {
+            "description": "Not a machine public key, or a bad name"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Revoke a machine: no new sealed download is made for it; files it already has stay readable there until they expire (admin; audited)",
+        "responses": {
+          "200": {
+            "description": "{machine, note}"
+          },
+          "404": {
+            "description": "No such active machine in this client"
+          }
+        }
+      }
+    },
+    "/v1/pipelines/{name}/sealed": {
+      "post": {
+        "summary": "The pipeline's current version with its secret values, encrypted by the seal service for one of the client's machines until it expires; run with `pipeline-cli run <file> --machine-key <key file>` (audited with the machine and secret names)",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "machine"
+                ],
+                "properties": {
+                  "machine": {
+                    "type": "string"
+                  },
+                  "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 90,
+                    "default": 7
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{file, machine, fingerprint, version, expires_at, secrets (names only), sealed (the file's text)}"
+          },
+          "404": {
+            "description": "No such pipeline, job or machine in this client"
+          },
+          "409": {
+            "description": "The machine is revoked"
+          },
+          "422": {
+            "description": "Days outside 1 to 90"
+          },
+          "403": {
+            "description": "A secret that is not this client's"
+          },
+          "501": {
+            "description": "No seal service is set up (CDP_SEALER_URL)"
+          },
+          "502": {
+            "description": "The seal service did not answer, or the secret store refused"
+          }
+        }
+      }
+    },
+    "/v1/jobs/{name}/sealed": {
+      "post": {
+        "summary": "The whole job with its secret values, encrypted by the seal service for one of the client's machines until it expires (audited with the machine and secret names)",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "machine"
+                ],
+                "properties": {
+                  "machine": {
+                    "type": "string"
+                  },
+                  "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 90,
+                    "default": 7
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{file, machine, fingerprint, version, expires_at, secrets (names only), sealed (the file's text)}"
+          },
+          "404": {
+            "description": "No such pipeline, job or machine in this client"
+          },
+          "409": {
+            "description": "The machine is revoked"
+          },
+          "422": {
+            "description": "Days outside 1 to 90"
+          },
+          "403": {
+            "description": "A secret that is not this client's"
+          },
+          "501": {
+            "description": "No seal service is set up (CDP_SEALER_URL)"
+          },
+          "502": {
+            "description": "The seal service did not answer, or the secret store refused"
+          }
+        }
+      }
     }
   },
   "components": {

@@ -13,6 +13,7 @@ every screen of the menu. It exits non-zero on the first failed check or any scr
 import json
 import os
 import subprocess
+import tempfile
 import sys
 import time
 import urllib.error
@@ -205,6 +206,20 @@ def main():
         page.click("button:has-text('Create enrolment key')")
         page.wait_for_selector("#shown-once", timeout=10000)
         check(page.locator("#shown-once").inner_text().startswith("cdpe_"), "runtime: an enrolment key is shown once")
+        # A machine for sealed files, by the public key `machine init` printed on it.
+        made = subprocess.run([BIN, "machine", "init", "--out", os.path.join(tempfile.mkdtemp(), "smoke.key")], capture_output=True, text=True, timeout=60)
+        public = [l for l in made.stdout.splitlines() if l.startswith("zvk1:")][0]
+        label("Machine name").fill("laptop-" + U)
+        label("Public key").fill(public)
+        page.click("button:has-text('Add machine')")
+        page.wait_for_selector(f"tr:has-text('laptop-{U}')", timeout=10000)
+        check(page.locator(f"tr:has-text('laptop-{U}') >> text=Active").count() == 1, "runtime: a machine is added by its public key")
+        open_page("jobs/smoke-job-" + U, "smoke-job-" + U)
+        page.click("button:has-text('Download sealed')")
+        page.wait_for_selector("h3:text-is('Sealed download')", timeout=10000)
+        page.click("button:has-text('Seal and download')")
+        page.wait_for_selector(".msg.err", timeout=10000)
+        check("not set up" in page.locator(".msg.err").inner_text(), "job: without a seal service, sealing says it is not set up")
         # The platform admin's view.
         page.click("#as-admin")
         page.wait_for_selector("h1:text-is('Clients')")

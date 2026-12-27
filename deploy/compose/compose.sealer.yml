@@ -1,0 +1,31 @@
+# Sealed downloads (E36-31): the seal service, the only process that reads secret values to put
+# them in a sealed file. Add it to the stack with
+#   docker compose -f docker-compose.yml -f compose.sealer.yml up -d
+# and, when secrets are in OpenBao, also -f compose.openbao.yml -f compose.sealer-openbao.yml.
+# Set CDP_SEALER_TOKEN in .env (at least 16 random characters, e.g. `openssl rand -hex 32`).
+# The service has no published port: only the API reaches it, inside the compose network.
+# NOT YET RUN by the project's CI as a compose stack; the service itself is tested by
+# apps/pipeline-cli/tests/sealed.rs. See docs/operations/SEALED_DOWNLOADS.md.
+services:
+  sealer:
+    image: ${CDP_IMAGE:-ghcr.io/ngensaas/cdp:0.1.0}
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    command: ["sealer", "--listen", "0.0.0.0:8090"]
+    environment:
+      CDP_SEALER_TOKEN: ${CDP_SEALER_TOKEN:?set CDP_SEALER_TOKEN in .env}
+      CDP_SECRETS_MOUNT: ${CDP_SECRETS_MOUNT:-cdp}
+      CDP_CUSTOMER_ENV_ALLOW: ${CDP_CUSTOMER_ENV_ALLOW:-}
+    healthcheck:
+      test: ["CMD", "pipeline", "probe", "http://127.0.0.1:8090/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  api:
+    environment:
+      CDP_SEALER_URL: http://sealer:8090
+      CDP_SEALER_TOKEN: ${CDP_SEALER_TOKEN}
+    depends_on:
+      sealer: { condition: service_healthy }

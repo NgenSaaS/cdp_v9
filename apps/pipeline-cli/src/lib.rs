@@ -171,6 +171,8 @@ pub mod product;
 pub mod refs;
 pub mod remote;
 mod run;
+pub mod sealed;
+pub mod sealer;
 pub mod secret_scope;
 pub mod sources;
 pub mod streaming;

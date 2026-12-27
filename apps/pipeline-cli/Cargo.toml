@@ -68,12 +68,16 @@ mysql = { version = "28", default-features = false, features = ["minimal-rust", 
 # Writes the mapping workbook (E20-5); reading uses calamine in the connectors.
 rust_xlsxwriter = { version = "0.105", default-features = false }
 
+# Sealed downloads (E36-31): X25519 to a registered machine's key, HKDF-SHA256 and AES-256-GCM from ring.
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+ring = "0.17"
+base64 = "0.22"
+zeroize = "1"
+
 [dev-dependencies]
 # Parquet lets tests read sink output the way a query engine would.
 datafusion = { version = "56", default-features = false, features = ["parquet"] }
 tower = { version = "0.5", features = ["util"] }
-# Signing keys for a local identity provider in the OIDC tests.
-ring = "0.17"
 jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
 jsonschema = { version = "0.64", default-features = false }
 # Raw Debezium-shaped messages for the NATS and Kafka source tests.
