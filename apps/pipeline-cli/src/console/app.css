@@ -56,10 +56,14 @@ code,pre,.m{font-family:var(--mono);font-size:12px;color:var(--ink2);font-weight
 /* shell */
 .app{display:flex;min-height:100vh}
 .side{flex:0 0 var(--side-w);background:var(--side);padding:16px 10px;position:sticky;top:0;height:100vh;overflow-y:auto;border-right:1px solid var(--line)}
-.brand{display:flex;align-items:center;gap:10px;padding:2px 10px 8px;text-decoration:none}
-.brand svg rect{fill:var(--brand)}.brand svg path{stroke:var(--onBrand)}
-.brand b{display:block;color:var(--navText);font-size:16px;font-weight:var(--w-strong);letter-spacing:-.01em}
+/* The Zorvek Labs logo: white and lime on dark menus, ink and dark lime on light ones. */
+.brand{display:flex;align-items:center;gap:8px;padding:2px 8px 10px;text-decoration:none}
+.brand .mark{flex:0 0 auto;width:38px;height:auto}
+.brand .word{display:flex;flex-direction:column;gap:3px;min-width:0}
+.brand .word img{width:122px;height:auto}
 .brand small{display:block;color:var(--navMuted);font-size:11px}
+html[data-navtone=light] .tone-dark,html:not([data-navtone=light]) .tone-light{display:none}
+.login .logo{display:block;width:176px;height:176px;margin:0 auto 4px;background:#000}
 .ng{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--navMuted);margin:18px 10px 6px;font-weight:var(--w-label)}
 .nv{display:flex;align-items:center;gap:10px;width:100%;padding:0 10px;margin:1px 0;min-height:var(--ctl);border-radius:var(--r);color:var(--navText);text-decoration:none;font-weight:var(--w-body)}
 .nv:hover{background:var(--navHover)}
@@ -92,8 +96,9 @@ html[data-menu=top] .ng{position:relative;width:1px;height:20px;margin:0 6px;pad
 html[data-menu=top] #nav > .ng:first-child{display:none}
 html[data-menu=top] .nv{width:auto;white-space:nowrap}
 html[data-menu=rail] .side{flex-basis:60px;padding:12px 8px}
-html[data-menu=rail] .brand{padding:2px 6px 10px}
-html[data-menu=rail] .brand span,html[data-menu=rail] .ng{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+html[data-menu=rail] .brand{padding:2px 0 10px;justify-content:center}
+html[data-menu=rail] .brand .mark{width:36px}
+html[data-menu=rail] .brand .word,html[data-menu=rail] .ng{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 html[data-menu=rail] .nv{justify-content:center;padding:0}
 html[data-menu=rail] .nv span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 html[data-menu=rail] .nv+.nv{margin-top:2px}
