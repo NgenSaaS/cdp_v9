@@ -8931,13 +8931,125 @@
     },
     "/v1/convert": {
       "post": {
-        "summary": "Turn Kettle (.ktr, .kjb) or Talend (.item) files into pipeline documents: {kind, files: [{name, text}], timezone}. Nothing is registered",
+        "summary": "Turn Kettle (.ktr, .kjb) or Talend (.item) files into pipeline documents: {kind, files: [{name, text}], timezone}. Nothing is registered; a Kettle job (.kjb) also gives a job: its stages in dependency order and its schedule",
         "responses": {
           "200": {
             "description": "The documents and what needs a manual look"
           },
           "422": {
             "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/jobs": {
+      "get": {
+        "summary": "The client's jobs: pipelines in stages run as one unit, each with its schedule and latest run",
+        "responses": {
+          "200": {
+            "description": "Done"
+          }
+        }
+      }
+    },
+    "/v1/jobs/{name}": {
+      "get": {
+        "summary": "One job",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "No such job in this client"
+          }
+        }
+      },
+      "put": {
+        "summary": "Create or replace a job: {description, stages: [[pipeline, ...], ...], schedule: {cron, timezone}}; every pipeline must be the client's (audited)",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "422": {
+            "description": "Refused"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a job; its pipelines and past runs stay (audited)",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "No such job in this client"
+          },
+          "409": {
+            "description": "The job is running"
+          }
+        }
+      }
+    },
+    "/v1/jobs/{name}/runs": {
+      "post": {
+        "summary": "Start the job; {from_stage: n} starts at a later stage (audited)",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "409": {
+            "description": "Already running"
+          }
+        }
+      },
+      "get": {
+        "summary": "The job's latest runs",
+        "responses": {
+          "200": {
+            "description": "Done"
+          }
+        }
+      }
+    },
+    "/v1/jobs/{name}/pause": {
+      "post": {
+        "summary": "Pause the job's schedule (audited)",
+        "responses": {
+          "200": {
+            "description": "Done"
+          }
+        }
+      }
+    },
+    "/v1/jobs/{name}/resume": {
+      "post": {
+        "summary": "Resume the job's schedule (audited)",
+        "responses": {
+          "200": {
+            "description": "Done"
+          }
+        }
+      }
+    },
+    "/v1/job-runs/{id}": {
+      "get": {
+        "summary": "One job run: each stage and each pipeline's run",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "No such job in this client"
+          }
+        }
+      }
+    },
+    "/v1/job-runs/{id}/{action}": {
+      "post": {
+        "summary": "cancel a running job run (waiting pipeline runs are cancelled), or resume a failed one from the stage that failed (audited)",
+        "responses": {
+          "200": {
+            "description": "Done"
           }
         }
       }

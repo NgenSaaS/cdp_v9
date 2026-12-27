@@ -55,6 +55,7 @@ pub mod groups;
 pub mod identity;
 pub mod ingest;
 pub mod ingestlog;
+pub mod job_defs;
 pub mod lifecycle;
 pub mod mappings;
 pub mod matching;
@@ -1714,6 +1715,41 @@ CREATE INDEX agents_prev_key ON {s}.agents (prev_key_hash) WHERE prev_key_hash I
     "
 ALTER TABLE {s}.jobs ADD COLUMN ran_on text;
 CREATE INDEX jobs_ran_on ON {s}.jobs (ran_on, started_at) WHERE ran_on IS NOT NULL;
+",
+    // Jobs (E36-28): a client's pipelines in stages, run as one unit.
+    "
+CREATE TABLE {s}.job_definitions (
+    workspace text NOT NULL,
+    name text NOT NULL,
+    description text,
+    stages jsonb NOT NULL,
+    cron text,
+    timezone text NOT NULL DEFAULT 'UTC',
+    enabled boolean NOT NULL DEFAULT true,
+    next_fire_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    updated_by text,
+    PRIMARY KEY (workspace, name)
+);
+CREATE TABLE {s}.job_runs (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    job text NOT NULL,
+    stages jsonb NOT NULL,
+    state text NOT NULL,
+    reason text NOT NULL,
+    stage integer NOT NULL,
+    from_stage integer NOT NULL DEFAULT 0,
+    requested_by text,
+    error text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz
+);
+CREATE INDEX job_runs_by_job ON {s}.job_runs (workspace, job, id DESC);
+CREATE UNIQUE INDEX job_runs_one_running ON {s}.job_runs (workspace, job) WHERE state = 'running';
+ALTER TABLE {s}.jobs ADD COLUMN job_run_id bigint, ADD COLUMN job_stage integer;
+CREATE INDEX jobs_by_job_run ON {s}.jobs (job_run_id) WHERE job_run_id IS NOT NULL;
 ",
 ];
 

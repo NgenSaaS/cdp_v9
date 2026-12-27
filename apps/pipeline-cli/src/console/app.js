@@ -228,6 +228,7 @@ async function login(message) {
 // --- shell: menu, header ----------------------------------------------------------------------
 
 const ICONS = {
+  jobs: 'M2 3h4v3H2zM6 4.5h4M10 3h4v3h-4zM12 6v3M10 10h4v3h-4z',
   overview: 'M2 8l6-5 6 5v6H2z', connections: 'M3 8h4M9 8h4M7 5v6M9 5v6', pipelines: 'M2 4h4v3H2zM10 9h4v3h-4zM6 5.5h3v4h1',
   builder: 'M3 13l8-8 2 2-8 8H3zM10 4l2 2', migration: 'M2 3h5v4H2zM9 9h5v4H9zM7 5h2v6', runs: 'M4 3l9 5-9 5z',
   runtime: 'M2 4h12v6H2zM5 13h6', quality: 'M3 8l3 3 7-7', governance: 'M8 2l5 2v4c0 3-2 5-5 6-3-1-5-3-5-6V4z',
@@ -238,7 +239,7 @@ const ICONS = {
 const CLIENT_NAV = [
   ['WORKSPACE', [['overview', 'Overview', 'viewer']]],
   ['CONNECT', [['connections', 'Connections and secrets', 'viewer']]],
-  ['BUILD', [['pipelines', 'Pipelines', 'viewer'], ['builder', 'Pipeline builder', 'engineer'], ['migration', 'Move many tables', 'engineer']]],
+  ['BUILD', [['pipelines', 'Pipelines', 'viewer'], ['jobs', 'Jobs', 'viewer'], ['builder', 'Pipeline builder', 'engineer'], ['migration', 'Move many tables', 'engineer']]],
   ['OPERATE', [['runs', 'Runs', 'viewer'], ['runtime', 'Where it runs', 'viewer'], ['quality', 'Data quality', 'viewer']]],
   ['GOVERN', [['governance', 'Approvals and requests', 'viewer'], ['access', 'Team and API keys', 'viewer']]],
 ];
@@ -615,15 +616,133 @@ function importCard() {
     });
     out.replaceChildren(
       done.pipelines.length ? card(done.pipelines.length + ' pipeline' + (done.pipelines.length === 1 ? '' : 's') + ' converted', table(['Pipeline', 'From file', '', '', ''], rows),
-        h('div', { class: 'acts', style: 'margin-top:10px' }, button('Register all', async () => {
+        done.job ? note('The Kettle job ' + done.job.name + ' runs these in ' + done.job.stages.length + ' stage' + (done.job.stages.length === 1 ? '' : 's') + ': ' + done.job.stages.map((st) => st.join(' + ')).join(' → ') + (done.job.schedule && done.job.schedule.cron ? ', on ' + done.job.schedule.cron + ' ' + done.job.schedule.timezone : '') + '. Its pipelines have no schedule of their own; the job runs them.') : null,
+        h('div', { class: 'acts', style: 'margin-top:10px' }, button(done.job ? 'Register all and create job ' + done.job.name : 'Register all', async () => {
           let ok = 0; const failed = [];
           for (const p of done.pipelines) { try { await register(p); ok += 1; } catch (e) { failed.push(p.name + ': ' + e.message); } }
-          out.prepend(failed.length ? msg('err', ok + ' registered. Not registered:\n' + failed.join('\n')) : msg('ok', ok + ' registered.'));
+          if (done.job && !failed.length) {
+            await put(ws('/v1/jobs/' + encodeURIComponent(done.job.name)), { stages: done.job.stages, schedule: done.job.schedule && done.job.schedule.cron ? done.job.schedule : undefined, description: 'Imported from Kettle' });
+            location.hash = '#/jobs/' + encodeURIComponent(done.job.name);
+            return;
+          }
+          out.prepend(failed.length ? msg('err', ok + ' registered. Not registered:\n' + failed.join('\n') + (done.job ? '\nThe job was not created.' : '')) : msg('ok', ok + ' registered.'));
         }, { primary: true }))) : msg('err', 'Nothing could be converted.'),
       done.notes.length ? card('What needs a look', table(['File', 'Step', 'Kind', 'Note'], done.notes.map((x) => [x.file, x.step || '', x.severity, x.message]))) : null);
   }, { primary: true, out });
   return card('Import from Kettle or Talend', note('The files are converted here and shown to you; nothing is registered until you say so. Passwords in the files are not read.'),
     h('div', { class: 'row' }, field('Kind', kind), field('Files', files), field('Time zone of the old schedules', tz), h('div', { style: 'flex:0 0 auto' }, convert)), out);
+}
+
+// --- Jobs ----------------------------------------------------------------------------------------------
+
+const JOB_STATE = { running: ['info', 'Running'], succeeded: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['mut', 'Cancelled'] };
+const jobPill = (state) => pill(...(JOB_STATE[state] || ['mut', state]));
+const stagesText = (stages) => stages.map((st) => st.join(' + ')).join(' → ');
+
+async function jobsScreen() {
+  const jobs = await get(ws('/v1/jobs'));
+  view.replaceChildren(
+    page('Jobs', 'Pipelines that run together, in order. Pipelines in the same stage run side by side; the next stage starts when they have all succeeded.',
+      can('engineer') ? h('a', { class: 'b pr', href: '#/jobs/new', style: 'text-decoration:none;display:inline-flex;align-items:center' }, 'New job') : null),
+    card(null, jobs.length ? table(['Job', 'Steps', 'Schedule', 'Last run'], jobs.map((j) => ({ name: j.name, cells: [h('div', {}, h('b', {}, j.name), j.description ? h('div', { class: 'note' }, j.description) : null),
+      h('span', { class: 'note' }, stagesText(j.stages)), j.schedule ? j.schedule.cron + ' ' + j.schedule.timezone + (j.schedule.enabled ? '' : ' (paused)') : 'Started by hand',
+      j.last_run ? h('span', {}, jobPill(j.last_run.state), ' ', ago(j.last_run.started_at)) : pill('mut', 'Not run')] })), (r) => { location.hash = '#/jobs/' + encodeURIComponent(r.name); })
+      : empty('No jobs yet. A job runs several pipelines in order, as one unit. ', can('engineer') ? h('a', { href: '#/jobs/new' }, 'Make the first one.') : null)));
+}
+
+async function jobScreen(name) {
+  const enc = encodeURIComponent(name);
+  const [job, runs, agents, pipes] = await Promise.all([get(ws('/v1/jobs/' + enc)), get(ws('/v1/jobs/' + enc + '/runs')), settle(get(ws('/v1/agents'))), settle(get(ws('/v1/pipelines')))]);
+  const out = h('div', {});
+  // Where the job runs is where its pipelines run: one choice here sets it for each of them.
+  const members = job.stages.flat();
+  const places = [...new Set((pipes || []).filter((p) => members.includes(p.name)).map((p) => p.runs_on || ''))];
+  const live = ((agents && agents.agents) || []).filter((a) => !a.revoked_at);
+  const where = select([['', 'Zorvek cloud workers']].concat(live.map((a) => ['agent:' + a.name, 'Agent ' + a.name])).concat(places.length > 1 ? [['mixed', 'Mixed: each pipeline as set']] : []),
+    places.length > 1 ? 'mixed' : (places[0] || ''), { 'aria-label': 'Runs on' });
+  const running = runs.some((r) => r.state === 'running');
+  const startAt = select(job.stages.map((st, i) => [String(i), 'Stage ' + (i + 1) + ': ' + st.join(' + ')]), '0', { 'aria-label': 'Start at' });
+  view.replaceChildren(
+    page(job.name, (job.description ? job.description + ' · ' : '') + job.stages.length + ' stage' + (job.stages.length === 1 ? '' : 's') + ' · ' + (job.schedule ? job.schedule.cron + ' ' + job.schedule.timezone + (job.schedule.enabled ? ', next ' + when(job.schedule.next_fire_at) : ', paused') : 'started by hand'),
+      can('operator') && !running ? button('Run now', async () => { const r = await post(ws('/v1/jobs/' + enc + '/runs'), {}); location.hash = '#/job-runs/' + r.id; }, { primary: true, out }) : null,
+      can('operator') && job.schedule ? button(job.schedule.enabled ? 'Pause schedule' : 'Resume schedule', async () => { await post(ws('/v1/jobs/' + enc + (job.schedule.enabled ? '/pause' : '/resume'))); route(); }, { out }) : null,
+      can('engineer') ? h('a', { class: 'b', href: '#/jobs/' + enc + '/edit', style: 'text-decoration:none;display:inline-flex;align-items:center' }, 'Edit') : null),
+    out,
+    card('Steps', h('div', { class: 'acts', style: 'align-items:stretch' }, job.stages.flatMap((st, i) => [
+      i ? h('div', { 'aria-hidden': 'true', style: 'align-self:center;color:var(--mute)' }, '→') : null,
+      h('div', { class: 'c', style: 'padding:10px 12px' }, h('div', { class: 'kl' }, 'Stage ' + (i + 1)), st.map((p) => h('div', {}, h('a', { href: '#/pipelines/' + encodeURIComponent(p) }, p))))])),
+      can('operator') && !running && job.stages.length > 1 ? h('div', { class: 'row', style: 'margin-top:12px' }, field('Start at a later stage', startAt), h('div', { style: 'flex:0 0 auto' }, button('Run from there', async () => {
+        const r = await post(ws('/v1/jobs/' + enc + '/runs'), { from_stage: Number(startAt.value) }); location.hash = '#/job-runs/' + r.id;
+      }, { out }))) : null),
+    card('Where it runs', h('div', { class: 'row' }, field('Every pipeline of the job runs on', where), can('engineer') ? h('div', { style: 'flex:0 0 auto' }, button('Save', async () => {
+      if (where.value === 'mixed') return;
+      const agent = where.value ? where.value.slice(6) : null;
+      for (const p of members) await put(ws('/v1/pipelines/' + encodeURIComponent(p) + '/runs-on'), { agent });
+      out.replaceChildren(msg('ok', 'Every pipeline of ' + name + ' now runs on ' + (agent ? 'agent ' + agent : 'Zorvek\u2019s workers') + '.'));
+    }, { out })) : null), note('This sets each pipeline\u2019s own setting, so the pipelines also run there when started on their own.')),
+    card('Runs', runs.length ? table(['Run', 'Started', 'Why', 'Reached', 'Took', 'Result'], runs.map((r) => ({ id: r.id, cells: ['#' + r.id, when(r.started_at), r.reason, 'stage ' + (r.stage + 1) + ' of ' + r.stages,
+      r.finished_at ? duration((Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000) : 'running', jobPill(r.state)] })), (r) => { location.hash = '#/job-runs/' + r.id; }) : empty('Not run yet.')),
+    can('engineer') ? card(null, button('Delete job', async () => { if (confirm('Delete job ' + name + '? Its pipelines stay; past runs are kept.')) { await del(ws('/v1/jobs/' + enc)); location.hash = '#/jobs'; } }, { danger: true, out })) : null);
+  if (running) timer = setTimeout(route, 5000);
+}
+
+async function jobEditScreen(name) {
+  if (!can('engineer')) { view.replaceChildren(page('Job'), note('Making a job needs the engineer role.')); return; }
+  const [pipes, job] = await Promise.all([get(ws('/v1/pipelines')), name ? get(ws('/v1/jobs/' + encodeURIComponent(name))) : Promise.resolve(null)]);
+  const names = pipes.map((p) => p.name);
+  const st = { stages: job ? job.stages.map((x) => x.slice()) : [[]] };
+  const jname = input({ value: name || '', placeholder: 'nightly-load', disabled: name ? true : null });
+  const desc = input({ value: (job && job.description) || '', placeholder: 'What it does' });
+  const cron = input({ value: (job && job.schedule && job.schedule.cron) || '', placeholder: 'empty: started by hand' });
+  const tz = input({ value: (job && job.schedule && job.schedule.timezone) || 'UTC' });
+  const box = h('div', { class: 'form' });
+  const out = h('div', {});
+  const used = () => new Set(st.stages.flat());
+  const draw = () => box.replaceChildren(...st.stages.map((stage, i) => {
+    const add = select([['', 'Add a pipeline…']].concat(names.filter((p) => !used().has(p)).map((p) => [p, p])), '', { 'aria-label': 'Add a pipeline to stage ' + (i + 1) });
+    add.addEventListener('change', () => { if (add.value) { stage.push(add.value); draw(); } });
+    const move = (d) => { const j = i + d; if (j < 0 || j >= st.stages.length) return; [st.stages[i], st.stages[j]] = [st.stages[j], st.stages[i]]; draw(); };
+    return h('div', { class: 'c', style: 'padding:12px' },
+      h('div', { class: 'acts', style: 'justify-content:space-between' }, h('b', {}, 'Stage ' + (i + 1) + (stage.length > 1 ? ' · these run side by side' : '')),
+        h('span', { class: 'acts' }, h('button', { type: 'button', class: 'b sm', onclick: () => move(-1), disabled: i === 0 ? true : null, 'aria-label': 'Move stage ' + (i + 1) + ' up' }, '↑'),
+          h('button', { type: 'button', class: 'b sm', onclick: () => move(1), disabled: i === st.stages.length - 1 ? true : null, 'aria-label': 'Move stage ' + (i + 1) + ' down' }, '↓'),
+          h('button', { type: 'button', class: 'b sm dn', onclick: () => { st.stages.splice(i, 1); if (!st.stages.length) st.stages.push([]); draw(); } }, 'Remove stage'))),
+      h('div', { class: 'acts', style: 'margin:8px 0' }, stage.length ? stage.map((p, k) => h('span', { class: 'p info' }, p, ' ', h('button', { type: 'button', class: 'b sm', style: 'min-height:24px;padding:0 6px', 'aria-label': 'Remove ' + p, onclick: () => { stage.splice(k, 1); draw(); } }, '×'))) : note('No pipeline yet.')),
+      add);
+  }), h('div', {}, h('button', { type: 'button', class: 'b', onclick: () => { st.stages.push([]); draw(); } }, 'Add a stage')));
+  draw();
+  const save = button('Save job', async () => {
+    const id = (name || jname.value.trim());
+    const stages = st.stages.filter((x) => x.length);
+    if (!stages.length) throw new Error('Put at least one pipeline in a stage.');
+    const body = { description: desc.value.trim(), stages };
+    if (cron.value.trim()) body.schedule = { cron: cron.value.trim(), timezone: tz.value.trim() || 'UTC' };
+    await put(ws('/v1/jobs/' + encodeURIComponent(id)), body);
+    location.hash = '#/jobs/' + encodeURIComponent(id);
+  }, { primary: true, out, id: 'job-save' });
+  view.replaceChildren(page(name ? 'Edit ' + name : 'New job', 'Put pipelines in stages. A stage starts when every pipeline of the stage before has succeeded; the first failure stops the job.', save), out,
+    h('div', { class: 'g2' }, card('About', h('div', { class: 'form' }, field('Name', jname, 'lower-case letters, digits, - or _'), field('Description', desc),
+      h('div', { class: 'row' }, field('Schedule (cron)', cron), field('Time zone', tz)),
+      note('The job\u2019s schedule starts the whole job. Pipelines keep their own schedules, if they have any; take those off if they should only run as part of the job.'))),
+    card('Stages', box)));
+}
+
+async function jobRunScreen(id) {
+  const r = await get(ws('/v1/job-runs/' + id));
+  const out = h('div', {});
+  const enc = encodeURIComponent(r.job);
+  const STEP = { waiting: ['mut', 'Waiting'], skipped: ['mut', 'Skipped'] };
+  view.replaceChildren(
+    page('Job run #' + r.id + ' · ' + r.job, (JOB_STATE[r.state] || ['', r.state])[1] + ' · ' + r.reason + ' · started ' + when(r.started_at) + (r.from_stage ? ' at stage ' + (r.from_stage + 1) : ''),
+      can('operator') && r.state === 'running' ? button('Cancel', async () => { if (confirm('Cancel job run #' + id + '? Pipelines already running finish; nothing more starts.')) { await post(ws('/v1/job-runs/' + id + '/cancel')); route(); } }, { danger: true, out }) : null,
+      can('operator') && (r.state === 'failed' || r.state === 'cancelled') ? button('Resume from stage ' + (r.stage + 1), async () => { const n2 = await post(ws('/v1/job-runs/' + id + '/resume')); location.hash = '#/job-runs/' + n2.id; }, { primary: true, out }) : null,
+      h('a', { class: 'b', href: '#/jobs/' + enc, style: 'text-decoration:none;display:inline-flex;align-items:center' }, 'Open job')),
+    out,
+    r.error ? msg('err', r.error) : null,
+    ...r.stages.map((st) => card('Stage ' + (st.stage + 1) + (st.stage === r.stage && r.state === 'running' ? ' · now' : ''),
+      table(['Pipeline', 'Run', 'Rows', 'Took', 'Ran on', 'Result'], st.pipelines.map((p) => ({ id: p.run && p.run.id, cells: [h('b', {}, p.pipeline), p.run ? '#' + p.run.id : '', p.run ? n(p.run.rows_written) : '',
+        p.run ? took(p.run) : '', p.run ? ranOn(p.run.ran_on) : '', p.run ? runPill(p.run.state) : pill(...(STEP[p.state] || ['mut', p.state]))] })), (row) => { if (row.id) location.hash = '#/runs/' + row.id; }))));
+  if (r.state === 'running') timer = setTimeout(route, 3000);
 }
 
 function lineageGraph(name, graph) {
@@ -1360,10 +1479,10 @@ async function route() {
   const top = parts[0];
   if (ADMIN_ROUTES.has(top) && platformAdmin() && VIEW !== 'admin') { VIEW = 'admin'; try { sessionStorage.setItem('cdp-view', 'admin'); } catch (e) { /* ignore */ } }
   if (!ADMIN_ROUTES.has(top) && VIEW === 'admin' && LABELS[top]) { VIEW = 'client'; try { sessionStorage.setItem('cdp-view', 'client'); } catch (e) { /* ignore */ } }
-  const label = LABELS[top] || (top === 'datasets' ? 'Dataset' : 'Overview');
+  const label = LABELS[top] || (top === 'datasets' ? 'Dataset' : top === 'job-runs' ? 'Job run' : 'Overview');
   const crumb = [[VIEW === 'admin' ? 'Platform' : 'Workspace', null], [label, '#/' + top]];
   if (parts[1]) crumb.push([top === 'runs' ? 'Run #' + parts[1] : parts[1], null]);
-  header(top, crumb);
+  header(top === 'job-runs' ? 'jobs' : top, crumb);
   loading();
   try {
     if (ADMIN_ROUTES.has(top) && !platformAdmin()) { view.replaceChildren(page(label), note('This page is for platform administrators.')); return; }
@@ -1371,6 +1490,11 @@ async function route() {
     else if (top === 'connections' && parts[1] === 'new') await newConnectionScreen();
     else if (top === 'connections') await connectionsScreen(parts[1]);
     else if (top === 'pipelines' && parts[1]) await pipelineScreen(parts[1]);
+    else if (top === 'jobs' && parts[1] === 'new') await jobEditScreen(null);
+    else if (top === 'jobs' && parts[2] === 'edit') await jobEditScreen(parts[1]);
+    else if (top === 'jobs' && parts[1]) await jobScreen(parts[1]);
+    else if (top === 'jobs') await jobsScreen();
+    else if (top === 'job-runs' && parts[1]) await jobRunScreen(parts[1]);
     else if (top === 'pipelines') await pipelinesScreen();
     else if (top === 'builder') await builderScreen();
     else if (top === 'migration') await migrationScreen(params.get('from'));

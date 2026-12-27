@@ -56,6 +56,7 @@ def seed():
         INSERT INTO cdp_smoke_src.products SELECT 'SKU' || g, 'Product ' || g, g FROM generate_series(1, 20) g;
         CREATE TABLE cdp_smoke_src.notes (at timestamptz, body text);
         CREATE TABLE cdp_smoke_dst.orders (id int PRIMARY KEY, sku text, price double precision, updated_at timestamptz);
+        CREATE TABLE cdp_smoke_dst.products (sku text PRIMARY KEY, product_name text, stock int);
     """], check=True)
     for name, table in (("smoke-src", "cdp_smoke_src.orders"), ("smoke-dst", "cdp_smoke_dst.orders")):
         api("PUT", f"/v1/sources/{name}", {"connector": "postgresql", "config": {"url": "secret://env/SMOKE_PG_URL", "table": table}})
@@ -97,7 +98,7 @@ def main():
         # The menu is the storyboard's: the client workspace, and the platform admin's own pages.
         open_page("overview", "Overview")
         menu = page.locator("#nav a").all_inner_texts()
-        check(menu == ["Overview", "Connections and secrets", "Pipelines", "Pipeline builder", "Move many tables", "Runs",
+        check(menu == ["Overview", "Connections and secrets", "Pipelines", "Jobs", "Pipeline builder", "Move many tables", "Runs",
                        "Where it runs", "Data quality", "Approvals and requests", "Team and API keys"], f"client menu: {menu}")
         check(page.locator("text=Customer 360").count() == 0, "no customer-profile pages in the console")
         for route, heading in [("connections", "Connections"), ("pipelines", "Pipelines"), ("runs", "Runs"), ("runtime", "Where it runs"),
@@ -148,6 +149,26 @@ def main():
         page.click("#builder-save")
         page.wait_for_selector(f"h1:text-is('smoke-products-{U}')", timeout=15000)
         check(True, "builder: saved")
+        # A job: the orders pipeline, then the products one; run by the worker stage by stage.
+        open_page("jobs", "Jobs")
+        page.click("a:has-text('New job')")
+        page.wait_for_selector("h1:text-is('New job')")
+        label("Name").fill("smoke-job-" + U)
+        page.select_option("select[aria-label='Add a pipeline to stage 1']", "smoke-orders")
+        page.click("button:has-text('Add a stage')")
+        page.select_option("select[aria-label='Add a pipeline to stage 2']", "smoke-products-" + U)
+        page.click("#job-save")
+        page.wait_for_selector(f"h1:text-is('smoke-job-{U}')", timeout=15000)
+        page.click("button:has-text('Run now')")
+        page.wait_for_selector("h1:has-text('Job run #')", timeout=15000)
+        for _ in range(3):
+            subprocess.run([BIN, "worker", "--once"], capture_output=True, text=True, timeout=300)
+        page.reload()
+        page.wait_for_selector("h1:has-text('Job run #')")
+        page.wait_for_function("() => !document.querySelector('.sk')", timeout=15000)
+        check(page.locator("h3:has-text('Stage 2')").count() == 1, "job run: two stages shown")
+        check("Done" in page.locator(".sub").first.inner_text(), "job run: done: " + page.locator(".sub").first.inner_text())
+        check(page.locator("td:has-text('smoke-products-" + U + "') ~ td >> text=Done").count() == 1, "job run: the second stage ran")
         # Move many tables: every base table, upserted where it has a key, created on confirm.
         open_page("migration?from=smoke-src", "Move many tables")
         label("Schema").fill("cdp_smoke_src")
