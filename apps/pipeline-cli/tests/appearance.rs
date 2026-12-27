@@ -60,6 +60,17 @@ fn the_platform_sets_defaults_and_locks_and_each_client_chooses_its_look() {
         .call()
         .unwrap();
     assert_eq!(font.header("content-type"), Some("font/woff2"));
+    let logo = ureq::get(&format!("http://{a}/console/brand/mark.png"))
+        .call()
+        .unwrap();
+    assert_eq!(logo.header("content-type"), Some("image/png"));
+    assert_eq!(
+        ureq::get(&format!("http://{a}/console/brand/nope.png"))
+            .call()
+            .err()
+            .map(|e| e.to_string().contains("404")),
+        Some(true)
+    );
     let page = ureq::get(&format!("http://{a}/console")).call().unwrap();
     assert!(
         page.header("content-security-policy")

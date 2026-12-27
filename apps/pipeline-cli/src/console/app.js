@@ -228,6 +228,7 @@ async function login(message) {
   const go = () => { token = box.value.trim(); try { sessionStorage.setItem('cdp-token', token); } catch (e) { /* ignore */ } start(); };
   box.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   view.replaceChildren(h('div', { class: 'login' },
+    h('img', { class: 'logo', src: '/console/brand/logo-full.png', alt: 'Zorvek Labs: powerful next-gen platforms', width: 176, height: 176 }),
     h('h1', { class: 'h1' }, 'Sign in'),
     message ? msg('err', message) : null,
     info ? h('button', { type: 'button', class: 'b pr', onclick: () => beginSignIn(info).catch((e) => login(e.message)) }, 'Sign in with your organisation account') : null,
@@ -284,7 +285,10 @@ function lookStyle(look) {
   }
   const f = FONTS[look.font];
   if (f && f.family) vars['--font'] = look.font === 'jetbrains-mono' ? FONT_STACK.mono : '"Zorvek ' + f.name + '",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
-  return { vars, data: { mode: t.mode, menu: look.menu || t.menu, density: look.density || 'regular', corners: look.corners || 'crisp', font: f && f.family ? look.font : 'system' } };
+  // The logo follows the menu's ground: the light version on a light menu.
+  const menu = look.menu || t.menu;
+  const ground = menu === 'side-light' ? t.colors.surface : t.colors.navBg;
+  return { vars, data: { navtone: lum(ground) > 0.4 ? 'light' : 'dark', mode: t.mode, menu, density: look.density || 'regular', corners: look.corners || 'crisp', font: f && f.family ? look.font : 'system' } };
 }
 function paint(style, target) {
   const el = target || document.documentElement;

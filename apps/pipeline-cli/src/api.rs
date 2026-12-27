@@ -1699,6 +1699,7 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
             get(|| async { console("application/json", crate::appearance::THEMES_JSON) }),
         )
         .route("/console/fonts/{file}", get(console_font))
+        .route("/console/brand/{file}", get(console_brand))
         .route("/console/oidc", get(console_oidc))
         .route("/console/oidc/token", post(console_oidc_token))
         .fallback(|| async {
@@ -9861,24 +9862,58 @@ const CONSOLE_FONTS: [(&str, &[u8]); 6] = [
     ),
 ];
 
+/// The Zorvek Labs logo files, made from the logo the product owner supplied; see
+/// `console/brand/README.md`.
+const CONSOLE_BRAND: [(&str, &[u8]); 7] = [
+    ("mark.png", include_bytes!("console/brand/mark.png")),
+    (
+        "mark-light.png",
+        include_bytes!("console/brand/mark-light.png"),
+    ),
+    (
+        "wordmark-dark.png",
+        include_bytes!("console/brand/wordmark-dark.png"),
+    ),
+    (
+        "wordmark-light.png",
+        include_bytes!("console/brand/wordmark-light.png"),
+    ),
+    ("tile.png", include_bytes!("console/brand/tile.png")),
+    ("favicon.png", include_bytes!("console/brand/favicon.png")),
+    (
+        "logo-full.png",
+        include_bytes!("console/brand/logo-full.png"),
+    ),
+];
+
+async fn console_brand(Path(file): Path<String>) -> Response {
+    console_static(&CONSOLE_BRAND, &file, "image/png")
+}
+
 async fn console_font(Path(file): Path<String>) -> Response {
-    CONSOLE_FONTS
-        .iter()
-        .find(|(name, _)| *name == file)
-        .map_or_else(
-            || StatusCode::NOT_FOUND.into_response(),
-            |(_, bytes)| {
-                (
-                    [
-                        (header::CONTENT_TYPE, "font/woff2"),
-                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                        (header::CACHE_CONTROL, "public, max-age=86400"),
-                    ],
-                    *bytes,
-                )
-                    .into_response()
-            },
-        )
+    console_static(&CONSOLE_FONTS, &file, "font/woff2")
+}
+
+/// One of the console's own files, cached for a day.
+fn console_static(
+    files: &[(&str, &'static [u8])],
+    file: &str,
+    media_type: &'static str,
+) -> Response {
+    files.iter().find(|(name, _)| *name == file).map_or_else(
+        || StatusCode::NOT_FOUND.into_response(),
+        |(_, bytes)| {
+            (
+                [
+                    (header::CONTENT_TYPE, media_type),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    (header::CACHE_CONTROL, "public, max-age=86400"),
+                ],
+                *bytes,
+            )
+                .into_response()
+        },
+    )
 }
 
 /// The platform's admin, who is limited to no client: the only caller who sets the platform's look.

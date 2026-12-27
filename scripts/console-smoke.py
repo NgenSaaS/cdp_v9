@@ -109,6 +109,8 @@ def main():
             check(page.locator(".msg.err").count() == 0, f"{route} opens without an error")
         # Overview counts the run; Runs and the run page say where it ran.
         open_page("overview", "Overview")
+        shown = page.evaluate("[...document.querySelectorAll('.brand img')].filter(i => i.offsetParent).map(i => i.naturalWidth)")
+        check(len(shown) == 2 and all(w > 0 for w in shown), f"the Zorvek Labs logo shows in the menu: {shown}")
         check(page.locator("text=smoke-orders").count() >= 1, "overview: the run is listed")
         open_page("runs", "Runs")
         check(page.locator("tr:has-text('smoke-orders') >> text=Zorvek cloud").count() == 1, "runs: where it ran is shown")

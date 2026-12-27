@@ -9,6 +9,18 @@ These rules hold in every theme and combination:
 - **Readable colour.** Thin strokes need more contrast than regular ones, so text and secondary text are at least **7:1** against their background. Quieter text and status tags are at least 4.5:1, and input borders 3:1.
 - **Enforced checks.** `cargo test` (`appearance::tests::every_theme_is_readable`) checks every theme against these numbers. A custom accent is accepted only if it reads at 4.5:1 on the page and cards, and if text on it does too.
 
+## The logo
+
+The console uses the Zorvek Labs logo the product owner supplied, not a redrawing. The files are in `console/brand/` and served from `/console/brand/` (see its README):
+
+- **Menu:** the Z mark and the "zorvek Labs" wordmark. A dark menu shows them in white and lime (#adf52e), as in the original. A light menu (Polar, or "side menu, light") shows them in ink and a darker lime (#437800), so they stay visible on white. The page picks the version from the menu's background.
+- **Icon rail:** the mark alone.
+- **Sign-in page:** the original logo with its tagline.
+- **Browser tab:** the mark on black, as in the original.
+- **Accent colours:** the dark themes offer the brand lime (#adf52e), and the light themes offer the darker lime (#437800), which reads at 5.35:1 on white.
+
+The files come from a 288 px image, which is sharp at the sizes the console uses. A vector version from the original artwork would be sharper at large sizes; it can replace the files without code changes.
+
 ## The five themes
 
 | Theme | Light or dark | Default font | Default menu | Accent | Meant for |
