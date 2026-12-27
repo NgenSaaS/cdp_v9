@@ -55,6 +55,21 @@ enum RemoteCommand {
         #[arg(long)]
         wait: bool,
     },
+    /// Saves a pipeline to run on a machine of your own with `pipeline-cli run <file>`: its
+    /// connections filled in, its secrets as references read on that machine.
+    Download {
+        pipeline: String,
+        /// Where to save it (default `<pipeline>.yaml`); an existing file is not replaced.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Saves a whole job as one file, run with `pipeline-cli run <file>` stage by stage.
+    DownloadJob {
+        job: String,
+        /// Where to save it (default `<job>.job.yaml`); an existing file is not replaced.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -84,9 +99,14 @@ enum Command {
         #[command(flatten)]
         params: ParamArgs,
     },
-    /// Runs a pipeline once: reads the source, transforms, writes the sink and commits.
+    /// Runs a pipeline once: reads the source, transforms, writes the sink and commits. A job
+    /// file (downloaded from the platform) runs its stages in order and stops at the first
+    /// failure.
     Run {
         file: std::path::PathBuf,
+        /// For a job file: start at this stage (counted from 1), after a failure.
+        #[arg(long, default_value_t = 1)]
+        from_stage: usize,
         /// Print the outcome as one JSON object on stdout, for orchestrators.
         #[arg(long)]
         json: bool,
@@ -829,10 +849,64 @@ fn remote_command(
                 done(remote.json("POST", &format!("/v1/jobs/{}/runs", enc(&job)), Some(&body)));
             follow_job(&remote, &run, wait, json);
         }
+        RemoteCommand::Download { pipeline, out } => {
+            let got = done(remote.json(
+                "GET",
+                &format!("/v1/pipelines/{}/portable", enc(&pipeline)),
+                None,
+            ));
+            save_download(&got, out, json);
+        }
+        RemoteCommand::DownloadJob { job, out } => {
+            let got = done(remote.json("GET", &format!("/v1/jobs/{}/portable", enc(&job)), None));
+            save_download(&got, out, json);
+        }
         RemoteCommand::ResumeJob { run, wait } => {
             let again = done(remote.json("POST", &format!("/v1/job-runs/{run}/resume"), None));
             follow_job(&remote, &again, wait, json);
         }
+    }
+}
+
+/// Writes a downloaded pipeline or job to a new file and says which secrets it needs.
+fn save_download(got: &serde_json::Value, out: Option<std::path::PathBuf>, json: bool) {
+    let path = out.unwrap_or_else(|| got["file"].as_str().unwrap_or("download.yaml").into());
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, got["yaml"].as_str().unwrap_or_default().as_bytes())
+        });
+    if let Err(e) = written {
+        fail(
+            vec![
+                platform_core::Diagnostic::invalid("--out", format!("{}: {e}", path.display()))
+                    .with_code("PLAT-REMOTE-004"),
+            ],
+            json,
+        );
+    }
+    let secrets: Vec<&str> = got["secrets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "file": path.display().to_string(), "secrets": secrets })
+        );
+    } else {
+        println!("saved {}", path.display());
+        if !secrets.is_empty() {
+            println!(
+                "on the machine that runs it, these secrets must be readable: {}",
+                secrets.join(", ")
+            );
+        }
+        println!("run it with: pipeline-cli run {}", path.display());
     }
 }
 
@@ -1762,6 +1836,28 @@ fn serve(
 
 fn validate(file: &std::path::Path, json: bool, params: &pipeline_cli::RunParameters) {
     let input = read_input(file);
+    if let Some(bundle) = pipeline_cli::bundle::parse(&input) {
+        let bundle = bundle.unwrap_or_else(|e| fail(vec![e], json));
+        let mut problems = Vec::new();
+        for (name, yaml) in &bundle.pipelines {
+            if let Err(diagnostics) = pipeline_cli::validate_yaml_with_params(yaml, params) {
+                problems.extend(diagnostics.into_iter().map(|d| {
+                    let message = format!("{name}: {}", d.message);
+                    platform_core::Diagnostic { message, ..d }
+                }));
+            }
+        }
+        if !problems.is_empty() {
+            fail(problems, json);
+        }
+        println!(
+            "valid job={} stages={} pipelines={}",
+            bundle.name,
+            bundle.stages.len(),
+            bundle.pipelines.len()
+        );
+        return;
+    }
     match pipeline_cli::validate_yaml_with_params(&input, params) {
         Ok((pipeline, warnings)) if json => {
             print_json(&pipeline_cli::views::validated(&pipeline, &warnings));
@@ -1820,6 +1916,83 @@ fn run(
         pipeline_cli::run_yaml_with(&read_input(file), &options),
         json,
     );
+}
+
+fn run_command(command: Command) {
+    if let Command::Run {
+        file,
+        from_stage,
+        json,
+        params,
+    } = command
+    {
+        run_file(&file, from_stage, json, &params);
+    }
+}
+
+/// `run`: one pipeline, or a job file stage by stage.
+fn run_file(file: &std::path::Path, from_stage: usize, json: bool, params: &ParamArgs) {
+    let text = read_input(file);
+    let Some(bundle) = pipeline_cli::bundle::parse(&text) else {
+        return run(file, None, json, params);
+    };
+    let bundle = bundle.unwrap_or_else(|e| fail(vec![e], json));
+    let options = pipeline_cli::RunOptions {
+        parameters: params.parse(json),
+        ..pipeline_cli::RunOptions::default()
+    };
+    let steps = pipeline_cli::bundle::run(&bundle, from_stage, &options, |step| {
+        if json {
+            return;
+        }
+        match &step.outcome {
+            Ok(report) => eprintln!(
+                "stage {} {}: completed rows_read={} rows_written={} quarantined={}",
+                step.stage,
+                step.pipeline,
+                report.rows_read,
+                report.rows_written,
+                report.quarantined
+            ),
+            Err(diagnostics) => {
+                eprintln!("stage {} {}: failed", step.stage, step.pipeline);
+                for d in diagnostics.iter().map(platform_core::Diagnostic::redacted) {
+                    eprintln!("  error {d}");
+                }
+            }
+        }
+    })
+    .unwrap_or_else(|e| fail(vec![e], json));
+    let failed = steps.iter().find(|s| s.outcome.is_err());
+    if json {
+        let view: Vec<serde_json::Value> = steps
+            .iter()
+            .map(|s| match &s.outcome {
+                Ok(r) => serde_json::json!({"stage": s.stage, "pipeline": s.pipeline, "state": "succeeded", "report": pipeline_cli::views::run_report(r)}),
+                Err(d) => serde_json::json!({"stage": s.stage, "pipeline": s.pipeline, "state": "failed", "diagnostics": pipeline_cli::views::failed(d)}),
+            })
+            .collect();
+        print_json(
+            &serde_json::json!({"job": bundle.name, "state": if failed.is_some() { "failed" } else { "succeeded" }, "steps": view}),
+        );
+    } else if let Some(step) = failed {
+        eprintln!(
+            "job {} failed at stage {}; after fixing it, start there with: pipeline-cli run {} --from-stage {}",
+            bundle.name,
+            step.stage,
+            file.display(),
+            step.stage
+        );
+    } else {
+        println!(
+            "job {} succeeded: {} pipeline run(s)",
+            bundle.name,
+            steps.len()
+        );
+    }
+    if failed.is_some() {
+        std::process::exit(1);
+    }
 }
 
 /// `serve` with its flags.
@@ -1940,7 +2113,7 @@ fn main() {
         Command::Catalog(args) => catalog_command(args),
         Command::Probe { url } => probe(&url),
         command @ (Command::Export { .. } | Command::Import { .. }) => promotion_command(command),
-        Command::Run { file, json, params } => run(&file, None, json, &params),
+        command @ Command::Run { .. } => run_command(command),
         Command::Backfill {
             file,
             from,

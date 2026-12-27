@@ -152,6 +152,7 @@ pub mod agent;
 pub mod api;
 pub mod audience_delivery;
 pub mod auth;
+pub mod bundle;
 pub mod continuous;
 pub mod control_plane;
 pub mod drift;

@@ -80,6 +80,7 @@ GET /v1/ingestion/monitor
 GET /v1/job-runs/{id}
 GET /v1/jobs
 GET /v1/jobs/{name}
+GET /v1/jobs/{name}/portable
 GET /v1/jobs/{name}/runs
 GET /v1/mapping/suggestions/accuracy
 GET /v1/me
@@ -89,6 +90,7 @@ GET /v1/pipelines
 GET /v1/pipelines/{name}
 GET /v1/pipelines/{name}/diff
 GET /v1/pipelines/{name}/lineage
+GET /v1/pipelines/{name}/portable
 GET /v1/pipelines/{name}/versions/{version}
 GET /v1/platform/settings
 GET /v1/privacy-report

@@ -159,6 +159,11 @@ def main():
         page.select_option("select[aria-label='Add a pipeline to stage 2']", "smoke-products-" + U)
         page.click("#job-save")
         page.wait_for_selector(f"h1:text-is('smoke-job-{U}')", timeout=15000)
+        with page.expect_download() as got:
+            page.click("button:has-text('Download portable')")
+        check(got.value.suggested_filename == f"smoke-job-{U}.job.yaml", "job: downloaded as one file")
+        check("pipeline-cli run" in page.locator(".msg.info").inner_text() and "secret://env/SMOKE_PG_URL" in page.locator(".msg.info").inner_text(),
+              "job: the download says how to run it and which secrets it needs")
         page.click("button:has-text('Run now')")
         page.wait_for_selector("h1:has-text('Job run #')", timeout=15000)
         for _ in range(3):
