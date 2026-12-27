@@ -7,6 +7,56 @@ struct Cli {
     command: Command,
 }
 
+/// What `pipeline-cli remote` does.
+#[derive(Subcommand)]
+enum RemoteCommand {
+    /// Who the key signs in as, its role and client.
+    Whoami,
+    /// The client's connections.
+    Connections,
+    /// The client's pipelines, with what each reads and writes and its last run.
+    Pipelines,
+    /// Checks a pipeline document on the platform, against the client's connections.
+    Validate { file: std::path::PathBuf },
+    /// Registers a pipeline document as a new version.
+    Register { file: std::path::PathBuf },
+    /// Starts a pipeline; with --wait, follows it and exits non-zero if it fails.
+    Run {
+        pipeline: String,
+        /// A run parameter, name=value (repeatable).
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        params: Vec<String>,
+        #[arg(long)]
+        wait: bool,
+    },
+    /// The latest runs, optionally of one pipeline.
+    Runs {
+        #[arg(long)]
+        pipeline: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// A run's log lines.
+    Logs { run: i64 },
+    /// The client's jobs.
+    Jobs,
+    /// Starts a job; with --wait, follows it stage by stage and exits non-zero if it fails.
+    RunJob {
+        job: String,
+        /// Start at this stage (counted from 1).
+        #[arg(long)]
+        from_stage: Option<usize>,
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Resumes a failed job run from the stage that failed; with --wait, follows it.
+    ResumeJob {
+        run: i64,
+        #[arg(long)]
+        wait: bool,
+    },
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Checks a pipeline document and prints what is wrong, without reading any data.
@@ -324,6 +374,24 @@ enum Command {
         #[arg(long, env = "CDP_OVERLAY", value_name = "FILE")]
         overlay: Option<std::path::PathBuf>,
     },
+    /// Works with the platform through its API with a client's own key: list, check, register
+    /// and run pipelines and jobs, follow runs, read logs. Needs no database access.
+    Remote {
+        /// The platform's address (https; http only for this machine).
+        #[arg(long, env = "CDP_URL", global = true)]
+        server: Option<String>,
+        /// A file whose first line is the key; default: the `CDP_API_KEY` variable.
+        #[arg(long, env = "CDP_API_KEY_FILE", value_name = "FILE", global = true)]
+        key_file: Option<std::path::PathBuf>,
+        /// The client to work in, for a key that may work in several (a client's own key needs none).
+        #[arg(long, env = "CDP_WORKSPACE", global = true)]
+        workspace: Option<String>,
+        /// Print the platform's JSON answer instead of text.
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        what: RemoteCommand,
+    },
     /// Serves the REST API (its description is at /v1/openapi.json).
     Serve {
         /// Address to listen on. A non-loopback address needs OIDC or a token.
@@ -512,6 +580,292 @@ fn read_input(file: &std::path::Path) -> String {
         eprintln!("cannot read {}: {error}", file.display());
         std::process::exit(2);
     })
+}
+
+fn remote_dispatch(command: Command) {
+    if let Command::Remote {
+        server,
+        key_file,
+        workspace,
+        json,
+        what,
+    } = command
+    {
+        remote_command(
+            server.as_deref(),
+            key_file.as_deref(),
+            workspace.as_deref(),
+            json,
+            what,
+        );
+    }
+}
+
+/// `pipeline-cli remote …`: every command is one API request (or a few, to follow a run).
+#[allow(clippy::too_many_lines)] // one match over the subcommands
+fn remote_command(
+    server: Option<&str>,
+    key_file: Option<&std::path::Path>,
+    workspace: Option<&str>,
+    json: bool,
+    what: RemoteCommand,
+) {
+    use pipeline_cli::remote::{Remote, enc, lines, run_body, text, wait_run};
+    use serde_json::Value;
+    let remote = Remote::new(server, key_file, workspace).unwrap_or_else(|e| fail(vec![e], json));
+    let done =
+        |r: Result<Value, Vec<platform_core::Diagnostic>>| r.unwrap_or_else(|d| fail(d, json));
+    let show = |value: &Value, plain: String| {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(value).unwrap_or_default()
+            );
+        } else {
+            println!("{plain}");
+        }
+    };
+    let read = |file: &std::path::Path| read_input(file);
+    match what {
+        RemoteCommand::Whoami => {
+            let me = done(remote.json("GET", "/v1/me", None));
+            let plain = format!(
+                "{} ({}){}",
+                text(&me["subject"]),
+                text(&me["role"]),
+                me["customers"]
+                    .as_array()
+                    .map_or(String::new(), |c| format!(
+                        " in {}",
+                        c.iter().map(text).collect::<Vec<_>>().join(", ")
+                    ))
+            );
+            show(&me, plain);
+        }
+        RemoteCommand::Connections => {
+            let list = done(remote.json("GET", "/v1/sources", None));
+            let plain = lines(
+                &list,
+                &[
+                    ("NAME", &|i: &Value| text(&i["name"])),
+                    ("TYPE", &|i: &Value| text(&i["connector"])),
+                    ("LAST TEST", &|i: &Value| {
+                        i["last_test"]["ok"].as_bool().map_or("never".into(), |ok| {
+                            if ok { "passed".into() } else { "failed".into() }
+                        })
+                    }),
+                ],
+            );
+            show(&list, plain);
+        }
+        RemoteCommand::Pipelines => {
+            let list = done(remote.json("GET", "/v1/pipelines", None));
+            let end = |e: &Value| {
+                format!(
+                    "{}{}",
+                    text(&e["name"]),
+                    e["table"]
+                        .as_str()
+                        .map_or(String::new(), |t| format!(" · {t}"))
+                )
+            };
+            let plain = lines(
+                &list,
+                &[
+                    ("PIPELINE", &|i: &Value| text(&i["name"])),
+                    ("FROM", &|i: &Value| end(&i["from"])),
+                    ("TO", &|i: &Value| end(&i["to"])),
+                    ("MODE", &|i: &Value| text(&i["mode"])),
+                    ("VERSION", &|i: &Value| format!("v{}", text(&i["version"]))),
+                    ("LAST RUN", &|i: &Value| text(&i["last_run"]["state"])),
+                ],
+            );
+            show(&list, plain);
+        }
+        RemoteCommand::Validate { file } => {
+            let answer = remote
+                .call("POST", "/v1/validate", Some(&read(&file)))
+                .unwrap_or_else(|e| fail(vec![e], json));
+            let ok = (200..300).contains(&answer.status);
+            let body = answer.body.clone();
+            if !ok {
+                done(answer.ok());
+            }
+            let warnings = body["warnings"].as_array().map_or(0, Vec::len);
+            show(
+                &body,
+                format!(
+                    "valid{}",
+                    if warnings == 0 {
+                        String::new()
+                    } else {
+                        format!(", {warnings} warning(s)")
+                    }
+                ),
+            );
+        }
+        RemoteCommand::Register { file } => {
+            let r = done(remote.json("POST", "/v1/pipelines", Some(&read(&file))));
+            show(
+                &r,
+                format!("registered {} v{}", text(&r["name"]), text(&r["version"])),
+            );
+        }
+        RemoteCommand::Run {
+            pipeline,
+            params,
+            wait,
+        } => {
+            let job = done(remote.json(
+                "POST",
+                &format!("/v1/pipelines/{}/runs", enc(&pipeline)),
+                Some(&run_body(&params)),
+            ));
+            let id = job["id"].as_i64().unwrap_or_default();
+            if !wait {
+                show(&job, format!("queued run {id}"));
+                return;
+            }
+            let run = done(wait_run(&remote, id, json));
+            show(
+                &run,
+                format!(
+                    "run {id} {} · {} rows written",
+                    text(&run["state"]),
+                    text(&run["rows_written"])
+                ),
+            );
+            if run["state"] != "succeeded" {
+                if let Some(error) = run["error"].as_str() {
+                    eprintln!("error: {error}");
+                }
+                std::process::exit(1);
+            }
+        }
+        RemoteCommand::Runs { pipeline, limit } => {
+            let path = format!(
+                "/v1/runs?limit={limit}{}",
+                pipeline.map_or(String::new(), |p| format!("&pipeline={}", enc(&p)))
+            );
+            let list = done(remote.json("GET", &path, None));
+            let plain = lines(
+                &list,
+                &[
+                    ("RUN", &|i: &Value| text(&i["id"])),
+                    ("PIPELINE", &|i: &Value| text(&i["pipeline"])),
+                    ("STARTED", &|i: &Value| text(&i["started_at"])),
+                    ("ROWS", &|i: &Value| text(&i["rows_written"])),
+                    ("RAN ON", &|i: &Value| text(&i["ran_on"])),
+                    ("RESULT", &|i: &Value| text(&i["state"])),
+                ],
+            );
+            show(&list, plain);
+        }
+        RemoteCommand::Logs { run } => {
+            let mut after = 0_i64;
+            let mut all = Vec::new();
+            loop {
+                let page = done(remote.json(
+                    "GET",
+                    &format!("/v1/runs/{run}/logs?after={after}&limit=1000"),
+                    None,
+                ));
+                let got = page["lines"].as_array().cloned().unwrap_or_default();
+                let n = got.len();
+                all.extend(got);
+                after = page["next"].as_i64().unwrap_or(after);
+                if n < 1000 {
+                    break;
+                }
+            }
+            let plain = all
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{}  {:<5}  {}",
+                        text(&l["at"]),
+                        text(&l["level"]),
+                        text(&l["message"])
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            show(&Value::Array(all), plain);
+        }
+        RemoteCommand::Jobs => {
+            let list = done(remote.json("GET", "/v1/jobs", None));
+            let stages = |i: &Value| {
+                i["stages"].as_array().map_or(String::new(), |s| {
+                    s.iter()
+                        .map(|st| {
+                            st.as_array().map_or(String::new(), |p| {
+                                p.iter().map(text).collect::<Vec<_>>().join(" + ")
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" -> ")
+                })
+            };
+            let plain = lines(
+                &list,
+                &[
+                    ("JOB", &|i: &Value| text(&i["name"])),
+                    ("STAGES", &stages),
+                    ("SCHEDULE", &|i: &Value| text(&i["schedule"]["cron"])),
+                    ("LAST RUN", &|i: &Value| text(&i["last_run"]["state"])),
+                ],
+            );
+            show(&list, plain);
+        }
+        RemoteCommand::RunJob {
+            job,
+            from_stage,
+            wait,
+        } => {
+            let body =
+                serde_json::json!({ "from_stage": from_stage.map_or(0, |s| s.saturating_sub(1)) })
+                    .to_string();
+            let run =
+                done(remote.json("POST", &format!("/v1/jobs/{}/runs", enc(&job)), Some(&body)));
+            follow_job(&remote, &run, wait, json);
+        }
+        RemoteCommand::ResumeJob { run, wait } => {
+            let again = done(remote.json("POST", &format!("/v1/job-runs/{run}/resume"), None));
+            follow_job(&remote, &again, wait, json);
+        }
+    }
+}
+
+fn follow_job(
+    remote: &pipeline_cli::remote::Remote,
+    run: &serde_json::Value,
+    wait: bool,
+    json: bool,
+) {
+    let id = run["id"].as_i64().unwrap_or_default();
+    if !wait {
+        if json {
+            println!("{}", serde_json::to_string_pretty(run).unwrap_or_default());
+        } else {
+            println!("started job run {id}");
+        }
+        return;
+    }
+    let end = pipeline_cli::remote::wait_job(remote, id, json).unwrap_or_else(|d| fail(d, json));
+    if json {
+        println!("{}", serde_json::to_string_pretty(&end).unwrap_or_default());
+    } else {
+        println!("job run {id} {}", end["state"].as_str().unwrap_or_default());
+    }
+    if end["state"] != "succeeded" {
+        if let Some(error) = end["error"].as_str() {
+            eprintln!("error: {error}");
+        }
+        if end["state"] == "failed" {
+            eprintln!("resume it from the failed stage with: pipeline-cli remote resume-job {id}");
+        }
+        std::process::exit(1);
+    }
 }
 
 fn print_diagnostics(diagnostics: Vec<platform_core::Diagnostic>) -> ! {
@@ -1520,6 +1874,7 @@ fn main() {
             timezone,
         } => convert_kettle(&paths, &out, timezone),
         command @ Command::Agent { .. } => agent_command(command),
+        command @ Command::Remote { .. } => remote_dispatch(command),
         Command::ConvertTalend { paths, out } => {
             match pipeline_cli::talend::convert(&paths)
                 .and_then(|c| pipeline_cli::talend::write(&c, &out).map(|()| c))

@@ -1,0 +1,44 @@
+# Working from a terminal: `pipeline-cli remote`
+
+`pipeline-cli remote` works with the platform through its API, with a client's own key. It needs no access to the control database, so a client can use it from any machine that can reach the platform over HTTPS. Every command is an API request, authorised and audited like the console's, so a key sees and changes only its own client.
+
+## Set up
+
+1. In the console, open **Team and API keys** and make a key with the role the person needs: viewer reads, operator runs, engineer registers. The key is shown once.
+2. Save it in a file that only you can read, for example `~/.zorvek/key`.
+3. Tell the program where the platform is and where the key is:
+
+```
+export CDP_URL=https://zorvek.example.com
+export CDP_API_KEY_FILE=~/.zorvek/key
+```
+
+`--server` and `--key-file` do the same for one command. `CDP_API_KEY` holds the key itself when a file is not practical. A key that may work in several clients takes `--workspace <client>`; a client's own key needs none.
+
+The program refuses a plain `http` address unless it is this machine, so a key never crosses the network in the clear.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `remote whoami` | Who the key signs in as, its role and client |
+| `remote connections` | The client's connections and whether their last test passed |
+| `remote pipelines` | The client's pipelines: what each reads and writes, its mode, version and last run |
+| `remote validate <file>` | Checks a pipeline document on the platform, against the client's connections |
+| `remote register <file>` | Registers it as a new version |
+| `remote run <pipeline> [--param name=value] [--wait]` | Starts it; with `--wait`, follows it and exits with 1 if it fails |
+| `remote runs [--pipeline <name>] [--limit n]` | The latest runs, with where each ran |
+| `remote logs <run>` | A run's log lines |
+| `remote jobs` | The client's jobs and their stages |
+| `remote run-job <job> [--from-stage n] [--wait]` | Starts a job; with `--wait`, follows each stage and exits with 1 if it fails |
+| `remote resume-job <job run> [--wait]` | Starts a failed job run again from the stage that failed |
+
+`--json` prints the platform's JSON answer instead of text, for scripts.
+
+## In a scheduler of your own
+
+`run --wait` and `run-job --wait` exit with 0 only when the run succeeded, so cron, Windows Task Scheduler or an orchestrator can start a pipeline or a job on the platform and act on the result:
+
+```
+pipeline-cli remote run-job nightly-load --wait || notify-team "nightly load failed"
+```
