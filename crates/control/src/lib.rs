@@ -57,6 +57,7 @@ pub mod ingest;
 pub mod ingestlog;
 pub mod job_defs;
 pub mod lifecycle;
+pub mod machines;
 pub mod mappings;
 pub mod matching;
 pub mod matchqueue;
@@ -1750,6 +1751,23 @@ CREATE INDEX job_runs_by_job ON {s}.job_runs (workspace, job, id DESC);
 CREATE UNIQUE INDEX job_runs_one_running ON {s}.job_runs (workspace, job) WHERE state = 'running';
 ALTER TABLE {s}.jobs ADD COLUMN job_run_id bigint, ADD COLUMN job_stage integer;
 CREATE INDEX jobs_by_job_run ON {s}.jobs (job_run_id) WHERE job_run_id IS NOT NULL;
+",
+    // Machines (E36-31): a client's own computers, by public key, that may open sealed downloads.
+    "
+CREATE TABLE {s}.machines (
+    workspace text NOT NULL,
+    name text NOT NULL,
+    public_key text NOT NULL,
+    fingerprint text NOT NULL,
+    description text,
+    added_by text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    revoked_at timestamptz,
+    revoked_by text,
+    last_sealed_at timestamptz,
+    seals bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (workspace, name)
+);
 ",
 ];
 

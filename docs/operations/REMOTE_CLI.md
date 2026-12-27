@@ -57,6 +57,10 @@ A downloaded job is one file holding its stages and every pipeline. `pipeline-cl
 
 A run on your own machine reports nothing to the platform: no run history, logs, set-aside rows or lineage appear in the console, and a schedule is yours to set (cron, Task Scheduler, an orchestrator). For runs in your own network that do report back, use an agent (console, Where it runs). The console's pipeline and job pages have the same **Download portable** button.
 
+## Sealed: the secrets inside, for one machine
+
+To give a machine a pipeline or job that carries its secret values, so that the machine needs no secret store, use a sealed download (`remote seal`, `remote seal-job`, `remote machines`, `remote add-machine`, `remote revoke-machine`). Only one registered machine can open the file, until it expires. See [SEALED_DOWNLOADS.md](SEALED_DOWNLOADS.md).
+
 ## In a scheduler of your own
 
 `run --wait` and `run-job --wait` exit with 0 only when the run succeeded, so cron, Windows Task Scheduler or an orchestrator can start a pipeline or a job on the platform and act on the result:

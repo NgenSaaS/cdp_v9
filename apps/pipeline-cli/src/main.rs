@@ -70,6 +70,57 @@ enum RemoteCommand {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+    /// The client's machines that may open sealed downloads.
+    Machines,
+    /// Adds a machine by the public key `pipeline-cli machine init` printed on it (admin).
+    AddMachine {
+        name: String,
+        #[arg(long)]
+        public_key: String,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Revokes a machine: no new sealed download is made for it (admin).
+    RevokeMachine { name: String },
+    /// Saves a pipeline with its secret values, sealed so only one machine can open it.
+    Seal {
+        pipeline: String,
+        /// The registered machine to seal it for.
+        #[arg(long)]
+        machine: String,
+        /// How many days it can be opened (1 to 90; default 7).
+        #[arg(long)]
+        days: Option<i64>,
+        /// Where to save it (default `<pipeline>.<machine>.sealed`); an existing file is not replaced.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Saves a whole job with its secret values, sealed so only one machine can open it.
+    SealJob {
+        job: String,
+        #[arg(long)]
+        machine: String,
+        #[arg(long)]
+        days: Option<i64>,
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum MachineCommand {
+    /// Makes this machine's key pair for sealed downloads: the private key in a new file that
+    /// stays here, the public key printed for an admin to add on the platform.
+    Init {
+        /// The private key file to write (it must not exist yet).
+        #[arg(long, default_value = "machine.key")]
+        out: std::path::PathBuf,
+    },
+    /// Prints the public key of a key file again.
+    PublicKey {
+        #[arg(long, default_value = "machine.key")]
+        key: std::path::PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -107,11 +158,25 @@ enum Command {
         /// For a job file: start at this stage (counted from 1), after a failure.
         #[arg(long, default_value_t = 1)]
         from_stage: usize,
+        /// For a sealed file: this machine's key file (from `pipeline-cli machine init`).
+        #[arg(long, env = "CDP_MACHINE_KEY", value_name = "FILE")]
+        machine_key: Option<std::path::PathBuf>,
         /// Print the outcome as one JSON object on stdout, for orchestrators.
         #[arg(long)]
         json: bool,
         #[command(flatten)]
         params: ParamArgs,
+    },
+    /// A machine's key for sealed downloads.
+    Machine {
+        #[command(subcommand)]
+        what: MachineCommand,
+    },
+    /// Serves the seal service: the only process that reads secret values for sealed downloads.
+    /// Its token is `CDP_SEALER_TOKEN`; give the API the same token and `CDP_SEALER_URL`.
+    Sealer {
+        #[arg(long, default_value = "127.0.0.1:8090")]
+        listen: std::net::SocketAddr,
     },
     /// Reloads a range of an incremental source; the live cursor does not move.
     Backfill {
@@ -861,6 +926,77 @@ fn remote_command(
             let got = done(remote.json("GET", &format!("/v1/jobs/{}/portable", enc(&job)), None));
             save_download(&got, out, json);
         }
+        RemoteCommand::Machines => {
+            let got = done(remote.json("GET", "/v1/machines", None));
+            if json {
+                print_json(&got);
+            } else {
+                for m in got["machines"].as_array().into_iter().flatten() {
+                    println!(
+                        "{}\t{}\t{}\tseals={}",
+                        m["name"].as_str().unwrap_or(""),
+                        m["state"].as_str().unwrap_or(""),
+                        m["fingerprint"].as_str().unwrap_or(""),
+                        m["seals"]
+                    );
+                }
+            }
+        }
+        RemoteCommand::AddMachine {
+            name,
+            public_key,
+            description,
+        } => {
+            let body = serde_json::json!({ "public_key": public_key, "description": description })
+                .to_string();
+            let got =
+                done(remote.json("PUT", &format!("/v1/machines/{}", enc(&name)), Some(&body)));
+            if json {
+                print_json(&got);
+            } else {
+                println!(
+                    "added machine {name} (key {})",
+                    got["fingerprint"].as_str().unwrap_or("")
+                );
+            }
+        }
+        RemoteCommand::RevokeMachine { name } => {
+            let got = done(remote.json("DELETE", &format!("/v1/machines/{}", enc(&name)), None));
+            if json {
+                print_json(&got);
+            } else {
+                println!("revoked machine {name}");
+                println!("{}", got["note"].as_str().unwrap_or(""));
+            }
+        }
+        RemoteCommand::Seal {
+            pipeline,
+            machine,
+            days,
+            out,
+        } => {
+            let body = serde_json::json!({ "machine": machine, "days": days }).to_string();
+            let got = done(remote.json(
+                "POST",
+                &format!("/v1/pipelines/{}/sealed", enc(&pipeline)),
+                Some(&body),
+            ));
+            save_download(&got, out, json);
+        }
+        RemoteCommand::SealJob {
+            job,
+            machine,
+            days,
+            out,
+        } => {
+            let body = serde_json::json!({ "machine": machine, "days": days }).to_string();
+            let got = done(remote.json(
+                "POST",
+                &format!("/v1/jobs/{}/sealed", enc(&job)),
+                Some(&body),
+            ));
+            save_download(&got, out, json);
+        }
         RemoteCommand::ResumeJob { run, wait } => {
             let again = done(remote.json("POST", &format!("/v1/job-runs/{run}/resume"), None));
             follow_job(&remote, &again, wait, json);
@@ -870,6 +1006,9 @@ fn remote_command(
 
 /// Writes a downloaded pipeline or job to a new file and says which secrets it needs.
 fn save_download(got: &serde_json::Value, out: Option<std::path::PathBuf>, json: bool) {
+    if got.get("sealed").is_some() {
+        return save_sealed(got, out, json);
+    }
     let path = out.unwrap_or_else(|| got["file"].as_str().unwrap_or("download.yaml").into());
     let written = std::fs::OpenOptions::new()
         .write(true)
@@ -907,6 +1046,47 @@ fn save_download(got: &serde_json::Value, out: Option<std::path::PathBuf>, json:
             );
         }
         println!("run it with: pipeline-cli run {}", path.display());
+    }
+}
+
+/// Writes a sealed download to a new file and says where it can be opened.
+fn save_sealed(got: &serde_json::Value, out: Option<std::path::PathBuf>, json: bool) {
+    let path = out.unwrap_or_else(|| got["file"].as_str().unwrap_or("download.sealed").into());
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut f| {
+            std::io::Write::write_all(
+                &mut f,
+                got["sealed"].as_str().unwrap_or_default().as_bytes(),
+            )
+        });
+    if let Err(e) = written {
+        fail(
+            vec![
+                platform_core::Diagnostic::invalid("--out", format!("{}: {e}", path.display()))
+                    .with_code("PLAT-REMOTE-004"),
+            ],
+            json,
+        );
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "file": path.display().to_string(), "machine": got["machine"], "expires_at": got["expires_at"], "secrets": got["secrets"] })
+        );
+    } else {
+        println!(
+            "saved {}: only machine {} can open it, until {}",
+            path.display(),
+            got["machine"].as_str().unwrap_or(""),
+            got["expires_at"].as_str().unwrap_or("")
+        );
+        println!(
+            "run it there with: pipeline-cli run {} --machine-key <its key file>",
+            path.display()
+        );
     }
 }
 
@@ -1919,22 +2099,122 @@ fn run(
 }
 
 fn run_command(command: Command) {
-    if let Command::Run {
-        file,
-        from_stage,
-        json,
-        params,
-    } = command
-    {
-        run_file(&file, from_stage, json, &params);
+    match command {
+        Command::Run {
+            file,
+            from_stage,
+            machine_key,
+            json,
+            params,
+        } => run_file(&file, from_stage, machine_key.as_deref(), json, &params),
+        Command::Backfill {
+            file,
+            from,
+            to,
+            json,
+            params,
+        } => run(
+            &file,
+            Some(pipeline_cli::Backfill { from, to }),
+            json,
+            &params,
+        ),
+        Command::Machine { what } => machine_command(what),
+        Command::Sealer { listen } => {
+            if let Err(e) = pipeline_cli::sealer::serve(listen) {
+                print_diagnostics(vec![e]);
+            }
+        }
+        _ => {}
     }
 }
 
-/// `run`: one pipeline, or a job file stage by stage.
-fn run_file(file: &std::path::Path, from_stage: usize, json: bool, params: &ParamArgs) {
-    let text = read_input(file);
+fn machine_command(what: MachineCommand) {
+    let failed = |e: platform_core::Diagnostic| -> ! { fail(vec![e], false) };
+    match what {
+        MachineCommand::Init { out } => {
+            let key = pipeline_cli::sealed::MachineKey::generate().unwrap_or_else(|e| failed(e));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let written = options
+                .open(&out)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, key.file_text().as_bytes()));
+            if let Err(e) = written {
+                failed(
+                    platform_core::Diagnostic::invalid("--out", format!("{}: {e}", out.display()))
+                        .with_code("PLAT-SEAL-007"),
+                );
+            }
+            println!(
+                "wrote this machine's private key to {} (keep it here; never copy it)",
+                out.display()
+            );
+            println!("public key, for an admin to add on the platform:");
+            println!("{}", key.public_text());
+        }
+        MachineCommand::PublicKey { key } => {
+            let key = pipeline_cli::sealed::MachineKey::parse(&read_input(&key))
+                .unwrap_or_else(|e| failed(e));
+            println!("{}", key.public_text());
+        }
+    }
+}
+
+/// Opens a sealed file with this machine's key: the document inside, with its secret values
+/// made available to this process only.
+fn open_sealed(text: &str, machine_key: Option<&std::path::Path>, json: bool) -> String {
+    let Some(path) = machine_key else {
+        fail(
+            vec![platform_core::Diagnostic::invalid(
+                "--machine-key",
+                "this is a sealed file: give this machine's key with --machine-key <file> (or CDP_MACHINE_KEY)",
+            )
+            .with_code("PLAT-SEAL-007")],
+            json,
+        );
+    };
+    let key = pipeline_cli::sealed::MachineKey::parse(&read_input(path))
+        .unwrap_or_else(|e| fail(vec![e], json));
+    let payload = pipeline_cli::sealed::open(text, &key, chrono::Utc::now())
+        .unwrap_or_else(|e| fail(vec![e], json));
+    if !json {
+        eprintln!(
+            "opened sealed {} {}{} for this machine; {} secret(s); it can be opened until {}",
+            payload.kind,
+            payload.name,
+            payload
+                .version
+                .map(|v| format!(" version {v}"))
+                .unwrap_or_default(),
+            payload.secrets.len(),
+            payload.expires_at
+        );
+    }
+    let document = payload.document.clone();
+    connectors::secrets::use_sealed_values(payload.secrets);
+    document
+}
+
+/// `run`: one pipeline, or a job file stage by stage; either may be sealed.
+fn run_file(
+    file: &std::path::Path,
+    from_stage: usize,
+    machine_key: Option<&std::path::Path>,
+    json: bool,
+    params: &ParamArgs,
+) {
+    let mut text = read_input(file);
+    if pipeline_cli::sealed::is_sealed(&text) {
+        text = open_sealed(&text, machine_key, json);
+    }
     let Some(bundle) = pipeline_cli::bundle::parse(&text) else {
-        return run(file, None, json, params);
+        let options = pipeline_cli::RunOptions {
+            parameters: params.parse(json),
+            ..pipeline_cli::RunOptions::default()
+        };
+        return print_run(pipeline_cli::run_yaml_with(&text, &options), json);
     };
     let bundle = bundle.unwrap_or_else(|e| fail(vec![e], json));
     let options = pipeline_cli::RunOptions {
@@ -2113,18 +2393,9 @@ fn main() {
         Command::Catalog(args) => catalog_command(args),
         Command::Probe { url } => probe(&url),
         command @ (Command::Export { .. } | Command::Import { .. }) => promotion_command(command),
-        command @ Command::Run { .. } => run_command(command),
-        Command::Backfill {
-            file,
-            from,
-            to,
-            json,
-            params,
-        } => run(
-            &file,
-            Some(pipeline_cli::Backfill { from, to }),
-            json,
-            &params,
-        ),
+        command @ (Command::Run { .. }
+        | Command::Backfill { .. }
+        | Command::Machine { .. }
+        | Command::Sealer { .. }) => run_command(command),
     }
 }

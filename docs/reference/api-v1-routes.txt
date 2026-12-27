@@ -6,6 +6,7 @@ DELETE /v1/customers/model/attributes/{name}
 DELETE /v1/event-refresh/{segment}
 DELETE /v1/event-streams/{name}
 DELETE /v1/jobs/{name}
+DELETE /v1/machines/{name}
 DELETE /v1/quality/custom-rules/{name}
 DELETE /v1/refresh-schedules/{kind}/{name}
 DELETE /v1/searches/{name}
@@ -82,6 +83,7 @@ GET /v1/jobs
 GET /v1/jobs/{name}
 GET /v1/jobs/{name}/portable
 GET /v1/jobs/{name}/runs
+GET /v1/machines
 GET /v1/mapping/suggestions/accuracy
 GET /v1/me
 GET /v1/openapi.json
@@ -194,10 +196,12 @@ POST /v1/job-runs/{id}/{action}
 POST /v1/jobs/{name}/pause
 POST /v1/jobs/{name}/resume
 POST /v1/jobs/{name}/runs
+POST /v1/jobs/{name}/sealed
 POST /v1/pipelines
 POST /v1/pipelines/{name}/pause
 POST /v1/pipelines/{name}/resume
 POST /v1/pipelines/{name}/runs
+POST /v1/pipelines/{name}/sealed
 POST /v1/plan
 POST /v1/quality/failed/reprocess
 POST /v1/quality/failed/{id}/dismiss
@@ -243,6 +247,7 @@ PUT /v1/identity/match-config
 PUT /v1/identity/settings
 PUT /v1/identity/survivorship
 PUT /v1/jobs/{name}
+PUT /v1/machines/{name}
 PUT /v1/pipelines/{name}/runs-on
 PUT /v1/quality/custom-rules/{name}
 PUT /v1/refresh-schedules/{kind}/{name}

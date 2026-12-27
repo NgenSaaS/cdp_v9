@@ -640,6 +640,25 @@ function portableNote(got) {
     '\nA run there reports nothing back to Zorvek; for run history here, use an agent (Where it runs).');
 }
 
+// A sealed download: the pipeline or job with its secret values, which only one registered machine
+// can open, until it expires. The values are read and encrypted by the seal service, not here.
+async function sealedForm(path, out) {
+  const got = await settle(get(ws('/v1/machines')));
+  const machines = ((got && got.machines) || []).filter((m) => m.state === 'active');
+  if (!machines.length) return msg('info', 'No machine can receive a sealed file yet. On the machine, run: pipeline-cli machine init. Then an admin adds the public key it prints under Where it runs → Machines for sealed files.');
+  const machine = select(machines.map((m) => [m.name, m.name + ' (' + m.fingerprint + ')']), machines[0].name, { 'aria-label': 'Machine' });
+  const days = input({ type: 'number', min: '1', max: '90', value: '7', 'aria-label': 'Days' });
+  const go = button('Seal and download', async () => {
+    const done = await post(ws(path + '/sealed'), { machine: machine.value, days: Number(days.value) });
+    download(done.file, done.sealed, 'application/octet-stream');
+    out.replaceChildren(msg('ok', 'Saved ' + done.file + '. Only machine ' + done.machine + ' can open it, until ' + when(done.expires_at) + '. Run it there with: pipeline-cli run ' + done.file + ' --machine-key <its key file>.\n' +
+      (done.secrets.length ? 'It holds the values of: ' + done.secrets.join(', ') + '. Revoking the machine does not recall a copied file before it expires: rotate these secrets if the machine is lost.' : 'It holds no secrets.') +
+      '\nA run there reports nothing back to Zorvek.'));
+  }, { primary: true, out });
+  return card('Sealed download', note('The file carries the secret values, encrypted for one of your machines. Nothing decrypted is written to disk there.'),
+    h('div', { class: 'row' }, field('For machine', machine), field('Can be opened for (days)', days), h('div', { style: 'flex:0 0 auto' }, go)));
+}
+
 // --- Jobs ----------------------------------------------------------------------------------------------
 
 const JOB_STATE = { running: ['info', 'Running'], succeeded: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['mut', 'Cancelled'] };
@@ -674,6 +693,7 @@ async function jobScreen(name) {
       can('operator') && !running ? button('Run now', async () => { const r = await post(ws('/v1/jobs/' + enc + '/runs'), {}); location.hash = '#/job-runs/' + r.id; }, { primary: true, out }) : null,
       can('operator') && job.schedule ? button(job.schedule.enabled ? 'Pause schedule' : 'Resume schedule', async () => { await post(ws('/v1/jobs/' + enc + (job.schedule.enabled ? '/pause' : '/resume'))); route(); }, { out }) : null,
       button('Download portable', async () => { const got = await get(ws('/v1/jobs/' + enc + '/portable')); download(got.file, got.yaml, 'application/yaml'); out.replaceChildren(portableNote(got)); }, { out }),
+      can('engineer') ? button('Download sealed', async () => { out.replaceChildren(await sealedForm('/v1/jobs/' + enc, out)); }, { out }) : null,
       can('engineer') ? h('a', { class: 'b', href: '#/jobs/' + enc + '/edit', style: 'text-decoration:none;display:inline-flex;align-items:center' }, 'Edit') : null),
     out,
     card('Steps', h('div', { class: 'acts', style: 'align-items:stretch' }, job.stages.flatMap((st, i) => [
@@ -805,7 +825,8 @@ async function pipelineScreen(name) {
   const vs = p.versions || [];
   view.replaceChildren(
     page(p.name, endText(summary.from) + ' → ' + endText(summary.to) + ' · ' + (summary.mode || '') + ' · v' + p.version, operator ? runNow : null, operator ? flip : null,
-      button('Download portable', async () => { const got = await get(ws('/v1/pipelines/' + enc + '/portable')); download(got.file, got.yaml, 'application/yaml'); out.replaceChildren(portableNote(got)); }, { out })),
+      button('Download portable', async () => { const got = await get(ws('/v1/pipelines/' + enc + '/portable')); download(got.file, got.yaml, 'application/yaml'); out.replaceChildren(portableNote(got)); }, { out }),
+      can('engineer') ? button('Download sealed', async () => { out.replaceChildren(await sealedForm('/v1/pipelines/' + enc, out)); }, { out }) : null),
     out,
     h('div', { class: 'g2' },
       card('About', table(['', ''], [
@@ -1183,7 +1204,8 @@ async function runScreen(id) {
 const AGENT_HEALTH = { online: ['ok', 'Online'], degraded: ['warn', 'Online, last run failed'], stale: ['warn', 'Quiet'], offline: ['bad', 'Offline'], never_connected: ['mut', 'Not connected yet'], revoked: ['mut', 'Revoked'] };
 async function runtimeScreen() {
   const admin = can('admin');
-  const [agentsData, enrolData, pipes, runs] = await Promise.all([get(ws('/v1/agents')), settle(get(ws('/v1/agents/enrolments'))), settle(get(ws('/v1/pipelines'))), settle(get(ws('/v1/runs?limit=200')))]);
+  const [agentsData, enrolData, pipes, runs, machineData] = await Promise.all([get(ws('/v1/agents')), settle(get(ws('/v1/agents/enrolments'))), settle(get(ws('/v1/pipelines'))), settle(get(ws('/v1/runs?limit=200'))), settle(get(ws('/v1/machines')))]);
+  const machines = (machineData && machineData.machines) || [];
   const agents = agentsData.agents;
   const enrolments = (enrolData && enrolData.enrolments) || [];
   const live = agents.filter((a) => !a.revoked_at);
@@ -1233,9 +1255,28 @@ async function runtimeScreen() {
         e.state === 'pending' ? button('Withdraw', async () => { await del(ws('/v1/agents/enrolments/' + encodeURIComponent(e.id))); route(); }, { small: true, out }) : ''])) : null,
       h('div', { class: 'row', style: 'margin-top:12px' }, field('Agent name', ename), h('div', { style: 'flex:0 0 auto' }, enrol)),
       note('Enrolments, key renewals and revokes are recorded in the audit trail. No key is ever written to it.')) : null,
+    card('Machines for sealed files',
+      note('A sealed file is a pipeline or job with its secret values, encrypted so only one of these machines can open it. On the machine, run pipeline-cli machine init: the private key stays there, and you add the public key it prints here.'),
+      machines.length ? table(['Machine', 'Key', 'Added', 'Sealed files', 'State', ''], machines.map((m) => [h('div', {}, h('b', {}, m.name), m.description ? h('div', { class: 'note' }, m.description) : null),
+        h('span', { class: 'm' }, m.fingerprint), when(m.created_at), m.seals ? n(m.seals) + ', last ' + ago(m.last_sealed_at) : '—', pill(m.state === 'active' ? 'ok' : 'mut', m.state === 'active' ? 'Active' : 'Revoked'),
+        admin && m.state === 'active' ? button('Revoke', async () => { if (confirm('Revoke machine ' + m.name + '? No new sealed file is made for it. Files it already has stay readable there until they expire: rotate their secrets.')) { await del(ws('/v1/machines/' + encodeURIComponent(m.name))); route(); } }, { small: true, danger: true, out }) : '']))
+        : empty('No machines yet.'),
+      admin ? machineForm(out) : null),
     can('engineer') && (pipes || []).length ? card('Choose where a pipeline runs',
       h('div', { class: 'row' }, field('Pipeline', pipe), field('Runs on', where), h('div', { style: 'flex:0 0 auto' }, button('Save', async () => { await put(ws('/v1/pipelines/' + encodeURIComponent(pipe.value) + '/runs-on'), { agent: where.value || null }); out.replaceChildren(msg('ok', pipe.value + ' now runs on ' + (where.value ? 'agent ' + where.value : 'Zorvek\u2019s workers') + '.')); }, { primary: true, out }))),
       note('A run that is already going finishes where it is. A pipeline on an agent waits while that agent is offline, and the Overview says so after ten minutes.')) : null);
+}
+
+function machineForm(out) {
+  const name = input({ placeholder: 'migration-laptop', 'aria-label': 'Machine name' });
+  const key = input({ placeholder: 'zvk1:…', 'aria-label': 'Public key' });
+  const about = input({ placeholder: 'Optional', 'aria-label': 'Description' });
+  return h('div', { class: 'row', style: 'margin-top:12px' }, field('Machine name', name), field('Public key', key), field('Description', about),
+    h('div', { style: 'flex:0 0 auto' }, button('Add machine', async () => {
+      const done = await put(ws('/v1/machines/' + encodeURIComponent(name.value.trim())), { public_key: key.value.trim(), description: about.value.trim() || null });
+      out.replaceChildren(msg('ok', 'Added machine ' + done.name + ' (key ' + done.fingerprint + ').'));
+      route();
+    }, { primary: true, out })));
 }
 
 // --- Data quality ----------------------------------------------------------------------------------

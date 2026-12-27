@@ -1,0 +1,12 @@
+# The seal service reads the clients' secrets from OpenBao with the read-only token (E36-31).
+# Use with docker-compose.yml, compose.openbao.yml and compose.sealer.yml.
+services:
+  sealer:
+    environment:
+      VAULT_ADDR: http://openbao:8200
+      VAULT_TOKEN_FILE: /secrets/cdp_secrets_read_token
+      VAULT_ALLOW_HTTP: "1" # plain HTTP to the secret store, inside the compose network only
+    volumes:
+      - openbao-tokens:/secrets:ro
+    depends_on:
+      openbao-bootstrap: { condition: service_completed_successfully }
