@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 265] = [
+pub const ROUTES: [Route; 267] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -191,6 +191,14 @@ pub const ROUTES: [Route; 265] = [
         Some("job.download"),
     ),
     // Sealed downloads (E36-31): a client's machines by public key, and files only one can open.
+    // Appearance (E36-32): the console's theme for a client, or the platform's look and defaults.
+    route("get", "/v1/appearance", Permission::Read, None),
+    route(
+        "put",
+        "/v1/appearance",
+        Permission::AgentManage,
+        Some("appearance.change"),
+    ),
     route("get", "/v1/machines", Permission::Read, None),
     route(
         "put",
@@ -1205,9 +1213,10 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
         Some("PLAT-SECRET-012" | "PLAT-SEAL-502") => StatusCode::BAD_GATEWAY,
         Some("PLAT-API-401") => StatusCode::UNAUTHORIZED,
         Some("PLAT-API-429") => StatusCode::TOO_MANY_REQUESTS,
-        Some("PLAT-API-403" | "PLAT-ACCT-002" | "PLAT-ACCT-005" | "PLAT-SECRET-020") => {
-            StatusCode::FORBIDDEN
-        }
+        Some(
+            "PLAT-API-403" | "PLAT-ACCT-002" | "PLAT-ACCT-005" | "PLAT-SECRET-020"
+            | "PLAT-LOOK-003",
+        ) => StatusCode::FORBIDDEN,
         _ => match crate::exit::code(diagnostics) {
             crate::exit::INVALID | crate::exit::DATA_REJECTED => StatusCode::UNPROCESSABLE_ENTITY,
             crate::exit::UNAVAILABLE => StatusCode::SERVICE_UNAVAILABLE,
@@ -1644,6 +1653,7 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/job-runs/{id}", get(get_job_run))
         .route("/v1/pipelines/{name}/portable", get(portable_pipeline))
         .route("/v1/jobs/{name}/portable", get(portable_job))
+        .route("/v1/appearance", get(get_appearance).put(put_appearance))
         .route("/v1/machines", get(list_machines))
         .route(
             "/v1/machines/{name}",
@@ -1684,6 +1694,11 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
             "/console/app.css",
             get(|| async { console("text/css; charset=utf-8", CONSOLE_CSS) }),
         )
+        .route(
+            "/console/themes.json",
+            get(|| async { console("application/json", crate::appearance::THEMES_JSON) }),
+        )
+        .route("/console/fonts/{file}", get(console_font))
         .route("/console/oidc", get(console_oidc))
         .route("/console/oidc/token", post(console_oidc_token))
         .fallback(|| async {
@@ -9823,6 +9838,173 @@ const CONSOLE_CSS: &str = include_str!("console/app.css");
 
 /// A console file. Scripts may come only from this origin; evidence pages
 /// are shown in a sandboxed frame from a blob made by the console.
+/// The fonts the console offers (E36-32), served from the binary: the console loads nothing from
+/// the internet. Latin subsets under the SIL Open Font License; see `console/fonts/LICENSES.md`.
+const CONSOLE_FONTS: [(&str, &[u8]); 6] = [
+    ("inter.woff2", include_bytes!("console/fonts/inter.woff2")),
+    (
+        "ibm-plex-sans.woff2",
+        include_bytes!("console/fonts/ibm-plex-sans.woff2"),
+    ),
+    ("geist.woff2", include_bytes!("console/fonts/geist.woff2")),
+    (
+        "source-sans-3.woff2",
+        include_bytes!("console/fonts/source-sans-3.woff2"),
+    ),
+    (
+        "manrope.woff2",
+        include_bytes!("console/fonts/manrope.woff2"),
+    ),
+    (
+        "jetbrains-mono.woff2",
+        include_bytes!("console/fonts/jetbrains-mono.woff2"),
+    ),
+];
+
+async fn console_font(Path(file): Path<String>) -> Response {
+    CONSOLE_FONTS
+        .iter()
+        .find(|(name, _)| *name == file)
+        .map_or_else(
+            || StatusCode::NOT_FOUND.into_response(),
+            |(_, bytes)| {
+                (
+                    [
+                        (header::CONTENT_TYPE, "font/woff2"),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                        (header::CACHE_CONTROL, "public, max-age=86400"),
+                    ],
+                    *bytes,
+                )
+                    .into_response()
+            },
+        )
+}
+
+/// The platform's admin, who is limited to no client: the only caller who sets the platform's look.
+fn platform_admin(principal: &Principal) -> bool {
+    principal.workspace.is_none() && principal.customers.is_none()
+}
+
+/// The look of a workspace: what is stored, what the console shows, and what may change.
+async fn get_appearance(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let is_platform = ws == "default";
+    let (platform, own) = with_control(&state, {
+        let ws = ws.clone();
+        move |c| Ok((c.appearance("default")?, c.appearance(&ws)?))
+    })
+    .await?;
+    let locks: Vec<Value> = platform["locks"].as_array().cloned().unwrap_or_default();
+    let effective = crate::appearance::effective(is_platform, &platform, &own);
+    let can_change = principal.role.allows(Permission::AgentManage)
+        && (!is_platform || platform_admin(&principal));
+    let (themes, fonts) = crate::appearance::catalogue();
+    let mut body = json!({
+        "workspace": ws,
+        "settings": own["settings"],
+        "effective": effective,
+        "locks": locks,
+        "can_change": can_change,
+        "updated_by": own["updated_by"],
+        "updated_at": own["updated_at"],
+        "choices": {
+            "themes": themes.iter().map(|t| json!({"id": t.id, "name": t.name, "mode": t.mode, "font": t.font, "menu": t.menu, "accents": t.accents})).collect::<Vec<_>>(),
+            "fonts": fonts,
+            "menus": crate::appearance::MENUS,
+            "densities": crate::appearance::DENSITIES,
+            "corners": crate::appearance::CORNERS,
+        },
+    });
+    if is_platform {
+        body["client_defaults"] = platform["client_defaults"].clone();
+    }
+    Ok(ok(body))
+}
+
+/// Sets a workspace's look: `{"settings": {...}}`; on the platform also `client_defaults` and
+/// `locks`. A client's admin may change what the platform does not lock.
+async fn put_appearance(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-LOOK-001")?;
+    let ws = workspace(scope.workspace);
+    let is_platform = ws == "default";
+    if is_platform && !platform_admin(&principal) {
+        return Err(ApiError::from(
+            Diagnostic::invalid(
+                "workspace",
+                "only a platform admin sets the platform's look",
+            )
+            .with_code("PLAT-API-403"),
+        ));
+    }
+    let settings = crate::appearance::check(&document["settings"], None)?;
+    let (client_defaults, locks) = if is_platform {
+        let defaults = crate::appearance::check(&document["client_defaults"], None)?;
+        let mut locks = Vec::new();
+        for l in document["locks"].as_array().into_iter().flatten() {
+            let key = l.as_str().unwrap_or_default();
+            if !crate::appearance::KEYS.contains(&key) {
+                return Err(ApiError::from(
+                    Diagnostic::invalid("locks", format!("{key} is not a setting"))
+                        .with_code("PLAT-LOOK-001"),
+                ));
+            }
+            locks.push(json!(key));
+        }
+        (Value::Object(defaults), Value::Array(locks))
+    } else {
+        (json!({}), json!([]))
+    };
+    let detail = format!(
+        "{ws}: {}",
+        settings
+            .iter()
+            .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let by = principal.subject.clone();
+    let saved = with_control(&state, {
+        let ws = ws.clone();
+        move |c| {
+            if !is_platform {
+                // A locked setting stays the platform's.
+                let platform = c.appearance("default")?;
+                let locked: Vec<&str> = platform["locks"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                if let Some(k) = settings.keys().find(|k| locked.contains(&k.as_str())) {
+                    return Err(Diagnostic::invalid(
+                        k.as_str(),
+                        format!("the platform admin has locked {k} for every client"),
+                    )
+                    .with_code("PLAT-LOOK-003"));
+                }
+            }
+            c.save_appearance(&ws, &Value::Object(settings), &client_defaults, &locks, &by)?;
+            let platform = c.appearance("default")?;
+            let own = c.appearance(&ws)?;
+            Ok(json!({
+                "workspace": ws,
+                "settings": own["settings"],
+                "effective": crate::appearance::effective(is_platform, &platform, &own),
+            }))
+        }
+    })
+    .await?;
+    Ok(with_detail(ok(saved), detail))
+}
+
 fn console(media_type: &'static str, body: &'static str) -> Response {
     (
         [
@@ -9830,7 +10012,7 @@ fn console(media_type: &'static str, body: &'static str) -> Response {
             (
                 header::CONTENT_SECURITY_POLICY,
                 "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-                 connect-src 'self'; frame-src blob:; img-src 'self' data:; base-uri 'none'; \
+                 font-src 'self'; connect-src 'self'; frame-src blob:; img-src 'self' data:; base-uri 'none'; \
                  form-action 'none'; frame-ancestors 'none'",
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),

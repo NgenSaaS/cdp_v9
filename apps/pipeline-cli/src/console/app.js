@@ -225,6 +225,82 @@ async function login(message) {
   box.focus();
 }
 
+// --- theme engine (E36-32) --------------------------------------------------------------------
+// The look is a theme (colour tokens from /console/themes.json, in the Design Tokens Community
+// Group format) plus a font, an accent, a menu style, a density and corners. The server merges a
+// client's choice with the platform's defaults and locks (GET /v1/appearance); the page turns the
+// result into CSS custom properties and data-* attributes on <html>. The last look is kept in this
+// browser so the next visit paints in it at once.
+const TOKEN_VARS = {
+  bg: '--bg', surface: '--surface', surface2: '--surface2', border: '--line', borderStrong: '--line2', text: '--ink', text2: '--ink2', muted: '--mute',
+  navBg: '--side', navText: '--navText', navMuted: '--navMuted', navHover: '--navHover', accent: '--brand', accentHover: '--brand2', onAccent: '--onBrand', focus: '--focus',
+  okBg: '--okBg', okText: '--okText', warnBg: '--warnBg', warnText: '--warnText', badBg: '--badBg', badText: '--badText', infoBg: '--infoBg', infoText: '--infoText',
+  planBg: '--planBg', planText: '--planText', codeBg: '--codeBg', logBg: '--logBg', logText: '--logText',
+};
+const FONT_STACK = { mono: '"Zorvek JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace' };
+let THEMES = null;
+let FONTS = {};
+let lookFor = null;
+function resolveThemes(doc) {
+  const at = (path) => path.split('.').reduce((v, k) => (v == null ? v : v[k]), doc);
+  const hex = (v, depth) => {
+    if (typeof v === 'string' && v[0] === '{' && depth < 8) { const t = at(v.slice(1, -1)); return t ? hex(t.$value, depth + 1) : null; }
+    return v && v.hex ? v.hex.toLowerCase() : null;
+  };
+  const out = {};
+  for (const [id, g] of Object.entries(doc.zorvek.themes)) {
+    const ext = g.$extensions['com.zorvek.theme'];
+    const colors = {};
+    for (const [k, t] of Object.entries(g)) if (k[0] !== '$') colors[k] = hex(t.$value, 0);
+    out[id] = { id, ...ext, colors };
+  }
+  FONTS = doc.zorvek.fonts.$extensions['com.zorvek.fonts'];
+  return out;
+}
+const lum = (hx) => { const c = [1, 3, 5].map((i) => parseInt(hx.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+const ratio = (a, b) => { const x = lum(a); const y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+const onColor = (a) => (ratio(a, '#ffffff') >= ratio(a, '#0b0b0b') ? '#ffffff' : '#0b0b0b');
+const mix = (a, b, t) => '#' + [1, 3, 5].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('');
+// The CSS for a look: custom properties and data-* attributes.
+function lookStyle(look) {
+  const t = THEMES[look.theme] || THEMES.graphite;
+  const vars = {};
+  for (const [k, v] of Object.entries(t.colors)) if (TOKEN_VARS[k] && v) vars[TOKEN_VARS[k]] = v;
+  const accent = look.accent && /^#[0-9a-f]{6}$/.test(look.accent) ? look.accent : t.colors.accent;
+  if (accent !== t.colors.accent) {
+    vars['--brand'] = accent; vars['--focus'] = accent; vars['--onBrand'] = onColor(accent);
+    vars['--brand2'] = mix(accent, t.mode === 'dark' ? '#ffffff' : '#000000', 0.14);
+  }
+  const f = FONTS[look.font];
+  if (f && f.family) vars['--font'] = look.font === 'jetbrains-mono' ? FONT_STACK.mono : '"Zorvek ' + f.name + '",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+  return { vars, data: { mode: t.mode, menu: look.menu || t.menu, density: look.density || 'regular', corners: look.corners || 'crisp', font: f && f.family ? look.font : 'system' } };
+}
+function paint(style, target) {
+  const el = target || document.documentElement;
+  for (const k of Object.values(TOKEN_VARS)) el.style.removeProperty(k);
+  el.style.removeProperty('--font');
+  for (const [k, v] of Object.entries(style.vars)) el.style.setProperty(k, v);
+  for (const [k, v] of Object.entries(style.data)) el.setAttribute('data-' + k, v);
+}
+function applyLook(look) {
+  if (!THEMES) return;
+  const style = lookStyle(look);
+  paint(style);
+  try { localStorage.setItem('zorvek-look', JSON.stringify(style)); } catch (e) { /* this visit only */ }
+}
+try { const kept = JSON.parse(localStorage.getItem('zorvek-look') || 'null'); if (kept && kept.vars) paint(kept); } catch (e) { /* the built-in look */ }
+async function loadThemes() {
+  if (THEMES) return;
+  try { THEMES = resolveThemes(await (await fetch('/console/themes.json')).json()); } catch (e) { THEMES = null; }
+}
+// The look for the page being shown: the platform's in the admin view, else the client's.
+async function lookUp() {
+  const wsId = VIEW === 'admin' && platformAdmin() ? 'default' : WORKSPACE;
+  if (lookFor === wsId) return;
+  lookFor = wsId;
+  try { const got = await get('/v1/appearance?workspace=' + encodeURIComponent(wsId)); applyLook(got.effective); } catch (e) { /* keep the last look */ }
+}
+
 // --- shell: menu, header ----------------------------------------------------------------------
 
 const ICONS = {
@@ -234,6 +310,7 @@ const ICONS = {
   runtime: 'M2 4h12v6H2zM5 13h6', quality: 'M3 8l3 3 7-7', governance: 'M8 2l5 2v4c0 3-2 5-5 6-3-1-5-3-5-6V4z',
   access: 'M5 8a3 3 0 106 0 3 3 0 00-6 0zM2 14c1-3 3-4 6-4s5 1 6 4', clients: 'M2 14V6l6-3 6 3v8zM6 14v-4h4v4',
   fleet: 'M2 4h12v6H2zM5 13h6', platform: 'M8 5a3 3 0 100 6 3 3 0 000-6zM8 1v2M8 13v2M1 8h2M13 8h2',
+  appearance: 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z', look: 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z',
 };
 // [route, label, least role]
 const CLIENT_NAV = [
@@ -241,17 +318,17 @@ const CLIENT_NAV = [
   ['CONNECT', [['connections', 'Connections and secrets', 'viewer']]],
   ['BUILD', [['pipelines', 'Pipelines', 'viewer'], ['jobs', 'Jobs', 'viewer'], ['builder', 'Pipeline builder', 'engineer'], ['migration', 'Move many tables', 'engineer']]],
   ['OPERATE', [['runs', 'Runs', 'viewer'], ['runtime', 'Where it runs', 'viewer'], ['quality', 'Data quality', 'viewer']]],
-  ['GOVERN', [['governance', 'Approvals and requests', 'viewer'], ['access', 'Team and API keys', 'viewer']]],
+  ['GOVERN', [['governance', 'Approvals and requests', 'viewer'], ['access', 'Team and API keys', 'viewer'], ['appearance', 'Appearance', 'viewer']]],
 ];
-const ADMIN_NAV = [['PLATFORM', [['clients', 'Clients', 'admin'], ['fleet', 'Workers and agents', 'admin'], ['platform', 'Platform settings', 'admin']]]];
+const ADMIN_NAV = [['PLATFORM', [['clients', 'Clients', 'admin'], ['fleet', 'Workers and agents', 'admin'], ['platform', 'Platform settings', 'admin'], ['look', 'Appearance', 'admin']]]];
 const LABELS = Object.fromEntries(CLIENT_NAV.concat(ADMIN_NAV).flatMap(([, items]) => items.map(([r, l]) => [r, l])));
-const ADMIN_ROUTES = new Set(['clients', 'fleet', 'platform']);
+const ADMIN_ROUTES = new Set(['clients', 'fleet', 'platform', 'look']);
 function buildNav(current) {
   const groups = VIEW === 'admin' && platformAdmin() ? ADMIN_NAV : CLIENT_NAV;
   document.getElementById('nav').replaceChildren(...groups.flatMap(([group, items]) => {
     const shown = items.filter((i) => can(i[2]));
     return shown.length ? [h('div', { class: 'ng' }, group), ...shown.map(([r, label]) =>
-      h('a', { class: 'nv' + (r === current ? ' on' : ''), href: '#/' + r, 'aria-current': r === current ? 'page' : null }, icon(ICONS[r]), h('span', {}, label)))] : [];
+      h('a', { class: 'nv' + (r === current ? ' on' : ''), href: '#/' + r, title: label, 'aria-current': r === current ? 'page' : null }, icon(ICONS[r]), h('span', {}, label)))] : [];
   }));
 }
 function header(current, crumb) {
@@ -268,6 +345,7 @@ function header(current, crumb) {
   document.getElementById('as-client').setAttribute('aria-pressed', String(!admin));
   document.getElementById('as-admin').setAttribute('aria-pressed', String(admin));
   buildNav(current);
+  lookUp();
 }
 function setView(v) {
   VIEW = v;
@@ -1510,6 +1588,101 @@ async function platformScreen() {
       note('Every change and every read of personal data is recorded here, chained so that a removed entry shows.')));
 }
 
+// --- Appearance (E36-32) ------------------------------------------------------------------------
+
+const MENU_NAMES = { 'side-dark': 'Side menu, dark', 'side-light': 'Side menu, light', top: 'Across the top', rail: 'Icon rail' };
+const DENSITY_NAMES = { compact: 'Compact (32 px rows)', regular: 'Regular (40 px rows)', comfortable: 'Comfortable (48 px rows)' };
+const CORNER_NAMES = { square: 'Square (0 px)', crisp: 'Crisp (2 px)' };
+const LOOK_NAMES = { theme: 'Theme', font: 'Font', accent: 'Accent colour', menu: 'Menu', density: 'Density', corners: 'Corners' };
+
+// The form for one look: theme cards, then the other settings. `start` is the look to begin from;
+// `locked` the settings that cannot change; every change previews on the page at once.
+function lookForm(start, choices, locked, onchange) {
+  const look = { ...start };
+  const box = h('div', { class: 'form' });
+  const draw = () => {
+    const t = THEMES[look.theme];
+    const pick = (key, names, values) => {
+      const sel = select(values.map((v) => [v, names[v] || v]), look[key], { 'aria-label': LOOK_NAMES[key] });
+      sel.disabled = locked.includes(key);
+      sel.onchange = () => { look[key] = sel.value; changed(); };
+      return field(LOOK_NAMES[key] + (sel.disabled ? ' (set by the platform)' : ''), sel);
+    };
+    const cards = h('div', { class: 'themes', role: 'group', 'aria-label': 'Theme' }, choices.themes.map((c) => {
+      const th = THEMES[c.id];
+      const sw = h('span', { class: 'sw', 'aria-hidden': 'true' }, [th.colors.navBg, th.colors.bg, th.colors.surface, th.colors.accent].map((col) => h('i', { style: 'background:' + col })));
+      const b = h('button', { type: 'button', class: 'theme', 'aria-pressed': String(look.theme === c.id), disabled: locked.includes('theme') }, sw, h('b', { style: 'padding:0 12px' }, th.name), h('span', {}, th.about));
+      b.onclick = () => { look.theme = c.id; look.font = th.font; look.menu = th.menu; look.accent = th.colors.accent; changed(); };
+      return b;
+    }));
+    const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Accent colour' }, t.accents.map((a) => {
+      const c = h('button', { type: 'button', class: 'chip', style: 'background:' + a, 'aria-label': 'Accent ' + a, 'aria-pressed': String(look.accent === a), title: a, disabled: locked.includes('accent') });
+      c.onclick = () => { look.accent = a; changed(); };
+      return c;
+    }));
+    const own = input({ value: look.accent || '', placeholder: '#rrggbb', 'aria-label': 'Your own accent colour', style: 'max-width:140px' });
+    const ownNote = h('div', { class: 'hint' });
+    own.disabled = locked.includes('accent');
+    own.oninput = () => {
+      const v = own.value.trim().toLowerCase();
+      if (!/^#[0-9a-f]{6}$/.test(v)) { ownNote.textContent = 'Write a colour as #rrggbb.'; return; }
+      const worst = Math.min(ratio(v, t.colors.surface), ratio(v, t.colors.bg), ratio(onColor(v), v));
+      if (worst < 4.5) { ownNote.textContent = 'Not readable enough on ' + t.name + ': ' + worst.toFixed(1) + ':1, and links and buttons need 4.5:1.'; return; }
+      ownNote.textContent = 'Readable: ' + worst.toFixed(1) + ':1 at worst.';
+      look.accent = v; onchange({ ...look });
+    };
+    box.replaceChildren(cards,
+      h('div', {}, h('span', { class: 'fl' }, 'Accent colour' + (locked.includes('accent') ? ' (set by the platform)' : '')), chips, h('div', { class: 'row', style: 'margin-top:8px' }, h('div', { style: 'flex:0 0 auto' }, own), h('div', {}, ownNote))),
+      h('div', { class: 'row' },
+        pick('font', Object.fromEntries(Object.entries(choices.fonts).map(([k, f]) => [k, f.name])), Object.keys(choices.fonts)),
+        pick('menu', MENU_NAMES, choices.menus), pick('density', DENSITY_NAMES, choices.densities), pick('corners', CORNER_NAMES, choices.corners)));
+  };
+  const changed = () => { draw(); onchange({ ...look }); };
+  draw();
+  box.look = () => ({ ...look });
+  return box;
+}
+
+async function appearanceScreen(wsId) {
+  const got = await get('/v1/appearance?workspace=' + encodeURIComponent(wsId));
+  const platform = wsId === 'default';
+  const out = h('div');
+  const locks = platform ? [] : got.locks;
+  const intro = platform
+    ? 'How the admin console looks, what every client starts from, and what clients may not change. Every theme keeps thin type, sharp corners and AA contrast.'
+    : 'How this console looks for everyone in ' + (clientNames[wsId] || wsId) + '. Every theme keeps thin type, sharp corners and AA contrast.';
+  const mine = lookForm(got.effective, got.choices, got.can_change ? locks : ['theme', 'font', 'accent', 'menu', 'density', 'corners'], (look) => applyLook(look));
+  const parts = [page('Appearance', intro), card(platform ? 'The admin console' : 'This client', mine)];
+  let defaults = null;
+  const lockBoxes = {};
+  if (platform) {
+    const start = { theme: 'graphite', density: 'regular', corners: 'crisp', ...got.client_defaults };
+    const t = THEMES[start.theme];
+    start.font = start.font || t.font; start.menu = start.menu || t.menu; start.accent = start.accent || t.colors.accent;
+    defaults = lookForm(start, got.choices, [], () => {});
+    const lockRow = h('div', { class: 'acts' }, Object.entries(LOOK_NAMES).map(([k, label]) => {
+      const c = h('input', { type: 'checkbox', id: 'lock-' + k });
+      c.checked = (got.locks || []).includes(k);
+      lockBoxes[k] = c;
+      return h('label', { for: 'lock-' + k, style: 'display:flex;gap:6px;align-items:center;min-height:32px' }, c, label);
+    }));
+    parts.push(card('What new clients start with', note('A client that has not chosen a setting gets these.'), defaults),
+      card('Settings clients may not change', note('A locked setting is the one above for every client.'), lockRow));
+  }
+  const save = got.can_change ? button('Save', async () => {
+    const body = { settings: mine.look() };
+    if (platform) { body.client_defaults = defaults.look(); body.locks = Object.keys(lockBoxes).filter((k) => lockBoxes[k].checked); }
+    else for (const k of locks) delete body.settings[k];
+    const done = await put('/v1/appearance?workspace=' + encodeURIComponent(wsId), body);
+    applyLook(done.effective);
+    out.replaceChildren(msg('ok', 'Saved. Everyone in ' + (platform ? 'the admin console' : clientNames[wsId] || wsId) + ' sees this look from their next page.'));
+  }, { primary: true, id: 'look-save', out }) : null;
+  const reset = got.can_change ? button('Back to the saved look', async () => { lookFor = null; await lookUp(); route(); }, { out }) : null;
+  parts.push(h('div', { class: 'acts' }, save, reset), out,
+    got.can_change ? null : note('Only an admin of this client can change its look. The preview above shows the current one.'));
+  view.replaceChildren(...parts);
+}
+
 // ================================================================================================
 // ROUTING
 // ================================================================================================
@@ -1558,6 +1731,8 @@ async function route() {
     else if (top === 'clients') await clientsScreen();
     else if (top === 'fleet') await fleetScreen();
     else if (top === 'platform') await platformScreen();
+    else if (top === 'look') await appearanceScreen('default');
+    else if (top === 'appearance') await appearanceScreen(WORKSPACE);
     else view.replaceChildren(page('Not found'), note('There is no page at this address.'), h('a', { href: '#/overview' }, 'Go to the Overview'));
     window.scrollTo(0, 0);
   } catch (error) {
@@ -1571,6 +1746,7 @@ async function start() {
   const problem = await finishSignIn();
   if (problem) return login(problem);
   if (!token && !(await open())) return login();
+  await loadThemes();
   try {
     me = await get('/v1/me');
     role = me.role;

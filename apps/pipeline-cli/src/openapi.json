@@ -9236,6 +9236,95 @@
           }
         }
       }
+    },
+    "/v1/appearance": {
+      "get": {
+        "summary": "The console's look for a workspace (E36-32): what is stored, the effective look after the platform's defaults and locks, whether the caller may change it, and the choices",
+        "responses": {
+          "200": {
+            "description": "{workspace, settings, effective, locks, can_change, choices, client_defaults (platform only)}"
+          }
+        }
+      },
+      "put": {
+        "summary": "Set the look of a client (admin), or of the platform with client_defaults and locks (platform admin only); audited as appearance.change",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "settings": {
+                    "type": "object",
+                    "properties": {
+                      "theme": {
+                        "type": "string"
+                      },
+                      "font": {
+                        "type": "string"
+                      },
+                      "accent": {
+                        "type": "string"
+                      },
+                      "menu": {
+                        "type": "string"
+                      },
+                      "density": {
+                        "type": "string"
+                      },
+                      "corners": {
+                        "type": "string"
+                      }
+                    },
+                    "description": "theme: graphite | polar | ledger | carbon-night | terminal; font: inter | ibm-plex-sans | geist | source-sans-3 | manrope | jetbrains-mono | system; accent: #rrggbb that reads at 4.5:1 on the theme; menu: side-dark | side-light | top | rail; density: compact | regular | comfortable; corners: square | crisp"
+                  },
+                  "client_defaults": {
+                    "type": "object",
+                    "properties": {
+                      "theme": {
+                        "type": "string"
+                      },
+                      "font": {
+                        "type": "string"
+                      },
+                      "accent": {
+                        "type": "string"
+                      },
+                      "menu": {
+                        "type": "string"
+                      },
+                      "density": {
+                        "type": "string"
+                      },
+                      "corners": {
+                        "type": "string"
+                      }
+                    },
+                    "description": "theme: graphite | polar | ledger | carbon-night | terminal; font: inter | ibm-plex-sans | geist | source-sans-3 | manrope | jetbrains-mono | system; accent: #rrggbb that reads at 4.5:1 on the theme; menu: side-dark | side-light | top | rail; density: compact | regular | comfortable; corners: square | crisp"
+                  },
+                  "locks": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{workspace, settings, effective}"
+          },
+          "403": {
+            "description": "Not an admin, a setting the platform locks (PLAT-LOOK-003), or the platform's look set by someone other than a platform admin"
+          },
+          "422": {
+            "description": "An unknown setting or value (PLAT-LOOK-001), or an accent that cannot be read on the theme (PLAT-LOOK-002)"
+          }
+        }
+      }
     }
   },
   "components": {

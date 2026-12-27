@@ -31,6 +31,7 @@ pub mod accounts;
 pub mod activity;
 pub mod activity_delivery;
 pub mod agents;
+pub mod appearance;
 pub mod archive;
 pub mod audience_delivery;
 pub mod audiences;
@@ -1767,6 +1768,17 @@ CREATE TABLE {s}.machines (
     last_sealed_at timestamptz,
     seals bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (workspace, name)
+);
+",
+    // Appearance (E36-32): the console's theme for each client, and the platform's defaults.
+    "
+CREATE TABLE {s}.appearance (
+    workspace text PRIMARY KEY,
+    settings jsonb NOT NULL DEFAULT '{}',
+    client_defaults jsonb NOT NULL DEFAULT '{}',
+    locks jsonb NOT NULL DEFAULT '[]',
+    updated_by text,
+    updated_at timestamptz NOT NULL DEFAULT now()
 );
 ",
 ];

@@ -100,7 +100,7 @@ def main():
         open_page("overview", "Overview")
         menu = page.locator("#nav a").all_inner_texts()
         check(menu == ["Overview", "Connections and secrets", "Pipelines", "Jobs", "Pipeline builder", "Move many tables", "Runs",
-                       "Where it runs", "Data quality", "Approvals and requests", "Team and API keys"], f"client menu: {menu}")
+                       "Where it runs", "Data quality", "Approvals and requests", "Team and API keys", "Appearance"], f"client menu: {menu}")
         check(page.locator("text=Customer 360").count() == 0, "no customer-profile pages in the console")
         for route, heading in [("connections", "Connections"), ("pipelines", "Pipelines"), ("runs", "Runs"), ("runtime", "Where it runs"),
                                ("quality", "Data quality"), ("governance", "Approvals and requests"), ("access", "Team and API keys"),
@@ -223,7 +223,7 @@ def main():
         # The platform admin's view.
         page.click("#as-admin")
         page.wait_for_selector("h1:text-is('Clients')")
-        check(page.locator("#nav a").all_inner_texts() == ["Clients", "Workers and agents", "Platform settings"], "admin menu")
+        check(page.locator("#nav a").all_inner_texts() == ["Clients", "Workers and agents", "Platform settings", "Appearance"], "admin menu")
         check(page.locator("tr:has-text('smoke-other')").count() == 1, "clients: listed")
         open_page("fleet", "Workers and agents")
         check(page.locator("text=Cloud worker").count() >= 1, "fleet: the worker that ran is listed")
@@ -237,6 +237,25 @@ def main():
         check(page.locator("text=price_positive").count() == 0, "quality: another client does not see these rows")
         open_page("pipelines", "Pipelines")
         check(page.locator("text=smoke-orders").count() == 0, "pipelines: another client does not see these pipelines")
+        # Appearance (E36-32): a client picks a theme; the whole page takes it and keeps it.
+        open_page("appearance", "Appearance")
+        page.click("button.theme:has-text('Polar')")
+        css = lambda name: page.evaluate(f"getComputedStyle(document.documentElement).getPropertyValue('{name}').trim()")
+        check(page.evaluate("document.documentElement.dataset.menu") == "side-light" and css("--brand") == "#1d5bd8", "appearance: choosing Polar previews it at once")
+        label("Density").select_option("compact")
+        page.click("#look-save")
+        page.wait_for_selector(".msg.ok", timeout=10000)
+        page.reload()
+        page.wait_for_selector("h1:text-is('Appearance')", timeout=15000)
+        page.wait_for_function("() => document.documentElement.dataset.density === 'compact'", timeout=10000)
+        check(css("--brand") == "#1d5bd8" and page.evaluate("getComputedStyle(document.body).fontFamily").startswith('"Zorvek IBM Plex Sans"'), "appearance: the saved look comes back, font included")
+        weights = page.evaluate("[...document.querySelectorAll('body *')].map(e => +getComputedStyle(e).fontWeight)")
+        check(max(weights) <= 500, f"appearance: no text heavier than 500 (thin type): {max(weights)}")
+        radii = page.evaluate("[...document.querySelectorAll('.c,.b,.in,.p')].map(e => parseFloat(getComputedStyle(e).borderTopLeftRadius))")
+        check(max(radii) <= 2, f"appearance: corners are sharp: {max(radii)}")
+        page.click("button.theme:has-text('Graphite')")
+        page.click("#look-save")
+        page.wait_for_selector(".msg.ok", timeout=10000)
         check(not problems, f"no script errors: {problems}")
 
         # A viewer key: no building, no keys, no admin pages. The server above lets every caller in

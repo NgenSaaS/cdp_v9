@@ -346,6 +346,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
              DROP TABLE {schema}.agent_enrolments;
              DROP TABLE {schema}.job_definitions, {schema}.job_runs;
              DROP TABLE {schema}.machines;
+             DROP TABLE {schema}.appearance;
              ALTER TABLE {schema}.agents DROP COLUMN prev_key_hash, DROP COLUMN prev_key_expires_at, DROP COLUMN key_rotated_at, DROP COLUMN version, DROP COLUMN host, DROP COLUMN os, DROP COLUMN concurrency, DROP COLUMN started_at, DROP COLUMN reported_at, DROP COLUMN runs_ok, DROP COLUMN runs_failed, DROP COLUMN last_run_at, DROP COLUMN last_error, DROP COLUMN last_error_at;
              DROP TABLE {schema}.customer_profiles, {schema}.data_sources, {schema}.customer_events, {schema}.customer_rejects, {schema}.customer_mappings, {schema}.customer_records, {schema}.identity_keys, {schema}.profile_aliases, {schema}.identity_oversized, {schema}.identity_merges, {schema}.survivorship_rules, {schema}.source_rules, {schema}.write_keys, {schema}.ingest_stats, {schema}.saved_searches, {schema}.consent_records, {schema}.consent_history, {schema}.segments, {schema}.segment_versions, {schema}.segment_members, {schema}.segment_history, {schema}.audiences, {schema}.audience_versions, {schema}.audience_members, {schema}.audience_syncs, {schema}.audience_changes, {schema}.identity_separations, {schema}.exports, {schema}.custom_attributes, {schema}.backfill_requests, {schema}.erasure_log, {schema}.refresh_schedules, {schema}.match_config, {schema}.match_candidates, {schema}.match_labels, {schema}.identity_settings, {schema}.quality_history, {schema}.profile_changes, {schema}.segment_snapshots, {schema}.segment_reviews, {schema}.customer_warnings, {schema}.profile_history, {schema}.activity_seen, {schema}.event_archives, {schema}.erasure_requests, {schema}.activity_delivery, {schema}.rate_buckets, {schema}.suggestion_pending, {schema}.suggestion_outcomes, {schema}.source_profiles, {schema}.custom_rules, {schema}.event_streams, {schema}.event_stream_rejects, {schema}.audience_removals, {schema}.audience_deliveries, {schema}.customer_traits, {schema}.subject_requests, {schema}.retention_policies, {schema}.retention_runs, {schema}.tracking_settings, {schema}.tracking_plan, {schema}.tracking_violations, {schema}.group_kinds, {schema}.event_refresh, {schema}.customer_keys, {schema}.agents, {schema}.customer_accounts;
              DROP FUNCTION {schema}.identity_merges_append_only();
@@ -399,7 +400,7 @@ fn a_database_from_the_previous_release_migrates_in_place() {
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
             25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
             47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
-            69, 70, 71, 72, 73, 74, 75, 76, 77
+            69, 70, 71, 72, 73, 74, 75, 76, 77, 78
         ]
     );
     drop_schema(&url, &schema);
