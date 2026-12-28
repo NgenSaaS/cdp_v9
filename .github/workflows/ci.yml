@@ -97,12 +97,15 @@ jobs:
       # catalog's warehouse is a folder shared with its container.
       - run: pip install --quiet pyiceberg sqlalchemy pyarrow psycopg2-binary
       - run: mkdir -p /tmp/cdp-iceberg-warehouse && chmod 777 /tmp/cdp-iceberg-warehouse
-      # The restore drill (E37-5) dumps the PostgreSQL 17 service; pg_dump must be as new.
-      - name: PostgreSQL 17 client
+      # The restore drill (E37-5) dumps the PostgreSQL 17 service; pg_dump must be as new. The
+      # point-in-time drill (E37-9) runs its own scratch server with these programs; the
+      # package's own cluster is stopped so it holds no port.
+      - name: PostgreSQL 17
         run: |
           sudo apt-get install -y -q postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y -q postgresql-client-17
+          sudo apt-get install -y -q postgresql-17 postgresql-client-17
+          sudo systemctl stop postgresql || true
       - run: docker compose --profile it up -d --wait
       - name: Integration tests
         run: |
@@ -114,6 +117,7 @@ jobs:
           PG_DUMP: /usr/lib/postgresql/17/bin/pg_dump
           PG_RESTORE: /usr/lib/postgresql/17/bin/pg_restore
           PSQL: /usr/lib/postgresql/17/bin/psql
+          PG_BIN: /usr/lib/postgresql/17/bin
       - if: failure()
         run: docker compose --profile it logs --tail=100
       - run: docker compose --profile it down -v

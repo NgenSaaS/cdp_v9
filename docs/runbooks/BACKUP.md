@@ -42,16 +42,45 @@ scripts/backup.sh
 
 ## Point-in-time recovery
 
-A dump restores to the moment it was taken: everything after it is lost (the **recovery point**).
-To lose less, turn on continuous WAL archiving on the server as well, so a restore can replay to
-any moment:
+A dump restores to the moment it was taken, so everything after it is lost (the **recovery
+point**). To lose less, the server also archives its write-ahead log (WAL), and a restore replays
+it to any moment you choose (E37-9).
 
-- A managed service (Amazon RDS or Aurora, Azure Database for PostgreSQL, Cloud SQL): turn on
-  automated backups with point-in-time recovery, and set the retention.
-- Your own server: set `archive_mode = on` and an `archive_command` (or use pgBackRest or WAL-G),
-  take a base backup with `pg_basebackup`, and keep both.
+- **Compose.** The shipped `deploy/compose` PostgreSQL archives every WAL segment to the
+  `wal-archive` volume (`archive_mode=on`, a segment at least every 5 minutes). Set
+  `CDP_WAL_ARCHIVE=off` in `.env` to turn it off.
+- **A managed service** (Amazon RDS or Aurora, Azure Database for PostgreSQL, Cloud SQL): turn on
+  automated backups with point-in-time recovery and set the retention. The provider does the rest.
+- **Your own server:** set `wal_level = replica`, `archive_mode = on` and an `archive_command`
+  that copies `%p` to safe storage (or use pgBackRest or WAL-G).
 
-Keep taking the daily dump either way: it is the copy you can check, move and restore anywhere.
+Take a base backup daily with `scripts/base-backup.sh`. It runs `pg_basebackup` into
+`$CDP_BACKUP_DIR/base-<time>` and keeps `CDP_BASE_BACKUP_KEEP` of them (default 7). With
+`CDP_WAL_ARCHIVE_DIR` set, it also removes the archived WAL that no kept base backup needs, so the
+archive does not grow without end. Its role needs `REPLICATION`.
+
+```sh
+CDP_BACKUP_PG_URL_FILE=/run/secrets/replication-url CDP_BACKUP_DIR=/backups \
+  CDP_WAL_ARCHIVE_DIR=/srv/wal-archive scripts/base-backup.sh
+```
+
+With Compose, run it on the host with the PostgreSQL 17 client programs, against the database's
+address, and give it the `wal-archive` volume's directory
+(`docker volume inspect <project>_wal-archive --format '{{ .Mountpoint }}'`) so it can prune.
+
+Copy the base backups and the archive off the machine, as for the dumps. Keep taking the daily
+dump either way: it is the copy you can check, move and restore anywhere.
+
+### The point-in-time drill
+
+`scripts/pitr-drill.sh <base backup> <WAL archive> '<time>'` restores a base backup in a scratch
+data directory on a free port, never on the live server, and replays the archive up to the time.
+It then opens the control schema with `pipeline-cli`, verifies the audit chain, and prints how
+long recovery took and how many pipelines and runs existed at that moment. It refuses a time
+before the base backup started, and fails if the archive ends before the time. It needs the
+server programs (`PG_BIN`) and must not run as root. CI runs it on every change
+(`tests/pitr.rs`): it restores to a moment between two registrations and finds the first and
+not the second.
 
 ## Prove it restores: the drill
 
