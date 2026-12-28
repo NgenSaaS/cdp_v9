@@ -1547,6 +1547,37 @@ async function datasetScreen(id) {
 // PLATFORM ADMIN
 // ================================================================================================
 
+// A client's own company sign-in (E37-4, E37-11): its provider, audience, groups and the claim that
+// names a person. Saving reaches the provider first, so a wrong issuer is refused at once.
+async function signInSetup(a, box) {
+  const enc = encodeURIComponent(a.id);
+  const now = await get('/v1/accounts/' + enc + '/identity');
+  const out = h('div', {});
+  const issuer = input({ placeholder: 'https://login.microsoftonline.com/<tenant>/v2.0', value: now ? now.issuer : '' });
+  const audience = input({ placeholder: 'zorvek', value: now ? now.audience : '' });
+  const rolesClaim = input({ placeholder: 'groups', value: now ? now.roles_claim : 'groups' });
+  const nameClaim = input({ placeholder: 'email', value: now ? now.name_claim : 'email' });
+  const clientId = input({ placeholder: 'the application id at the provider', value: now && now.client_id ? now.client_id : '' });
+  const map = h('textarea', { class: 'in', rows: '4', placeholder: 'zorvek-viewers=viewer\nzorvek-operators=operator\nzorvek-engineers=engineer' });
+  map.value = now ? now.role_map.map((m) => m.value + '=' + m.role).join('\n') : '';
+  const roleMap = () => map.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const at = l.lastIndexOf('='); return { value: l.slice(0, at).trim(), role: l.slice(at + 1).trim() }; });
+  box.replaceChildren(card('Company sign-in for ' + (a.name || a.id),
+    note('People of ' + a.id + ' sign in with their company accounts. They work only in ' + a.id + ', at most as engineer, and the audit log names each person. Register Zorvek at the provider as a public client with redirect URI ' + location.origin + '/console.'),
+    h('div', { class: 'g2' }, field('Issuer', issuer, 'exactly as the tokens name it (iss)'), field('Audience', audience, 'the aud the tokens carry'),
+      field('Groups claim', rolesClaim), field('Name claim', nameClaim, 'email, preferred_username, ...'),
+      field('Console client id', clientId, 'for sign-in from the console; leave empty for API tokens only'),
+      field('Groups and roles', map, 'one per line: group=viewer, operator or engineer')),
+    h('div', { class: 'acts', style: 'margin-top:12px' },
+      button('Save', async () => {
+        await put('/v1/accounts/' + enc + '/identity', { issuer: issuer.value.trim(), audience: audience.value.trim(), roles_claim: rolesClaim.value.trim(), name_claim: nameClaim.value.trim(), client_id: clientId.value.trim() || null, role_map: roleMap() });
+        out.replaceChildren(msg('ok', 'Saved. People of ' + a.id + ' can sign in with their organisation id, ' + a.id + '.'));
+      }, { primary: true, out }),
+      now ? button('Remove', async () => { if (!confirm('Remove the company sign-in of ' + a.id + '? Its people can no longer sign in this way.')) return; await del('/v1/accounts/' + enc + '/identity'); route(); }, { danger: true, out }) : null,
+      button('Close', async () => { box.replaceChildren(); })),
+    out));
+  issuer.focus();
+}
+
 async function clientsScreen() {
   const accounts = await get('/v1/accounts');
   const out = h('div', {});
@@ -1582,6 +1613,7 @@ async function clientsScreen() {
         pill(a.status === 'active' ? 'ok' : a.status === 'suspended' ? 'warn' : 'mut', a.status === 'suspended' ? 'Suspended' : a.status === 'active' ? 'Active' : 'Archived'),
         h('span', { class: 'acts' },
           a.status === 'active' ? button('Open', async () => { setWorkspace(a.id, '#/overview'); }, { small: true }) : null,
+          a.status === 'active' && a.id !== 'default' ? button('Sign-in', async () => { await signInSetup(a, createBox); }, { small: true, out }) : null,
           a.status === 'active' && a.id !== 'default' ? act(a, 'suspend', 'Suspend') : null,
           a.status === 'suspended' ? act(a, 'resume', 'Resume') : null,
           a.status !== 'archived' && a.id !== 'default' ? act(a, 'archive', 'Archive', true) : null)];
