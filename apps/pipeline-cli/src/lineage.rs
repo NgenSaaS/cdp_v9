@@ -21,7 +21,7 @@ use pipeline_model::{CatalogInfo, Pipeline};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const DATABASES: [&str; 7] = [
+const DATABASES: [&str; 10] = [
     "postgresql",
     "postgresql_cdc",
     "mysql",
@@ -29,6 +29,9 @@ const DATABASES: [&str; 7] = [
     "sqlserver",
     "sqlserver_cdc",
     "odbc",
+    "snowflake",
+    "databricks",
+    "bigquery",
 ];
 
 fn text<'a>(config: &'a Value, key: &str) -> Option<&'a str> {

@@ -883,6 +883,32 @@ pub(crate) fn with_storage_secrets(
 
 /// A Delta Lake table as a source (E19-1): the log names the files, the Parquet reader reads
 /// them. A table in object storage has its data files downloaded for the run.
+/// Runs a Snowflake, Databricks or `BigQuery` query as the source (E38-3).
+fn open_warehouse(source: &pipeline_model::Endpoint) -> Result<SourceReader, Diagnostic> {
+    let config = resolved(source, &["url", "token"])?;
+    let kind = connectors::warehouse_io::Kind::of(&source.connector)
+        .ok_or_else(|| Diagnostic::invalid("spec.source.connector", "not a warehouse"))?;
+    connectors::warehouse_io::WarehouseReader::open(kind, &config)
+        .map(|reader| SourceReader::Warehouse(Box::new(reader)))
+}
+
+/// The endpoint's config with the named secret references read.
+pub(crate) fn resolved(
+    endpoint: &pipeline_model::Endpoint,
+    keys: &[&str],
+) -> Result<Value, Diagnostic> {
+    let mut config = endpoint.config.clone();
+    for key in keys {
+        if endpoint.config.get(*key).is_some() {
+            let value = config_string(endpoint, key)?;
+            if let Some(object) = config.as_object_mut() {
+                object.insert((*key).into(), Value::String(value));
+            }
+        }
+    }
+    Ok(config)
+}
+
 /// Opens a change-data-capture source: `PostgreSQL` (E11-2), `MySQL` or SQL Server (E38-2).
 fn open_change_log(source: &pipeline_model::Endpoint) -> Result<SourceReader, Diagnostic> {
     let url = config_string(source, "url")?;
@@ -1018,6 +1044,7 @@ pub enum SourceReader {
     Postgres(Box<connectors::pg::PostgresReader>),
     Cdc(Box<connectors::pg::cdc::CdcReader>),
     MySqlCdc(Box<connectors::mysql_cdc::MySqlCdcReader>),
+    Warehouse(Box<connectors::warehouse_io::WarehouseReader>),
     SqlServerCdc(Box<connectors::sqlserver_cdc::SqlServerCdcReader>),
     #[cfg(feature = "nats")]
     Nats(Box<connectors::nats_io::NatsReader>),
@@ -1047,6 +1074,7 @@ impl SourceReader {
                     .map(|reader| Self::Postgres(Box::new(reader)))
             }
             "postgresql_cdc" | "mysql_cdc" | "sqlserver_cdc" => open_change_log(source),
+            "snowflake" | "databricks" | "bigquery" => open_warehouse(source),
             "nats" => {
                 #[cfg(feature = "nats")]
                 {
@@ -1148,6 +1176,7 @@ impl SourceReader {
             Self::Api(feed) => feed.staged.cursor.clone(),
             Self::Cdc(reader) => reader.cursor(),
             Self::MySqlCdc(reader) => reader.cursor(),
+            Self::Warehouse(_) => None,
             Self::SqlServerCdc(reader) => reader.cursor(),
             #[cfg(feature = "nats")]
             Self::Nats(reader) => reader.cursor(),
@@ -1235,6 +1264,10 @@ impl SourceReader {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
             },
+            Self::Warehouse(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
             Self::SqlServerCdc(reader) => ReadStats {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
@@ -1280,6 +1313,7 @@ impl Iterator for SourceReader {
             Self::Postgres(reader) => reader.next(),
             Self::Cdc(reader) => reader.next(),
             Self::MySqlCdc(reader) => reader.next(),
+            Self::Warehouse(reader) => reader.next(),
             Self::SqlServerCdc(reader) => reader.next(),
             #[cfg(feature = "nats")]
             Self::Nats(reader) => reader.next(),

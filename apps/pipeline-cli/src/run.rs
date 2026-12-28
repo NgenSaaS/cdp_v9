@@ -45,6 +45,7 @@ enum Sink {
     MySql(Box<connectors::mysql_io::MySqlSink>),
     #[cfg(feature = "iceberg")]
     Iceberg(Box<connectors::iceberg_io::IcebergSink>),
+    Warehouse(Box<connectors::warehouse_io::WarehouseSink>),
     #[cfg(feature = "nats")]
     Nats(Box<connectors::nats_io::NatsSink>),
     #[cfg(feature = "kafka")]
@@ -72,6 +73,7 @@ impl Sink {
             #[cfg(feature = "kafka")]
             Self::Kafka(sink) => sink.write(batch),
             Self::SqlServer(sink) => sink.write(batch),
+            Self::Warehouse(sink) => sink.write(batch),
             #[cfg(feature = "odbc")]
             Self::Odbc(sink) => sink.write(batch),
         }
@@ -88,6 +90,7 @@ impl Sink {
             #[cfg(feature = "kafka")]
             Self::Kafka(sink) => sink.commit(),
             Self::SqlServer(sink) => sink.commit(),
+            Self::Warehouse(sink) => sink.commit(),
             #[cfg(feature = "odbc")]
             Self::Odbc(sink) => sink.commit(),
             Self::Parquet(sink) => sink.commit().map(|rows| connectors::pg::SinkReport {
@@ -805,6 +808,12 @@ fn run_inner(
                     .with_remediation("build pipeline-cli with --features iceberg"),
             ));
         }
+    } else if let Some(kind) = connectors::warehouse_io::Kind::of(&sink_kind) {
+        let config =
+            crate::resolved(&planned.pipeline.spec.sink, &["url", "token"]).map_err(wrap)?;
+        Sink::Warehouse(Box::new(
+            connectors::warehouse_io::WarehouseSink::new(kind, &config, run_id).map_err(wrap)?,
+        ))
     } else if sink_kind == "sftp" {
         let mut config = sink_config.clone();
         for key in ["private_key", "passphrase"] {

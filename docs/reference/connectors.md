@@ -22,6 +22,23 @@ Each connector names its conformance tests. Every database connector runs the sh
   - `apps/pipeline-cli/tests/api_source.rs::an_api_feed_pages_authenticates_and_resumes`
   - `crates/connectors/src/api_io.rs::credentials_need_https`
 
+## `bigquery`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | one query or table over BigQuery jobs.query, read page by page; integers, floating numbers and booleans typed; other values as text |
+| write | yes | — | append or upsert on keys; the table must exist; rows are staged and moved in at commit in one statement; upsert keeps the run's rows in memory to keep the last row of each key |
+
+- **Configuration schema:** `bigquery/v1`; secret references: `url`, `token`.
+- **State:** the table changes only at commit, in one statement; a run that stops earlier leaves it untouched and drops its staging table.
+- **Retries:** caller-managed; a running statement is asked about for up to two minutes.
+- **Limitations:**
+  - a bearer token (Snowflake programmatic access token or key-pair JWT, Databricks token, Google access token); tokens are not refreshed
+  - tested against a local server that speaks each API's shape, not against the live services
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/warehouse_connectors.rs::each_warehouse_round_trips_through_its_api`
+  - `crates/connectors/src/warehouse_io.rs::names_are_checked_and_quoted_per_warehouse`
+
 ## `csv`
 
 | Capability | Supported | Parameters | Limitations |
@@ -41,6 +58,23 @@ Each connector names its conformance tests. Every database connector runs the sh
   - `crates/connectors/src/files.rs::csv_options_and_header_checks`
   - `crates/connectors/src/files.rs::csv_malformed_policies`
   - `apps/pipeline-cli/tests/file_feeds.rs::wildcard_csv_feed_loads_then_archives_and_mismatched_files_are_named`
+
+## `databricks`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | one query or table over the Databricks SQL Statement Execution API, read page by page; integers, floating numbers and booleans typed; other values as text |
+| write | yes | — | append or upsert on keys; the table must exist; rows are staged and moved in at commit in one statement; upsert keeps the run's rows in memory to keep the last row of each key |
+
+- **Configuration schema:** `databricks/v1`; secret references: `url`, `token`.
+- **State:** the table changes only at commit, in one statement; a run that stops earlier leaves it untouched and drops its staging table.
+- **Retries:** caller-managed; a running statement is asked about for up to two minutes.
+- **Limitations:**
+  - a bearer token (Snowflake programmatic access token or key-pair JWT, Databricks token, Google access token); tokens are not refreshed
+  - tested against a local server that speaks each API's shape, not against the live services
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/warehouse_connectors.rs::each_warehouse_round_trips_through_its_api`
+  - `crates/connectors/src/warehouse_io.rs::names_are_checked_and_quoted_per_warehouse`
 
 ## `delta`
 
@@ -289,6 +323,23 @@ Each connector names its conformance tests. Every database connector runs the sh
 - **Conformance tests:**
   - `apps/pipeline-cli/tests/sftp.rs::sftp_feed_resumes_archives_and_uploads`
   - `crates/connectors/src/sftp_io.rs::host_keys_must_be_pinned`
+
+## `snowflake`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | one query or table over the Snowflake SQL API, read page by page; integers, floating numbers and booleans typed; other values as text |
+| write | yes | — | append or upsert on keys; the table must exist; rows are staged and moved in at commit in one statement; upsert keeps the run's rows in memory to keep the last row of each key |
+
+- **Configuration schema:** `snowflake/v1`; secret references: `url`, `token`.
+- **State:** the table changes only at commit, in one statement; a run that stops earlier leaves it untouched and drops its staging table.
+- **Retries:** caller-managed; a running statement is asked about for up to two minutes.
+- **Limitations:**
+  - a bearer token (Snowflake programmatic access token or key-pair JWT, Databricks token, Google access token); tokens are not refreshed
+  - tested against a local server that speaks each API's shape, not against the live services
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/warehouse_connectors.rs::each_warehouse_round_trips_through_its_api`
+  - `crates/connectors/src/warehouse_io.rs::names_are_checked_and_quoted_per_warehouse`
 
 ## `sqlserver`
 

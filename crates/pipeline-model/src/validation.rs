@@ -409,51 +409,61 @@ fn url_has_password(text: &str) -> bool {
     })
 }
 
+/// Sources the current Lean runtime reads.
+const LEAN_SOURCES: &[&str] = &[
+    "csv",
+    "json",
+    "postgresql",
+    "mysql",
+    "sqlserver",
+    "odbc",
+    "sftp",
+    "api",
+    "postgresql_cdc",
+    "mysql_cdc",
+    "sqlserver_cdc",
+    "snowflake",
+    "databricks",
+    "bigquery",
+    "nats",
+    "kafka",
+    "excel",
+    "parquet",
+    "delta",
+    "iceberg",
+    "fixed_width",
+];
+
+/// Sinks the current Lean runtime writes.
+const LEAN_SINKS: &[&str] = &[
+    "postgresql",
+    "mysql",
+    "sqlserver",
+    "odbc",
+    "sftp",
+    "parquet",
+    "csv",
+    "iceberg",
+    "nats",
+    "kafka",
+    "snowflake",
+    "databricks",
+    "bigquery",
+];
+
 /// Capability checks for the current Lean runtime; these move into connector
 /// and executor capability declarations when the planner drives execution (E3).
 fn validate_lean_runtime(p: &Pipeline, options: ValidationOptions, out: &mut Vec<Diagnostic>) {
-    if !matches!(
-        p.spec.source.connector.as_str(),
-        "csv"
-            | "json"
-            | "postgresql"
-            | "mysql"
-            | "sqlserver"
-            | "odbc"
-            | "sftp"
-            | "api"
-            | "postgresql_cdc"
-            | "mysql_cdc"
-            | "sqlserver_cdc"
-            | "nats"
-            | "kafka"
-            | "excel"
-            | "parquet"
-            | "delta"
-            | "iceberg"
-            | "fixed_width"
-    ) {
+    if !LEAN_SOURCES.contains(&p.spec.source.connector.as_str()) {
         out.push(Diagnostic::invalid(
             "spec.source.connector",
-            "lean runtime supports csv, json, excel, parquet, delta, iceberg, fixed_width, postgresql, mysql, sqlserver, odbc, sftp, api, nats, kafka, postgresql_cdc, mysql_cdc or sqlserver_cdc sources",
+            "lean runtime supports csv, json, excel, parquet, delta, iceberg, fixed_width, postgresql, mysql, sqlserver, odbc, sftp, api, nats, kafka, postgresql_cdc, mysql_cdc, sqlserver_cdc, snowflake, databricks or bigquery sources",
         ));
     }
-    if !matches!(
-        p.spec.sink.connector.as_str(),
-        "postgresql"
-            | "mysql"
-            | "sqlserver"
-            | "odbc"
-            | "sftp"
-            | "parquet"
-            | "csv"
-            | "iceberg"
-            | "nats"
-            | "kafka"
-    ) {
+    if !LEAN_SINKS.contains(&p.spec.sink.connector.as_str()) {
         out.push(Diagnostic::invalid(
             "spec.sink.connector",
-            "lean runtime supports postgresql, mysql, sqlserver, odbc, sftp, iceberg, nats, kafka, csv and parquet sinks",
+            "lean runtime supports postgresql, mysql, sqlserver, odbc, sftp, iceberg, nats, kafka, snowflake, databricks, bigquery, csv and parquet sinks",
         ));
     }
     for (index, transformation) in p.spec.transformations.iter().enumerate() {
