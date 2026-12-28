@@ -156,6 +156,7 @@ impl VaultSecretProvider {
             request = request.set("X-Vault-Namespace", namespace);
         }
         let response = request.call().map_err(|e| match e {
+            ureq::Error::Status(503, response) => crate::vault_ops::unavailable(response),
             ureq::Error::Status(status, _) => secret_error(
                 "PLAT-SECRET-004",
                 format!("vault returned HTTP {status} for {mount}/{path}"),

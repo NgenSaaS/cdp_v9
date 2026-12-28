@@ -25,6 +25,7 @@ This guide is for whoever carries the pager for the platform. It covers what run
 | Alert | Severity | Runbook |
 | --- | --- | --- |
 | `CdpControlDatabaseDown` | critical | [The control database is unavailable](CONTROL_PLANE.md#the-control-database-is-unavailable) |
+| `CdpSecretStoreSealed` | critical | [The secret store is sealed](CONTROL_PLANE.md#the-secret-store-is-sealed) |
 | `CdpApiDown` | critical | [The API is down](CONTROL_PLANE.md#the-api-is-down) |
 | `CdpScheduleOverdue` | critical | [The scheduler is not queueing runs](CONTROL_PLANE.md#the-scheduler-is-not-queueing-runs) |
 | `CdpQueueBacklog` | warning | [Jobs are waiting](CONTROL_PLANE.md#jobs-are-waiting) |

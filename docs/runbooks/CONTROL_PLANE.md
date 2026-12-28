@@ -14,6 +14,14 @@ Runs already in progress finish writing their data. Their workers retry the comp
 2. **Check from the platform side.** Run `pipeline-cli jobs --limit 1` with the platform's `CDP_CONTROL_URL`. A `PLAT-CTL-001` error carries the database's own message.
 3. **Recover.** Once the database is back, the processes recover by themselves. Restart a scheduler or worker that exited.
 
+## The secret store is sealed
+
+`CdpSecretStoreSealed` fires when the API's `/metrics` finds the store at `VAULT_ADDR` sealed (`pipeline-cli secret-store status` shows the same). A sealed store reads nothing, so every run that resolves a `secret://vault/...` reference fails with `PLAT-SECRET-007`; runs that need no stored secret go on.
+
+1. **Why is it sealed?** A restart without auto-unseal, an operator's `bao operator seal`, or a KMS key it cannot reach. Its own log says which.
+2. **Unseal.** With Shamir keys, the key holders run `bao operator unseal` until the threshold is met. With KMS auto-unseal, fix the KMS access (key policy, network) and restart it.
+3. **Afterwards.** Failed runs follow their retries; replay the ones out of attempts ([REPLAY.md](REPLAY.md)).
+
 ## The API is down
 
 `CdpApiDown` fires when Prometheus cannot scrape `/metrics`.
