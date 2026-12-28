@@ -19,13 +19,15 @@ use std::time::Instant;
 /// The most tables a schema listing returns.
 const MAX_TABLES: usize = 500;
 
-/// A customer's source may only name that customer's secrets (E36-3), whoever asks to read it.
-fn in_scope(source: &Source) -> Result<(), Diagnostic> {
+/// A customer's source may only name that customer's secrets (E36-3), whoever asks to read it;
+/// while the guard lives, they are read with the customer's own store token (E37-10).
+fn in_scope(source: &Source) -> Result<connectors::secrets::ClientScope, Diagnostic> {
     crate::secret_scope::check(
         &source.workspace,
         &source.config.to_string(),
         &std::collections::BTreeMap::new(),
-    )
+    )?;
+    Ok(connectors::secrets::client_scope(Some(&source.workspace)))
 }
 
 fn check(name: &str, outcome: Result<String, Diagnostic>) -> (Value, bool) {
@@ -216,10 +218,13 @@ pub fn test(source: &Source, secrets: &PlatformSecrets) -> Value {
     let started = Instant::now();
     let mut checks = Vec::new();
     let mut ok = true;
-    if let Err(refused) = in_scope(source) {
-        let (doc, _) = check("secret scope", Err(refused));
-        return json!({ "ok": false, "checks": [doc], "duration_ms": 0 });
-    }
+    let _client = match in_scope(source) {
+        Ok(client) => client,
+        Err(refused) => {
+            let (doc, _) = check("secret scope", Err(refused));
+            return json!({ "ok": false, "checks": [doc], "duration_ms": 0 });
+        }
+    };
     let mut run = |name: &str, outcome: Result<String, Diagnostic>| {
         if ok {
             let (doc, passed) = check(name, outcome);
@@ -445,7 +450,7 @@ pub fn discover_with(
     ask: &Discovery<'_>,
     secrets: &PlatformSecrets,
 ) -> Result<Value, Diagnostic> {
-    in_scope(source)?;
+    let _client = in_scope(source)?;
     let samples = ask.samples.min(MAX_SAMPLES);
     let schema = ask.schema.unwrap_or("");
     let cap = if ask.max_tables == 0 {
@@ -870,7 +875,7 @@ pub fn sample_columns(
     source: &Source,
     secrets: &PlatformSecrets,
 ) -> Result<Vec<control::suggest::Column>, Diagnostic> {
-    in_scope(source)?;
+    let _client = in_scope(source)?;
     let table = source.config.get("table").and_then(Value::as_str);
     let (true, Some(table)) = (source.connector == "postgresql", table) else {
         return Err(failure(
@@ -1040,7 +1045,7 @@ fn read_rows(
     selection: &Selection<'_>,
     secrets: &PlatformSecrets,
 ) -> Result<Vec<PreviewRow>, Diagnostic> {
-    in_scope(source)?;
+    let _client = in_scope(source)?;
     let table = source.config.get("table").and_then(Value::as_str);
     let (true, Some(table)) = (source.connector == "postgresql", table) else {
         return Err(failure(

@@ -108,3 +108,28 @@ docker compose -f docker-compose.yml -f compose.openbao.yml up -d
 **What the platform does when OpenBao is sealed or unreachable.** The platform holds no master key of its own: the secret values and their encryption stay in OpenBao. A sealed or unreachable store makes secret writes and reads fail with the store's error; the platform has no separate refuse-to-start check for it, and that has not been tested against a sealed OpenBao.
 
 **Not done yet (epic E36-3).** A pipeline still names its secret path itself. Nothing yet stops a pipeline of one customer from naming another customer's path, because the runner does not know which customer a pipeline belongs to until pipelines carry an account (E36-2). Until then, give each customer's deployment its own read token limited to that customer's path.
+
+## A token per client (E37-10)
+
+By default the workers read every client's secrets with one read token (`VAULT_TOKEN`), and the
+platform's scope check keeps each client to its own paths. To have the store itself refuse, give
+each client its own read token:
+
+```sh
+pipeline-cli secret-policy --workspace acme > acme.hcl    # read cdp/data/acme/* and nothing else
+bao policy write cdp-client-acme acme.hcl
+bao token create -policy=cdp-client-acme -orphan -period=768h -field=token > /run/cdp/client-tokens/acme.token
+```
+
+Set `CDP_VAULT_CLIENT_TOKEN_DIR=/run/cdp/client-tokens` on the workers, the scheduler, the API
+and the seal service (on Kubernetes, mount a Secret holding one `<client>.token` file per
+client). A client's `secret://vault/...` references are then read with `<client>.token`
+wherever they are read: in runs, connection tests, previews, event streams, audience deliveries
+and sealed downloads. A client with no token file is refused (`PLAT-SECRET-021`); the platform's
+own token is never used for a client. The `default` workspace keeps `VAULT_TOKEN`. A changed token
+file is picked up at the next read. Renew periodic tokens before their period ends.
+
+This is checked by `tests/client_tokens.rs` against a local KV v2 server that records each
+read's token, and against OpenBao itself under `docker compose --profile it`: the policy
+`secret-policy` prints lets a client's token read its own secrets, and OpenBao refuses it another
+client's (403).

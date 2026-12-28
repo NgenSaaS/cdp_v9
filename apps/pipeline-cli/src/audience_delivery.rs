@@ -718,6 +718,7 @@ fn open(delivery: &Delivery, secrets: &PlatformSecrets) -> Result<Box<dyn Output
         &delivery.destination.to_string(),
         &std::collections::BTreeMap::new(),
     )?;
+    let _client = connectors::secrets::client_scope(Some(&delivery.workspace));
     let config = resolve(&delivery.destination, secrets)?;
     let context = Context {
         audience: delivery.audience.clone(),
