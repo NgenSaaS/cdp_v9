@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 267] = [
+pub const ROUTES: [Route; 270] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -268,6 +268,24 @@ pub const ROUTES: [Route; 267] = [
         Some("account.limits"),
     ),
     route("get", "/v1/accounts/{id}/keys", Permission::Accounts, None),
+    route(
+        "get",
+        "/v1/accounts/{id}/identity",
+        Permission::Accounts,
+        None,
+    ),
+    route(
+        "put",
+        "/v1/accounts/{id}/identity",
+        Permission::Accounts,
+        Some("account.identity"),
+    ),
+    route(
+        "delete",
+        "/v1/accounts/{id}/identity",
+        Permission::Accounts,
+        Some("account.identity"),
+    ),
     route(
         "post",
         "/v1/accounts/{id}/keys",
@@ -1183,6 +1201,16 @@ struct ApiState {
     /// Failed sign-ins each address may make (E37-6): token buckets by remote address.
     failures: Mutex<HashMap<String, (f64, Instant)>>,
     limits: RateLimits,
+    /// Clients' own identity providers (E37-4), discovered on first use: by workspace, the
+    /// provider and the identity it was made from.
+    client_idps: Mutex<HashMap<String, ClientIdp>>,
+}
+
+/// A client's provider, ready to check tokens (E37-4).
+#[derive(Clone)]
+struct ClientIdp {
+    identity: control::client_identity::ClientIdentity,
+    oidc: Arc<Oidc>,
 }
 
 /// How fast callers may go (E37-6). Per API process: with several replicas, each keeps its own.
@@ -1285,9 +1313,9 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
         Some(
             "PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404" | "PLAT-JOB-404" | "PLAT-MACH-404",
         ) => StatusCode::NOT_FOUND,
-        Some("PLAT-CTL-004" | "PLAT-ACCT-003" | "PLAT-JOB-002" | "PLAT-MACH-002") => {
-            StatusCode::CONFLICT
-        }
+        Some(
+            "PLAT-CTL-004" | "PLAT-ACCT-003" | "PLAT-JOB-002" | "PLAT-MACH-002" | "PLAT-IDP-002",
+        ) => StatusCode::CONFLICT,
         Some("PLAT-CTL-001" | "PLAT-API-503") => StatusCode::SERVICE_UNAVAILABLE,
         Some("PLAT-SECRET-011" | "PLAT-SEAL-501") => StatusCode::NOT_IMPLEMENTED,
         Some("PLAT-SECRET-012" | "PLAT-SEAL-502") => StatusCode::BAD_GATEWAY,
@@ -1399,6 +1427,7 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         oidc: options.oidc.clone(),
         local_limits: std::env::var("CDP_RATE_LIMIT_SCOPE").is_ok_and(|v| v.trim() == "process"),
         callers: Mutex::new(HashMap::new()),
+        client_idps: Mutex::new(HashMap::new()),
         failures: Mutex::new(HashMap::new()),
         limits: RateLimits::from_env(),
     });
@@ -1752,6 +1781,12 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/accounts/{id}/archive", post(archive_account))
         .route("/v1/accounts/{id}/limits", put(set_account_limits))
         .route(
+            "/v1/accounts/{id}/identity",
+            get(client_identity)
+                .put(put_client_identity)
+                .delete(delete_client_identity),
+        )
+        .route(
             "/v1/accounts/{id}/keys",
             get(list_customer_keys).post(create_customer_key),
         )
@@ -1964,21 +1999,128 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
     if presented.starts_with(AGENT_KEY_PREFIX) {
         return agent_principal(state, &presented).await;
     }
-    let Some(oidc) = state.oidc.clone() else {
-        return Err(
-            Diagnostic::invalid("authorization", "the bearer token is not valid")
-                .with_code("PLAT-API-401"),
-        );
-    };
-    // Verifying may refetch the issuer's keys: a blocking call.
-    let verified = blocking(move || Ok(oidc.verify(&presented))).await;
-    match verified {
-        Ok(result) => result,
-        Err(error) => Err(error.0.into_iter().next().unwrap_or_else(|| {
+    let claimed = crate::auth::claimed_issuer(&presented);
+    let platform = state
+        .oidc
+        .clone()
+        .filter(|o| claimed.is_none() || claimed.as_deref() == Some(o.issuer()));
+    let mut refusal = Diagnostic::invalid("authorization", "the bearer token is not valid")
+        .with_code("PLAT-API-401");
+    if let Some(oidc) = platform {
+        // Verifying may refetch the issuer's keys: a blocking call.
+        let token = presented.clone();
+        match blocking(move || Ok(oidc.verify(&token))).await {
+            Ok(Ok(principal)) => return Ok(principal),
+            Ok(Err(error)) => refusal = error,
+            Err(error) => {
+                return Err(error.0.into_iter().next().unwrap_or_else(|| {
+                    Diagnostic::invalid("authorization", "the token could not be checked")
+                        .with_code("PLAT-API-503")
+                }));
+            }
+        }
+    }
+    // A token from a client's own provider (E37-4). A client's issuer is never the platform's,
+    // so a token the platform's provider refused stays refused.
+    if let Some(issuer) = claimed.filter(|i| state.oidc.as_ref().is_none_or(|o| o.issuer() != i)) {
+        // When the clients' providers cannot be read, the token is simply not one we know.
+        let idps = client_idps(state, &issuer).await.unwrap_or_else(|error| {
+            eprintln!("warning: clients' identity providers cannot be read: {error}");
+            Vec::new()
+        });
+        for idp in idps {
+            let token = presented.clone();
+            let (oidc, identity) = (idp.oidc.clone(), idp.identity.clone());
+            let checked = blocking(move || {
+                Ok(oidc.verify_for_client(&token, &identity.workspace, &identity.name_claim))
+            })
+            .await
+            .map_err(|e| {
+                e.0.into_iter().next().unwrap_or_else(|| {
+                    Diagnostic::invalid("authorization", "the token could not be checked")
+                        .with_code("PLAT-API-503")
+                })
+            })?;
+            match checked {
+                Ok(principal) => return Ok(principal),
+                Err(error) => refusal = error,
+            }
+        }
+    }
+    Err(refusal)
+}
+
+/// The providers of the active clients whose tokens name `issuer`, discovered on first use and
+/// kept until the client's identity changes (E37-4).
+async fn client_idps(state: &Shared, issuer: &str) -> Result<Vec<ClientIdp>, Diagnostic> {
+    let wanted = issuer.to_owned();
+    let identities = with_control(state, move |c| {
+        let mut active = Vec::new();
+        for identity in c.client_identity_by_issuer(&wanted)? {
+            if c.account(&identity.workspace)?
+                .is_some_and(|a| a.status == control::accounts::Status::Active)
+            {
+                active.push(identity);
+            }
+        }
+        Ok(active)
+    })
+    .await
+    .map_err(|e| {
+        e.0.into_iter().next().unwrap_or_else(|| {
             Diagnostic::invalid("authorization", "the token could not be checked")
                 .with_code("PLAT-API-503")
-        })),
+        })
+    })?;
+    let mut ready = Vec::new();
+    for identity in identities {
+        let cached = state
+            .client_idps
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&identity.workspace).cloned())
+            .filter(|idp| idp.identity == identity);
+        if let Some(idp) = cached {
+            ready.push(idp);
+            continue;
+        }
+        let config = crate::auth::OidcConfig::for_client(&identity);
+        let login = identity
+            .client_id
+            .clone()
+            .map(|client_id| crate::auth::LoginClient {
+                client_id,
+                client_secret: None,
+                scope: "openid profile email".into(),
+            });
+        let discovered = blocking(move || {
+            let oidc = Oidc::discover(config)?;
+            Ok(match login {
+                Some(login) => oidc.with_login(login)?,
+                None => oidc,
+            })
+        })
+        .await;
+        match discovered {
+            Ok(oidc) => {
+                let idp = ClientIdp {
+                    identity: identity.clone(),
+                    oidc: Arc::new(oidc),
+                };
+                if let Ok(mut m) = state.client_idps.lock() {
+                    m.insert(identity.workspace.clone(), idp.clone());
+                }
+                ready.push(idp);
+            }
+            // One client's unreachable provider does not stop another's.
+            Err(error) => eprintln!(
+                "warning: the identity provider of {} cannot be used: {}",
+                identity.workspace,
+                error.0.first().map(ToString::to_string).unwrap_or_default()
+            ),
+        }
     }
+    Ok(ready)
 }
 
 const WRITE_KEY_PREFIX: &str = "cdpw_";
@@ -3379,6 +3521,60 @@ async fn set_account_limits(
 
 fn limit_text(limit: Option<i64>) -> String {
     limit.map_or_else(|| "none".to_owned(), |n| n.to_string())
+}
+
+/// A client's own identity provider (E37-4); `null` when it has none.
+async fn client_identity(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    let found = with_control(&state, move |c| c.client_identity(&id)).await?;
+    Ok(ok(found.map_or(Value::Null, |i| i.view())))
+}
+
+/// Records a client's own identity provider: `{"issuer", "audience", "roles_claim",
+/// "role_map": [{"value", "role"}], "name_claim", "client_id"}` (E37-4). The provider is
+/// reached first, so a wrong issuer is refused now rather than at its people's first sign-in.
+async fn put_client_identity(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    body: String,
+) -> ApiResult {
+    let document = body_json(&body, "PLAT-IDP-001")?;
+    let identity = control::client_identity::ClientIdentity::parse(&id, &document)?;
+    if state
+        .oidc
+        .as_ref()
+        .is_some_and(|o| o.issuer() == identity.issuer)
+    {
+        return Err(Diagnostic::invalid(
+            "issuer",
+            "this is the platform's own sign-in; a client's provider is another issuer (to limit the platform's people to clients, use CDP_OIDC_CUSTOMERS_CLAIM)",
+        )
+        .with_code("PLAT-IDP-001")
+        .into());
+    }
+    let config = crate::auth::OidcConfig::for_client(&identity);
+    blocking(move || Oidc::discover(config).map(|_| ()).map_err(ApiError::from)).await?;
+    let me = principal.subject;
+    let saved = with_control(&state, move |c| c.save_client_identity(&identity, &me)).await?;
+    if let Ok(mut m) = state.client_idps.lock() {
+        m.remove(&saved.workspace);
+    }
+    Ok(with_detail(
+        ok(saved.view()),
+        format!("{id} signs in with {} ({})", saved.issuer, saved.audience),
+    ))
+}
+
+async fn delete_client_identity(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
+    let name = id.clone();
+    let removed = with_control(&state, move |c| c.delete_client_identity(&name)).await?;
+    if let Ok(mut m) = state.client_idps.lock() {
+        m.remove(&id);
+    }
+    Ok(with_detail(
+        ok(json!({ "removed": removed })),
+        format!("{id}: own sign-in removed"),
+    ))
 }
 
 async fn suspend_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {
@@ -9949,18 +10145,42 @@ async fn run_logs(
 /// What the console needs to start a browser sign-in. Public: it holds the
 /// provider's authorization endpoint and the client id, which a browser is
 /// sent to anyway.
-async fn console_oidc(State(state): State<Shared>) -> ApiResult {
-    Ok(ok(
-        match state.oidc.as_ref().and_then(|o| o.login_start()) {
-            Some((authorization_endpoint, client_id, scope)) => serde_json::json!({
-                "enabled": true,
-                "authorization_endpoint": authorization_endpoint,
-                "client_id": client_id,
-                "scope": scope,
-            }),
-            None => serde_json::json!({ "enabled": false }),
-        },
-    ))
+#[derive(serde::Deserialize)]
+struct SignInFor {
+    /// A client that signs in with its own provider (E37-4).
+    client: Option<String>,
+}
+
+/// The provider a console sign-in goes to: the platform's, or a client's own (E37-4).
+async fn sign_in_provider(state: &Shared, client: Option<&str>) -> Option<Arc<Oidc>> {
+    let Some(client) = client.filter(|c| !c.is_empty()) else {
+        return state.oidc.clone();
+    };
+    let wanted = client.to_owned();
+    let issuer = with_control(state, move |c| c.client_identity(&wanted))
+        .await
+        .ok()
+        .flatten()?
+        .issuer;
+    client_idps(state, &issuer)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|idp| idp.identity.workspace == client)
+        .map(|idp| idp.oidc)
+}
+
+async fn console_oidc(State(state): State<Shared>, Query(params): Query<SignInFor>) -> ApiResult {
+    let provider = sign_in_provider(&state, params.client.as_deref()).await;
+    Ok(ok(match provider.as_ref().and_then(|o| o.login_start()) {
+        Some((authorization_endpoint, client_id, scope)) => serde_json::json!({
+            "enabled": true,
+            "authorization_endpoint": authorization_endpoint,
+            "client_id": client_id,
+            "scope": scope,
+        }),
+        None => serde_json::json!({ "enabled": false }),
+    }))
 }
 
 #[derive(serde::Deserialize)]
@@ -9969,6 +10189,9 @@ struct ExchangeBody {
     code: String,
     code_verifier: String,
     redirect_uri: String,
+    /// Set when the sign-in went to a client's own provider (E37-4).
+    #[serde(default)]
+    client: Option<String>,
 }
 
 /// Trades the sign-in code for an access token, so the browser needs no
@@ -9980,7 +10203,9 @@ async fn console_oidc_token(
     State(state): State<Shared>,
     axum::Json(body): axum::Json<ExchangeBody>,
 ) -> ApiResult {
-    let oidc = state.oidc.clone().filter(|o| o.login_start().is_some());
+    let oidc = sign_in_provider(&state, body.client.as_deref())
+        .await
+        .filter(|o| o.login_start().is_some());
     let Some(oidc) = oidc else {
         return Err(
             Diagnostic::invalid("oidc", "browser sign-in is not configured")

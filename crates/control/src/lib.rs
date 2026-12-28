@@ -39,6 +39,7 @@ pub mod audit;
 pub mod backfills;
 pub mod bulk;
 pub mod catalog;
+pub mod client_identity;
 pub mod configcode;
 pub mod consent;
 pub mod customer_keys;
@@ -1790,6 +1791,21 @@ ALTER TABLE {s}.jobs ADD COLUMN stop_requested_by text;
     "
 ALTER TABLE {s}.customer_accounts ADD COLUMN max_queued_runs integer CHECK (max_queued_runs > 0);
 ALTER TABLE {s}.customer_accounts ADD COLUMN max_rows_per_day bigint CHECK (max_rows_per_day > 0);
+",
+    // A client's own identity provider (E37-4): its people sign in with their company accounts.
+    "
+CREATE TABLE {s}.client_identity (
+    workspace text PRIMARY KEY REFERENCES {s}.customer_accounts (id),
+    issuer text NOT NULL,
+    audience text NOT NULL,
+    roles_claim text NOT NULL DEFAULT 'roles',
+    role_map jsonb NOT NULL DEFAULT '[]',
+    name_claim text NOT NULL DEFAULT 'email',
+    client_id text,
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (issuer, audience)
+);
 ",
 ];
 

@@ -192,13 +192,13 @@ function forget() { token = null; try { sessionStorage.removeItem('cdp-token'); 
 function signOut() { forget(); me = null; role = null; route(); }
 const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const randomText = (bytes) => b64url(crypto.getRandomValues(new Uint8Array(bytes)));
-async function oidcInfo() {
-  try { const r = await fetch('/console/oidc'); if (!r.ok) return null; const info = await r.json(); return info.enabled ? info : null; } catch (e) { return null; }
+async function oidcInfo(client) {
+  try { const r = await fetch('/console/oidc' + (client ? '?client=' + encodeURIComponent(client) : '')); if (!r.ok) return null; const info = await r.json(); return info.enabled ? info : null; } catch (e) { return null; }
 }
-async function beginSignIn(info) {
+async function beginSignIn(info, client) {
   const verifier = randomText(48);
   const state = randomText(24);
-  try { sessionStorage.setItem('cdp-oidc', JSON.stringify({ verifier, state })); } catch (e) { throw new Error('this browser will not keep the sign-in state'); }
+  try { sessionStorage.setItem('cdp-oidc', JSON.stringify({ verifier, state, client: client || null })); } catch (e) { throw new Error('this browser will not keep the sign-in state'); }
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
   const query = new URLSearchParams({ response_type: 'code', client_id: info.client_id, redirect_uri: location.origin + '/console', scope: info.scope, state, code_challenge: challenge, code_challenge_method: 'S256' });
   const base = info.authorization_endpoint;
@@ -213,13 +213,32 @@ async function finishSignIn() {
   if (query.has('error')) return 'The identity provider refused the sign-in: ' + query.get('error') + (query.get('error_description') ? ' (' + query.get('error_description') + ')' : '');
   if (!saved || saved.state !== query.get('state')) return 'The sign-in did not match this browser tab. Start again.';
   try {
-    const response = await fetch('/console/oidc/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: query.get('code'), code_verifier: saved.verifier, redirect_uri: location.origin + '/console' }) });
+    const response = await fetch('/console/oidc/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: query.get('code'), code_verifier: saved.verifier, redirect_uri: location.origin + '/console', client: saved.client || undefined }) });
     const body = await response.json();
     if (!response.ok) return (body.diagnostics || [{ message: 'sign-in failed' }]).map((d) => d.message).join('\n');
     token = body.access_token;
     try { sessionStorage.setItem('cdp-token', token); } catch (e) { /* ignore */ }
     return null;
   } catch (e) { return 'Sign-in failed: ' + e.message; }
+}
+// A client that signs in with its own company accounts (E37-4): the person names the client, and
+// the page goes to that client's provider.
+function companySignIn() {
+  let remembered = '';
+  try { remembered = localStorage.getItem('cdp-client') || ''; } catch (e) { /* ignore */ }
+  const client = input({ placeholder: 'acme', value: remembered, 'aria-label': 'Your organisation id', style: 'max-width:12em' });
+  const out = h('div', {});
+  const go = async () => {
+    const id = client.value.trim();
+    if (!id) return;
+    const info = await oidcInfo(id);
+    if (!info) { out.replaceChildren(msg('err', id + ' does not sign in with its own accounts here. Ask your administrator, or use a key.')); return; }
+    try { localStorage.setItem('cdp-client', id); } catch (e) { /* ignore */ }
+    beginSignIn(info, id).catch((e) => login(e.message));
+  };
+  client.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  return card(null, note('Signing in with your company account? Enter your organisation id.'),
+    h('div', { class: 'acts' }, client, h('button', { type: 'button', class: 'b', onclick: go }, 'Continue')), out);
 }
 async function login(message) {
   document.getElementById('nav').replaceChildren();
@@ -232,6 +251,7 @@ async function login(message) {
     h('h1', { class: 'h1' }, 'Sign in'),
     message ? msg('err', message) : null,
     info ? h('button', { type: 'button', class: 'b pr', onclick: () => beginSignIn(info).catch((e) => login(e.message)) }, 'Sign in with your organisation account') : null,
+    companySignIn(),
     card(null, note(info ? 'Or paste an API key. It is kept for this tab only.' : 'Paste an API key. It is kept for this tab only.'), box,
       h('div', { style: 'margin-top:10px' }, h('button', { type: 'button', class: 'b' + (info ? '' : ' pr'), onclick: go }, 'Sign in with a key')))));
   box.focus();

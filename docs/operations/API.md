@@ -35,6 +35,7 @@ export CDP_OIDC_ROLE_MAP=admin=cdp-admins,engineer=cdp-engineers,operator=cdp-op
 
 - **Tokens:** the signature must verify against the issuer's published keys (RS256/384/512, PS256, ES256/384 or EdDSA; never HMAC or unsigned), with `iss`, `aud`, `sub` and `exp` present and valid (60 s clock skew). An unknown key id makes the API refetch the issuer's keys, so key rotation needs no restart.
 - **Roles:** the roles claim is a list or a space-separated string. Without a role map its values are role names; with one, they are mapped. The highest role wins. A token with no role is refused with 403.
+- **A client's own provider (E37-4):** a token from an issuer recorded for a client (`PUT /v1/accounts/{id}/identity`) works only in that client's workspace, as `<client>:<name>`, with at most the engineer role. See [CLIENT_SIGN_IN.md](CLIENT_SIGN_IN.md).
 - **Shared token:** `CDP_API_TOKEN` acts as admin, as actor `token`. Keep it for break-glass access and automation without an identity provider.
 - The issuer must use HTTPS, except on this machine.
 - Each endpoint's role is in the OpenAPI document as `x-required-role`.
