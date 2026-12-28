@@ -160,9 +160,25 @@ impl Control {
         rate: f64,
         cost: f64,
     ) -> Result<Result<(), u64>, Diagnostic> {
+        self.take_bucket(key_id, rate, rate * 2.0, cost)
+    }
+
+    /// Takes `cost` from the shared bucket `key` of `capacity`, refilled at `rate` a second
+    /// (E19-3, and the API's per-caller limits, E37-8). Returns how many seconds to wait when the
+    /// bucket is short.
+    ///
+    /// # Errors
+    /// A database diagnostic; the caller falls back to its own bucket.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small positive number of seconds
+    pub fn take_bucket(
+        &mut self,
+        key_id: &str,
+        rate: f64,
+        capacity: f64,
+        cost: f64,
+    ) -> Result<Result<(), u64>, Diagnostic> {
         let s = self.s().to_owned();
         let db = |e: postgres::Error| db_error("take from the rate bucket", &e);
-        let capacity = rate * 2.0;
         let mut tx = self.client.transaction().map_err(db)?;
         tx.execute(
             &format!("INSERT INTO {s}.rate_buckets (key_id, tokens, updated_at) VALUES ($1, $2, now()) ON CONFLICT DO NOTHING"),

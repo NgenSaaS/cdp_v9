@@ -9,6 +9,16 @@ use std::process::{Child, Command, Stdio};
 const CLI: &str = env!("CARGO_BIN_EXE_pipeline-cli");
 
 fn serve(url: &str, schema: &str, admin: &str, scraper: &str) -> (Child, String) {
+    serve_with(url, schema, admin, scraper, &[])
+}
+
+fn serve_with(
+    url: &str,
+    schema: &str,
+    admin: &str,
+    scraper: &str,
+    extra: &[(&str, &str)],
+) -> (Child, String) {
     let mut child = Command::new(CLI)
         .args(["serve", "--listen", "127.0.0.1:0"])
         .env("CDP_CONTROL_URL", url)
@@ -20,6 +30,7 @@ fn serve(url: &str, schema: &str, admin: &str, scraper: &str) -> (Child, String)
         .env("CDP_API_AUTH_FAIL_RATE", "0.5")
         .env("CDP_API_AUTH_FAIL_BURST", "3")
         .env_remove("CDP_CUSTOMER_ACCOUNTS")
+        .envs(extra.iter().copied())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -115,6 +126,45 @@ fn callers_are_held_to_their_rate_and_bad_tokens_do_not_flood() {
 
     let _ = server.kill();
     let _ = server.wait();
+    let mut client = connectors::pg::connect(&url, &Value::Null).unwrap().0;
+    client
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}
+
+/// With `CDP_API_RATE_SCOPE=shared`, two API processes hold a caller to one budget (E37-8).
+#[test]
+fn replicas_share_a_callers_budget_when_asked() {
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let id = std::process::id();
+    let schema = format!("cdp_it_rate2_{id}");
+    let (admin, scraper) = (format!("adm-{id}-s"), format!("scr-{id}-s"));
+    let shared = [("CDP_API_RATE_SCOPE", "shared")];
+    let (mut one, a) = serve_with(&url, &schema, &admin, &scraper, &shared);
+    let (mut two, b) = serve_with(&url, &schema, &admin, &scraper, &shared);
+    // A burst of four, spent across both replicas.
+    for address in [&a, &b, &a, &b] {
+        let (status, _, body) = get(address, "/v1/me", &admin);
+        assert_eq!(status, 200, "{body}");
+    }
+    for address in [&a, &b] {
+        let (status, wait, _) = get(address, "/v1/me", &admin);
+        assert_eq!(status, 429, "the budget is shared");
+        assert!(wait.is_some());
+    }
+    for child in [&mut one, &mut two] {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     let mut client = connectors::pg::connect(&url, &Value::Null).unwrap().0;
     client
         .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
