@@ -305,6 +305,39 @@ fn get_json(agent: &ureq::Agent, url: &str) -> Result<Value, Diagnostic> {
     serde_json::from_str(&text).map_err(|e| unavailable(format!("{url} is not JSON: {e}")))
 }
 
+/// The `iss` a token claims, read without checking it: only to choose which provider checks it
+/// (E37-4). Nothing is trusted until that provider has verified the signature.
+#[must_use]
+pub fn claimed_issuer(token: &str) -> Option<String> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()?
+        .get("iss")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+impl OidcConfig {
+    /// The configuration for a client's own provider (E37-4).
+    #[must_use]
+    pub fn for_client(identity: &control::client_identity::ClientIdentity) -> Self {
+        Self {
+            issuer: identity.issuer.clone(),
+            audience: identity.audience.clone(),
+            roles_claim: identity.roles_claim.clone(),
+            role_map: identity
+                .role_map
+                .iter()
+                .filter_map(|(from, role)| Some((from.clone(), Role::parse(role)?)))
+                .collect(),
+        }
+    }
+}
+
 /// HTTPS, except to this machine (a local identity provider in tests).
 fn check_url(url: &str) -> Result<(), Diagnostic> {
     let local = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
@@ -490,27 +523,7 @@ impl Oidc {
     /// Returns `PLAT-API-401` for a token that does not verify, and
     /// `PLAT-API-403` for one that carries no role.
     pub fn verify(&self, token: &str) -> Result<Principal, Diagnostic> {
-        let header = jsonwebtoken::decode_header(token)
-            .map_err(|e| unauthorized(format!("not a signed token: {e}")))?;
-        if !ALGORITHMS.contains(&header.alg) {
-            return Err(unauthorized(format!(
-                "algorithm {:?} is not accepted",
-                header.alg
-            )));
-        }
-        let kid = header
-            .kid
-            .ok_or_else(|| unauthorized("the token names no signing key (kid)"))?;
-        let key = self.key(&kid)?;
-        let mut validation = Validation::new(header.alg);
-        validation.set_issuer(&[&self.config.issuer]);
-        validation.set_audience(&[&self.config.audience]);
-        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        validation.leeway = LEEWAY_SECONDS;
-        validation.validate_nbf = true;
-        let claims = jsonwebtoken::decode::<Value>(token, &key, &validation)
-            .map_err(|e| unauthorized(format!("the token does not verify: {e}")))?
-            .claims;
+        let claims = self.verified_claims(token)?;
         let subject = claims["sub"].as_str().unwrap_or_default().to_owned();
         let role = self.role(&claims).ok_or_else(|| {
             Diagnostic::invalid(
@@ -529,6 +542,79 @@ impl Oidc {
                 std::env::var("CDP_OIDC_CUSTOMERS_CLAIM").ok().as_deref(),
             ),
         })
+    }
+
+    /// Checks a token from a client's own provider (E37-4) and maps it to a person of that
+    /// client: named by `name_claim` (else `sub`) as `<client>:<name>`, working only in the
+    /// client's workspace, with at most the engineer role.
+    ///
+    /// # Errors
+    /// As [`Oidc::verify`].
+    pub fn verify_for_client(
+        &self,
+        token: &str,
+        workspace: &str,
+        name_claim: &str,
+    ) -> Result<Principal, Diagnostic> {
+        let claims = self.verified_claims(token)?;
+        let name = name_claim
+            .split('.')
+            .try_fold(&claims, |value, key| value.get(key))
+            .and_then(Value::as_str)
+            .or_else(|| claims["sub"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let role = self
+            .role(&claims)
+            .map(|role| role.min(Role::Engineer))
+            .filter(|role| *role >= Role::Viewer)
+            .ok_or_else(|| {
+                Diagnostic::invalid(
+                    "authorization",
+                    format!(
+                        "{name} has no role for {workspace} in claim {}",
+                        self.config.roles_claim
+                    ),
+                )
+                .with_code("PLAT-API-403")
+            })?;
+        Ok(Principal {
+            subject: format!("{workspace}:{name}"),
+            role,
+            workspace: Some(workspace.to_owned()),
+            kinds: Vec::new(),
+            customers: Some(vec![workspace.to_owned()]),
+        })
+    }
+
+    /// The issuer this provider checks tokens for.
+    #[must_use]
+    pub fn issuer(&self) -> &str {
+        &self.config.issuer
+    }
+
+    fn verified_claims(&self, token: &str) -> Result<Value, Diagnostic> {
+        let header = jsonwebtoken::decode_header(token)
+            .map_err(|e| unauthorized(format!("not a signed token: {e}")))?;
+        if !ALGORITHMS.contains(&header.alg) {
+            return Err(unauthorized(format!(
+                "algorithm {:?} is not accepted",
+                header.alg
+            )));
+        }
+        let kid = header
+            .kid
+            .ok_or_else(|| unauthorized("the token names no signing key (kid)"))?;
+        let key = self.key(&kid)?;
+        let mut validation = Validation::new(header.alg);
+        validation.set_issuer(&[&self.config.issuer]);
+        validation.set_audience(&[&self.config.audience]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        validation.leeway = LEEWAY_SECONDS;
+        validation.validate_nbf = true;
+        jsonwebtoken::decode::<Value>(token, &key, &validation)
+            .map(|data| data.claims)
+            .map_err(|e| unauthorized(format!("the token does not verify: {e}")))
     }
 
     /// The highest role the token's roles claim grants.
