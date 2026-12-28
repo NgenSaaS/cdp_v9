@@ -32,7 +32,7 @@ An internal review of the platform by reading the code and running the existing 
 | S-1 | Low | The token comparison returns early when the lengths differ, so it reveals the length of a shared token. | Accepted. Use long random tokens (for example 32 random bytes, hex encoded); prefer OIDC. |
 | S-2 | Low | The shared `CDP_API_TOKEN` acts as admin and has no expiry or per-caller identity (audit subject is `token`). | Accepted for break-glass use, documented. Rotate it after each use. |
 | S-3 | Low | The audit chain proves tampering after the fact; it does not stop a database superuser from rewriting the whole chain. | Accepted. Ship audit entries to external storage if that matters. |
-| S-4 | Info | The API does not rate limit callers. | Put it behind the organisation's gateway. |
+| S-4 | Info | The API did not rate limit callers. | Fixed (E37-6): each signed-in caller has a budget of requests (`CDP_API_RATE`, default 50 a second, burst `CDP_API_BURST` 500), and an address that keeps failing to sign in gets 429 instead of an audited 401 (`CDP_API_AUTH_FAIL_RATE` 1 a second, burst 30). Limits are per API process; with several replicas, or for limits across services, keep the gateway's own. |
 | S-5 | Info | Advisories (`cargo deny check advisories`) could not run in the review sandbox (no network). | Runs in CI once Actions is available again. **Must be clean before GA.** |
 | S-6 | Info | The review was done by the authors. | An independent pen test is part of the R4 gate (section 5). |
 
@@ -57,7 +57,16 @@ Test data: see `docs/TEST_DATA_GOVERNANCE.md`; production extracts must not be u
 
 ## 5. Penetration-test preparation
 
-Give the testers: a staging deployment (profile in `docs/DEPLOYMENT_PROFILES.md`) with OIDC enabled and one account per role; the OpenAPI document (`GET /v1/openapi.json`); this document; the audit log, so that every test action can be matched afterwards.
+Give the testers: a staging deployment (profile in `docs/DEPLOYMENT_PROFILES.md`) with OIDC enabled and one account per role; at least two client accounts (`POST /v1/accounts`), each with a customer key per role, a registered source and a secret of its own; the OpenAPI document (`GET /v1/openapi.json`); this document; the audit log, so that every test action can be matched afterwards. Tell them the rate limits in force (S-4) so that their tools are not mistaken for an attack, or raise them for the test window.
+
+What changed since the first review and deserves a look (December 2026):
+
+- Client isolation (E36): one client's keys, pipelines, runs, sources, secrets and catalog entries must never reach another's. Try every `/v1` route with a client key and another client's `?workspace=`, ids and names.
+- Secret scope (E36-3, E37-3): a client's pipeline, connection test, preview, stream or delivery must not resolve another client's `secret://` reference, including references put together from run parameters and paths that change meaning in a URL (`..`, `%2e`).
+- Stopping runs (E37-1) and quotas (E37-2): an operator of one client must not stop or flood another client's runs; refusals carry `PLAT-QUOTA-*` with 429.
+- Sealed and portable downloads (E36-30, E36-31): a sealed file opens only on its machine, before its expiry, and holds no other client's secret.
+- Agents (E36-24 to 26): an agent token works only on the agent routes and only for its own client's pipelines.
+- Rate limits (E37-6): per caller and per address; check that a good token is never shut out by another caller's failures.
 
 Suggested scope: authentication and role escalation on every `/v1` route; token and OIDC validation (audience, expiry, algorithm); evidence and artefact serving (content type, CSP); pipeline documents as input (oversized, deeply nested, malicious expressions and SQL); connector configuration as an SSRF vector (the API source only allows https or loopback, and the question is whether an internal https host is reachable); secret-reference resolution; the control database (schema name, migrations); container and Helm hardening.
 
