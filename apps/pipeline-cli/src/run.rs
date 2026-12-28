@@ -486,6 +486,8 @@ fn log_outcome(
 pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec<Diagnostic>> {
     // Every secret this run resolves on this thread is held to its customer (E37-3).
     let _scope = crate::secret_scope::enter(options.workspace.as_deref());
+    // ...and read with the client's own secret-store token, when there is one (E37-10).
+    let _client = connectors::secrets::client_scope(options.workspace.as_deref());
     // A source still waiting for its first rows stops too when the run does (E37-7).
     let _cancel = options
         .stop

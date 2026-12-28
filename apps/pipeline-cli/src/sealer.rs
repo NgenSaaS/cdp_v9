@@ -83,6 +83,8 @@ pub fn seal_request(
     }
     // A client seals only its own secrets. The `default` workspace is the operator's.
     crate::secret_scope::check_text(&request.workspace, &request.document, mount, env_allow)?;
+    // ...and reads them with the client's own store token, when there is one (E37-10).
+    let _client = connectors::secrets::client_scope(Some(&request.workspace));
     let keys = sealed::reference_keys(&request.document)?;
     let mut values = std::collections::BTreeMap::new();
     for key in &keys {

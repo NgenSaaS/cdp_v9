@@ -522,6 +522,15 @@ enum Command {
         /// The URL, such as `http://127.0.0.1:8080/readyz`.
         url: String,
     },
+    /// Prints the secret-store policy for one client's own reader token (E37-10).
+    SecretPolicy {
+        /// The client (its workspace).
+        #[arg(long)]
+        workspace: String,
+        /// The KV v2 mount the client's secrets live in (default: `CDP_SECRETS_MOUNT`, else cdp).
+        #[arg(long, env = "CDP_SECRETS_MOUNT", default_value = "cdp")]
+        mount: String,
+    },
     /// Lists the audit log, newest first, or checks its hash chain.
     Audit {
         #[arg(long)]
@@ -2316,6 +2325,20 @@ fn serve_command(command: Command) {
     );
 }
 
+/// Prints the store policy for one client's own reader token (E37-10).
+fn secret_policy(workspace: &str, mount: &str) {
+    let plain = |t: &str| {
+        !t.is_empty()
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    };
+    if !plain(workspace) || !plain(mount) || workspace == "default" {
+        eprintln!("--workspace and --mount: a client's name and a mount name");
+        std::process::exit(2);
+    }
+    print!("{}", connectors::secrets::client_policy(mount, workspace));
+}
+
 fn main() {
     let cli = Cli::parse();
     pipeline_cli::telemetry::init_logging(matches!(
@@ -2402,6 +2425,7 @@ fn main() {
         | Command::Audit { .. }) => control_command(command),
         Command::Catalog(args) => catalog_command(args),
         Command::Probe { url } => probe(&url),
+        Command::SecretPolicy { workspace, mount } => secret_policy(&workspace, &mount),
         command @ (Command::Export { .. } | Command::Import { .. }) => promotion_command(command),
         command @ (Command::Run { .. }
         | Command::Backfill { .. }

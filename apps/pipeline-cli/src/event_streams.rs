@@ -131,6 +131,7 @@ fn read(
         &stream.config.to_string(),
         &std::collections::BTreeMap::new(),
     )?;
+    let _client = connectors::secrets::client_scope(Some(workspace));
     let mut config = resolve(&stream.config, secrets)?;
     let object = config
         .as_object_mut()

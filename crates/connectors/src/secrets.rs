@@ -259,6 +259,108 @@ fn allowed(list: &str) -> Vec<String> {
         .collect()
 }
 
+thread_local! {
+    /// The client whose secrets this thread reads, while it does (E37-10).
+    static CLIENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Marks this thread as reading `workspace`'s secrets until the guard is dropped (E37-10). With
+/// `CDP_VAULT_CLIENT_TOKEN_DIR` set, a `secret://vault/...` reference is then read with that
+/// client's own token (`<dir>/<workspace>.token`), whose policy allows only the client's path,
+/// so the store itself refuses another client's secret. `None` or `default` is the operator's
+/// own and keeps the platform's token.
+#[must_use]
+pub fn client_scope(workspace: Option<&str>) -> ClientScope {
+    let client = workspace.filter(|w| *w != "default").map(str::to_owned);
+    ClientScope {
+        previous: CLIENT.with(|c| c.replace(client)),
+    }
+}
+
+/// Puts back the thread's previous client when dropped.
+pub struct ClientScope {
+    previous: Option<String>,
+}
+
+impl Drop for ClientScope {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        CLIENT.with(|c| *c.borrow_mut() = previous);
+    }
+}
+
+fn current_client() -> Option<String> {
+    CLIENT.with(|c| c.borrow().clone())
+}
+
+fn client_tokens() -> Option<std::path::PathBuf> {
+    std::env::var("CDP_VAULT_CLIENT_TOKEN_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .map(Into::into)
+}
+
+/// A client's token and the reader made with it.
+type ClientReader = (String, std::sync::Arc<VaultSecretProvider>);
+
+/// A client's own reader of the store, made once per client and token.
+fn client_vault(workspace: &str) -> Result<std::sync::Arc<VaultSecretProvider>, Diagnostic> {
+    static READERS: std::sync::OnceLock<Mutex<HashMap<String, ClientReader>>> =
+        std::sync::OnceLock::new();
+    let dir = client_tokens()
+        .ok_or_else(|| secret_error("PLAT-SECRET-021", "CDP_VAULT_CLIENT_TOKEN_DIR is not set"))?;
+    if workspace.is_empty()
+        || !workspace
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(secret_error("PLAT-SECRET-021", "not a client name"));
+    }
+    let token = std::fs::read_to_string(dir.join(format!("{workspace}.token")))
+        .map(|t| t.trim().to_owned())
+        .ok()
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| {
+            secret_error(
+                "PLAT-SECRET-021",
+                format!(
+                    "the secret store has no token for the client {workspace} (CDP_VAULT_CLIENT_TOKEN_DIR/{workspace}.token); the platform's own token is never used for a client"
+                ),
+            )
+        })?;
+    let readers = READERS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((known, reader)) = readers.lock().ok().and_then(|r| r.get(workspace).cloned())
+        && known == token
+    {
+        return Ok(reader);
+    }
+    let address = std::env::var("VAULT_ADDR")
+        .ok()
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| secret_error("PLAT-SECRET-004", "secret://vault/... needs VAULT_ADDR"))?;
+    let reader = std::sync::Arc::new(VaultSecretProvider::new(
+        &address,
+        SecretValue::resolved(token.clone()),
+        std::env::var("VAULT_NAMESPACE").ok(),
+        std::env::var("VAULT_CACERT").ok(),
+    )?);
+    if let Ok(mut r) = readers.lock() {
+        r.insert(workspace.to_owned(), (token, reader.clone()));
+    }
+    Ok(reader)
+}
+
+/// The store policy for one client's reader (E37-10): read the values under its own path, and
+/// nothing else. Write it with `bao policy write cdp-client-<client> -` and make the client's
+/// token with that policy alone.
+#[must_use]
+pub fn client_policy(mount: &str, workspace: &str) -> String {
+    format!(
+        "# The secrets of the client {workspace}, read by its runs (E37-10).\n\
+         path \"{mount}/data/{workspace}/*\" {{\n  capabilities = [\"read\"]\n}}\n"
+    )
+}
+
 /// Values opened from a sealed download (E36-31), by `provider/key`; set once, by the process that
 /// runs the sealed file, and kept in memory only.
 static SEALED: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
@@ -297,6 +399,10 @@ impl SecretProvider for PlatformSecrets {
         let value = match reference.provider.as_str() {
             "env" => EnvironmentSecretProvider.resolve(reference),
             "file" => self.file.resolve(reference),
+            "vault" if client_tokens().is_some() && current_client().is_some() => {
+                client_vault(&current_client().unwrap_or_default())
+                    .and_then(|vault| vault.resolve(reference))
+            }
             "vault" => match &self.vault {
                 Some(Ok(vault)) => vault.resolve(reference),
                 Some(Err(error)) => Err(error.clone()),
@@ -487,5 +593,29 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.code, "PLAT-SECRET-003", "refused before any request");
+    }
+
+    #[test]
+    fn a_clients_policy_reads_its_own_path_only() {
+        let policy = client_policy("cdp", "acme");
+        assert!(policy.contains("path \"cdp/data/acme/*\""), "{policy}");
+        assert!(policy.contains("capabilities = [\"read\"]"));
+        assert!(!policy.contains("list") && !policy.contains("create"));
+    }
+
+    #[test]
+    fn a_client_scope_belongs_to_its_thread_and_nests() {
+        assert_eq!(current_client(), None);
+        {
+            let _acme = client_scope(Some("acme"));
+            assert_eq!(current_client().as_deref(), Some("acme"));
+            {
+                let _operator = client_scope(Some("default"));
+                assert_eq!(current_client(), None, "the operator's own");
+            }
+            assert_eq!(current_client().as_deref(), Some("acme"));
+            assert!(std::thread::spawn(current_client).join().unwrap().is_none());
+        }
+        assert_eq!(current_client(), None);
     }
 }
