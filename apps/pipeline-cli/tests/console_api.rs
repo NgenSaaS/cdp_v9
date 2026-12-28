@@ -212,7 +212,8 @@ fn the_console_pages_read_what_they_show() {
         .unwrap();
     assert_eq!(
         acme["usage"],
-        json!({"pipelines": 1, "runs_24h": 1, "failed_24h": 0, "running": 0, "agents": 0})
+        json!({"pipelines": 1, "runs_24h": 1, "failed_24h": 0, "running": 0, "agents": 0,
+               "queued": 0, "rows_24h": 16})
     );
     let (s, settings) = call(&a, admin, "GET", "/v1/platform/settings", None);
     assert_eq!(s, 200);
