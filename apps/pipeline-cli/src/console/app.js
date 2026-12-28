@@ -855,7 +855,7 @@ async function jobRunScreen(id) {
   const STEP = { waiting: ['mut', 'Waiting'], skipped: ['mut', 'Skipped'] };
   view.replaceChildren(
     page('Job run #' + r.id + ' · ' + r.job, (JOB_STATE[r.state] || ['', r.state])[1] + ' · ' + r.reason + ' · started ' + when(r.started_at) + (r.from_stage ? ' at stage ' + (r.from_stage + 1) : ''),
-      can('operator') && r.state === 'running' ? button('Cancel', async () => { if (confirm('Cancel job run #' + id + '? Pipelines already running finish; nothing more starts.')) { await post(ws('/v1/job-runs/' + id + '/cancel')); route(); } }, { danger: true, out }) : null,
+      can('operator') && r.state === 'running' ? button('Cancel', async () => { if (confirm('Cancel job run #' + id + '? Pipelines already running stop at their next batch without committing; nothing more starts.')) { await post(ws('/v1/job-runs/' + id + '/cancel')); route(); } }, { danger: true, out }) : null,
       can('operator') && (r.state === 'failed' || r.state === 'cancelled') ? button('Resume from stage ' + (r.stage + 1), async () => { const n2 = await post(ws('/v1/job-runs/' + id + '/resume')); location.hash = '#/job-runs/' + n2.id; }, { primary: true, out }) : null,
       h('a', { class: 'b', href: '#/jobs/' + enc, style: 'text-decoration:none;display:inline-flex;align-items:center' }, 'Open job')),
     out,
@@ -1277,11 +1277,13 @@ async function runScreen(id) {
     page('Run #' + run.id + ' · ' + run.pipeline, (STATE[run.state] || ['', run.state])[1] + ' · ' + run.reason + (run.ran_on ? ' · ' + ranOn(run.ran_on) : '')),
     out,
     run.error ? msg('err', run.error) : null,
+    run.state === 'running' && run.stop_requested_at ? msg('warn', 'Stopping: asked ' + when(run.stop_requested_at) + (run.stop_requested_by ? ' by ' + run.stop_requested_by : '') + '. The run stops at its next batch; nothing it wrote is committed.') : null,
     h('div', { class: 'g4' }, kpi('Rows read', n(run.rows_read) || '–'), kpi('Rows written', n(run.rows_written) || '–'), kpi('Took', took(run) || '–'), kpi('Attempt', run.attempts + ' of ' + run.max_attempts, runPill(run.state))),
     card('Log', lines.length ? h('pre', { class: 'log m' }, text) : note(active ? 'No log lines yet.' : 'This run kept no log lines.'),
       h('div', { class: 'acts', style: 'margin-top:12px' },
         can('operator') && !active ? button('Run again', async () => { const job = await post(ws('/v1/pipelines/' + enc + '/runs'), { parameters: run.parameters || {} }); location.hash = '#/runs/' + job.id; }, { primary: true, out }) : null,
         can('operator') && ['queued', 'retrying'].includes(run.state) ? button('Cancel', async () => { if (confirm('Cancel run #' + id + '?')) { await post(ws('/v1/runs/' + id + '/cancel')); route(); } }, { out, danger: true }) : null,
+        can('operator') && run.state === 'running' && !run.stop_requested_at ? button('Stop', async () => { if (confirm('Stop run #' + id + '? It stops at its next batch and nothing it wrote is committed. It is not retried.')) { await post(ws('/v1/runs/' + id + '/cancel')); route(); } }, { out, danger: true }) : null,
         lines.length ? button('Download log', async () => { download('run-' + id + '.log', text + '\n'); }) : null,
         h('a', { class: 'b', href: '#/pipelines/' + enc, style: 'text-decoration:none;display:inline-flex;align-items:center' }, 'Open pipeline'))),
     rules.length ? card('Quality rules in this run', table(['Rule', 'When a row fails', 'Checked', 'Failed'], rules.map((r) => [r.name, (ON_FAIL.find((x) => x[0] === r.on_fail) || [0, r.on_fail || ''])[1], n(r.checked), r.failed ? pill('warn', n(r.failed)) : '0']))) : null,

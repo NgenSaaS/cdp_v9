@@ -176,6 +176,7 @@ pub mod sealed;
 pub mod sealer;
 pub mod secret_scope;
 pub mod sources;
+pub mod stop;
 pub mod streaming;
 pub mod talend;
 pub mod telemetry;
@@ -425,6 +426,8 @@ pub struct RunOptions {
     /// are then kept under `<workspace>@<name>`, so two customers' pipelines of the same name never
     /// share state. `None` (the CLI `run` command) keeps the plain name.
     pub workspace: Option<String>,
+    /// Asks the run to stop at its next batch, before its sink commits (E37-1).
+    pub stop: Option<stop::StopSignal>,
 }
 
 /// A backfill range over the incremental cursor: `from` inclusive, `to`
@@ -516,6 +519,7 @@ impl Default for RunOptions {
             parameters: RunParameters::default(),
             log: None,
             workspace: None,
+            stop: None,
         }
     }
 }

@@ -312,6 +312,11 @@ pub struct PipelineSpec {
     /// Polling interval for `continuous` + `batch`, e.g. `30s`, `5m`, `1h`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_interval: Option<String>,
+    /// The longest one run may take, e.g. `30m` or `6h` (E37-1). A run past it is stopped at
+    /// its next batch, before its sink commits. The worker's `CDP_MAX_RUN_SECONDS` is the
+    /// default and the ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<StateSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

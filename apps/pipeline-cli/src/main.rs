@@ -1397,13 +1397,23 @@ fn control_command(command: Command) {
                 &mut control,
                 "run.cancel",
                 &format!("job {job}"),
-                |c| c.job_in(&workspace, job).and_then(|_| c.cancel(job)),
-                |()| String::new(),
+                |c| {
+                    c.job_in(&workspace, job)?;
+                    c.cancel_by(job, &pipeline_cli::control_plane::cli_actor())
+                },
+                |running| {
+                    if *running {
+                        "stop requested".into()
+                    } else {
+                        String::new()
+                    }
+                },
             )
-            .and_then(|()| control.job(job))
+            .and_then(|running| control.job(job).map(|row| (running, row)))
             {
-                Ok(row) if json => print_json(&pipeline_cli::views::job(&row, None)),
-                Ok(_) => println!("cancelled job={job}"),
+                Ok((_, row)) if json => print_json(&pipeline_cli::views::job(&row, None)),
+                Ok((true, _)) => println!("stopping job={job} (it stops at its next batch)"),
+                Ok((false, _)) => println!("cancelled job={job}"),
                 Err(error) => fail(vec![error], json),
             }
         }

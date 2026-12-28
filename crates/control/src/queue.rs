@@ -44,13 +44,17 @@ pub struct JobRow {
     pub parameters: BTreeMap<String, String>,
     /// The worker that took the run, or `agent:<name>` for a client agent; `None` before it starts.
     pub ran_on: Option<String>,
+    /// When someone asked a running job to stop (E37-1); it stops at its next batch.
+    pub stop_requested_at: Option<DateTime<Utc>>,
+    /// Who asked it to stop.
+    pub stop_requested_by: Option<String>,
 }
 
 /// The columns [`job_row`] reads, in order.
 pub(crate) const JOB_COLUMNS: &str =
     "id, pipeline, version, scheduled_for, reason, state, attempts,
     max_attempts, run_id, rows_read, rows_written, error, created_at, started_at, finished_at,
-    bytes_written, parameters, ran_on";
+    bytes_written, parameters, ran_on, stop_requested_at, stop_requested_by";
 
 pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
     let key: String = row.get(1);
@@ -74,6 +78,8 @@ pub(crate) fn job_row(row: &postgres::Row) -> JobRow {
         bytes_written: row.get(15),
         parameters: parameters(row.get(16)),
         ran_on: row.get(17),
+        stop_requested_at: row.get(18),
+        stop_requested_by: row.get(19),
     }
 }
 
@@ -88,6 +94,20 @@ pub struct Artifact {
     pub name: String,
     pub media_type: String,
     pub content: String,
+}
+
+/// What a heartbeat found (E37-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lease {
+    /// The lease was renewed; carry on.
+    Held,
+    /// The lease was renewed, and someone asked the run to stop.
+    Stop {
+        /// Who asked.
+        by: String,
+    },
+    /// The job is no longer this worker's (the lease ran out and it was taken back).
+    Lost,
 }
 
 /// How a run ended.
@@ -281,18 +301,38 @@ impl Control {
         worker: &str,
         lease_seconds: i32,
     ) -> Result<bool, Diagnostic> {
+        self.heartbeat_lease(job, worker, lease_seconds)
+            .map(|lease| lease != Lease::Lost)
+    }
+
+    /// Keeps a running job's lease and says whether someone asked it to stop (E37-1).
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn heartbeat_lease(
+        &mut self,
+        job: i64,
+        worker: &str,
+        lease_seconds: i32,
+    ) -> Result<Lease, Diagnostic> {
         let s = self.s().to_owned();
-        self.client
-            .execute(
+        let row = self
+            .client
+            .query_opt(
                 &format!(
                     "UPDATE {s}.jobs SET lease_until = now() + make_interval(secs => $3),
                          heartbeat_at = now()
-                     WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
+                     WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+                     RETURNING stop_requested_at IS NOT NULL, coalesce(stop_requested_by, '')"
                 ),
                 &[&job, &worker, &f64::from(lease_seconds)],
             )
-            .map(|n| n == 1)
-            .map_err(|e| db_error("heartbeat", &e))
+            .map_err(|e| db_error("heartbeat", &e))?;
+        Ok(match row {
+            None => Lease::Lost,
+            Some(row) if row.get::<_, bool>(0) => Lease::Stop { by: row.get(1) },
+            Some(_) => Lease::Held,
+        })
     }
 
     /// Records how a run ended. A failure with attempts left is queued again
@@ -368,9 +408,11 @@ impl Control {
                 .execute(
                     &format!(
                         "UPDATE {s}.jobs SET
-                             state = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
+                             state = CASE WHEN stop_requested_at IS NOT NULL THEN 'cancelled'
+                                          WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
                              run_after = now() + make_interval(secs => $4),
-                             finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+                             finished_at = CASE WHEN stop_requested_at IS NULL AND attempts < max_attempts
+                                                THEN NULL ELSE now() END,
                              error = $3, lease_owner = NULL, lease_until = NULL
                          WHERE id = $1 AND lease_owner = $2 AND state = 'running'"
                     ),
@@ -406,8 +448,10 @@ impl Control {
             .execute(
                 &format!(
                     "UPDATE {s}.jobs SET
-                         state = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
-                         finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+                         state = CASE WHEN stop_requested_at IS NOT NULL THEN 'cancelled'
+                                      WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
+                         finished_at = CASE WHEN stop_requested_at IS NULL AND attempts < max_attempts
+                                            THEN NULL ELSE now() END,
                          error = 'the worker stopped responding (lease ' || lease_owner || ' expired)',
                          lease_owner = NULL, lease_until = NULL, run_after = now()
                      WHERE state = 'running' AND lease_until < now()"
@@ -417,31 +461,56 @@ impl Control {
             .map_err(|e| db_error("reap", &e))
     }
 
-    /// Cancels a queued job. A running job cannot be stopped from here yet.
+    /// Cancels a queued job at once, or asks a running one to stop (E37-1). A running job stops
+    /// at its next batch, before its sink commits, and then ends as `cancelled` with no retry.
     ///
     /// # Errors
-    /// Returns a diagnostic when the job is not queued.
+    /// Returns a diagnostic when the job has already finished.
     pub fn cancel(&mut self, job: i64) -> Result<(), Diagnostic> {
+        self.cancel_by(job, "").map(|_| ())
+    }
+
+    /// [`Control::cancel`], recording who asked. True when the job was running and was asked
+    /// to stop; false when it was queued and is cancelled already.
+    ///
+    /// # Errors
+    /// Returns a diagnostic when the job has already finished.
+    pub fn cancel_by(&mut self, job: i64, by: &str) -> Result<bool, Diagnostic> {
         let s = self.s().to_owned();
-        let changed = self
+        let queued = self
             .client
             .execute(
                 &format!(
-                    "UPDATE {s}.jobs SET state = 'cancelled', finished_at = now()
+                    "UPDATE {s}.jobs SET state = 'cancelled', finished_at = now(),
+                         stop_requested_at = now(), stop_requested_by = nullif($2, '')
                      WHERE id = $1 AND state = 'queued'"
                 ),
-                &[&job],
+                &[&job, &by],
             )
             .map_err(|e| db_error("cancel", &e))?;
-        if changed == 0 {
-            self.job(job)?;
-            return Err(Diagnostic::invalid(
-                "job",
-                format!("job {job} is not queued; running jobs finish or time out"),
-            )
-            .with_code("PLAT-CTL-004"));
+        if queued == 1 {
+            return Ok(false);
         }
-        Ok(())
+        let running = self
+            .client
+            .execute(
+                &format!(
+                    "UPDATE {s}.jobs SET stop_requested_at = coalesce(stop_requested_at, now()),
+                         stop_requested_by = coalesce(stop_requested_by, nullif($2, ''))
+                     WHERE id = $1 AND state = 'running'"
+                ),
+                &[&job, &by],
+            )
+            .map_err(|e| db_error("cancel", &e))?;
+        if running == 1 {
+            return Ok(true);
+        }
+        let row = self.job(job)?;
+        Err(Diagnostic::invalid(
+            "job",
+            format!("job {job} has already finished ({})", row.state),
+        )
+        .with_code("PLAT-CTL-004"))
     }
 
     /// The most recent jobs, newest first, optionally for one pipeline.

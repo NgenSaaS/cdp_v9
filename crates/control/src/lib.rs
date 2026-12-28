@@ -1781,6 +1781,11 @@ CREATE TABLE {s}.appearance (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 ",
+    // Stopping a running job (E37-1): who asked, and when. The worker reads it with its heartbeat.
+    "
+ALTER TABLE {s}.jobs ADD COLUMN stop_requested_at timestamptz;
+ALTER TABLE {s}.jobs ADD COLUMN stop_requested_by text;
+",
 ];
 
 impl Control {

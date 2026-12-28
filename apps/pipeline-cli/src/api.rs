@@ -3514,7 +3514,8 @@ async fn agent_claim(
 }
 
 /// Keeps the lease: `{ "lease_seconds": 60 }`. `{ "held": false }` means the job was taken back
-/// (cancelled, or the lease ran out); the agent should stop it.
+/// (the lease ran out); `"stop"` (who asked, possibly empty) means the job was cancelled and the
+/// agent should stop the run before its sink commits (E37-1).
 async fn agent_heartbeat(
     State(state): State<Shared>,
     Extension(principal): Extension<Principal>,
@@ -3528,8 +3529,12 @@ async fn agent_heartbeat(
         .unwrap_or(60)
         .clamp(15, 3600);
     let worker = principal.subject;
-    let held = with_control(&state, move |c| c.heartbeat(id, &worker, lease)).await?;
-    Ok(ok(json!({ "held": held })))
+    let lease = with_control(&state, move |c| c.heartbeat_lease(id, &worker, lease)).await?;
+    Ok(ok(match lease {
+        control::queue::Lease::Held => json!({ "held": true }),
+        control::queue::Lease::Stop { by } => json!({ "held": true, "stop": by }),
+        control::queue::Lease::Lost => json!({ "held": false }),
+    }))
 }
 
 /// One log line of the run: `{ "level": "info", "message": "..." }`, for a job the agent holds.
@@ -9692,15 +9697,19 @@ async fn run(
     Ok(ok(views::job(&job, Some(&artifacts))))
 }
 
+/// Cancels a queued run at once; a running one is asked to stop at its next batch, before its
+/// sink commits (E37-1). The answer's `stop_requested_at` is set either way.
 async fn cancel(
     State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
     Query(scope): Query<Scope>,
     Path(id): Path<i64>,
 ) -> ApiResult {
     let ws = workspace(scope.workspace);
+    let by = principal.subject;
     let job = with_control(&state, move |c| {
         c.job_in(&ws, id)?;
-        c.cancel(id)?;
+        c.cancel_by(id, &by)?;
         c.job(id)
     })
     .await?;

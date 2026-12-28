@@ -154,6 +154,8 @@ pub fn job(j: &JobRow, artifacts: Option<&[ArtifactRow]>) -> Value {
         "started_at": j.started_at.map(|t| t.to_rfc3339()),
         "finished_at": j.finished_at.map(|t| t.to_rfc3339()),
         "ran_on": j.ran_on,
+        "stop_requested_at": j.stop_requested_at.map(|t| t.to_rfc3339()),
+        "stop_requested_by": j.stop_requested_by,
     });
     let mut parameters = j.parameters.clone();
     if let Some(range) = crate::Backfill::take_from(&mut parameters) {
