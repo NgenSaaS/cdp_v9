@@ -229,6 +229,12 @@ def main():
         page.wait_for_selector("h1:text-is('Clients')")
         check(page.locator("#nav a").all_inner_texts() == ["Clients", "Workers and agents", "Platform settings", "Appearance"], "admin menu")
         check(page.locator("tr:has-text('smoke-other')").count() == 1, "clients: listed")
+        # Quotas (E37-2): an administrator sets a client's limits on its row; they are kept.
+        page.fill("tr:has-text('smoke-other') input[aria-label='Runs waiting for smoke-other']", "7")
+        page.click("tr:has-text('smoke-other') button:has-text('Set')")
+        page.reload()
+        page.wait_for_selector("h1:text-is('Clients')")
+        check(page.locator("tr:has-text('smoke-other') input[aria-label='Runs waiting for smoke-other']").input_value() == "7", "clients: a waiting-runs limit is set and kept")
         open_page("fleet", "Workers and agents")
         check(page.locator("text=Cloud worker").count() >= 1, "fleet: the worker that ran is listed")
         open_page("platform", "Platform settings")

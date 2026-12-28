@@ -156,6 +156,9 @@ impl Control {
         now: DateTime<Utc>,
         parameters: &BTreeMap<String, String>,
     ) -> Result<i64, Diagnostic> {
+        // A run asked for by hand counts against its client's quota (E37-2); the scheduler's
+        // fire times do not, so a schedule is never lost to a busy hour.
+        self.check_quota(crate::key_workspace(pipeline))?;
         let s = self.s().to_owned();
         let parameters = serde_json::to_value(parameters).unwrap_or_default();
         let row = self
@@ -259,7 +262,13 @@ impl Control {
                                           SELECT count(*) FROM {s}.jobs r2
                                           JOIN {s}.pipelines p2 ON p2.name = r2.pipeline
                                           WHERE r2.state = 'running' AND p2.workspace = pp.workspace
-                                         ) >= a.max_concurrent_runs)))
+                                         ) >= a.max_concurrent_runs)
+                                      OR (a.max_rows_per_day IS NOT NULL AND (
+                                          SELECT coalesce(sum(r4.rows_written), 0) FROM {s}.jobs r4
+                                          JOIN {s}.pipelines p4 ON p4.name = r4.pipeline
+                                          WHERE p4.workspace = pp.workspace
+                                            AND r4.finished_at > now() - interval '24 hours'
+                                         ) >= a.max_rows_per_day)))
                            AND NOT EXISTS (
                                SELECT 1 FROM unnest(q.depends_on) AS d(name)
                                WHERE NOT EXISTS (

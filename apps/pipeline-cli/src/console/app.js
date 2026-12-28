@@ -1538,8 +1538,16 @@ async function clientsScreen() {
   const create = button('Create client', async () => { await post('/v1/accounts', { id: id.value.trim(), name: name.value.trim() }); await buildSwitcher(); route(); }, { primary: true, out });
   const act = (a, verb, label, danger) => button(label, async () => { if (verb === 'archive' && !confirm('Archive ' + a.id + '? Its schedules stop and it can no longer sign in.')) return; await post('/v1/accounts/' + encodeURIComponent(a.id) + '/' + verb); await buildSwitcher(); route(); }, { small: true, danger, out });
   const limit = (a) => {
-    const box = input({ type: 'number', min: '1', value: a.max_concurrent_runs == null ? '' : String(a.max_concurrent_runs), placeholder: 'none', 'aria-label': 'Runs at once for ' + a.id, style: 'width:6em' });
-    return h('span', { class: 'acts' }, (a.usage ? n(a.usage.running) : '0') + ' of', box, button('Set', async () => { await put('/v1/accounts/' + encodeURIComponent(a.id) + '/limits', { max_concurrent_runs: box.value.trim() === '' ? null : Number(box.value) }); route(); }, { small: true, out }));
+    const u = a.usage || {};
+    const box = (key, label, width) => input({ type: 'number', min: '1', value: a[key] == null ? '' : String(a[key]), placeholder: 'none', 'aria-label': label + ' for ' + a.id, title: label, style: 'width:' + width });
+    const running = box('max_concurrent_runs', 'Runs at once', '5em');
+    const waiting = box('max_queued_runs', 'Runs waiting', '5em');
+    const rows = box('max_rows_per_day', 'Rows a day', '8em');
+    const value = (b) => (b.value.trim() === '' ? null : Number(b.value));
+    return h('div', {},
+      h('span', { class: 'acts' }, n(u.running || 0) + ' of', running, n(u.queued || 0) + ' waiting of', waiting),
+      h('span', { class: 'acts', style: 'margin-top:4px' }, n(u.rows_24h || 0) + ' rows in 24 h of', rows,
+        button('Set', async () => { await put('/v1/accounts/' + encodeURIComponent(a.id) + '/limits', { max_concurrent_runs: value(running), max_queued_runs: value(waiting), max_rows_per_day: value(rows) }); route(); }, { small: true, out })));
   };
   view.replaceChildren(
     page('Clients', 'Each client has its own workspace, connections, secrets, keys and limits. Nothing is shared between them.',
@@ -1547,7 +1555,7 @@ async function clientsScreen() {
     createBox, out,
     h('div', { class: 'g4' }, kpi('Active clients', n(active.length)), kpi('Pipelines (all)', n(sum('pipelines'))), kpi('Runs, last 24 h (all)', n(sum('runs_24h')), sum('failed_24h') ? sum('failed_24h') + ' failed' : 'none failed', sum('failed_24h') ? 'warn' : 'ok'),
       kpi('Suspended', n(accounts.filter((a) => a.status === 'suspended').length))),
-    card(null, table(['Client', 'Pipelines', 'Runs, 24 h', 'Runs at once', 'Runs on', 'State', ''], accounts.map((a) => {
+    card(null, table(['Client', 'Pipelines', 'Runs, 24 h', 'Limits (empty: none)', 'Runs on', 'State', ''], accounts.map((a) => {
       const u = a.usage || {};
       return [h('div', {}, h('b', {}, a.name || a.id), h('div', { class: 'note m' }, a.id)), n(u.pipelines), n(u.runs_24h) + (u.failed_24h ? ' (' + u.failed_24h + ' failed)' : ''), limit(a),
         u.agents ? 'Cloud and ' + u.agents + ' agent' + (u.agents === 1 ? '' : 's') : 'Zorvek cloud',

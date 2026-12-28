@@ -343,6 +343,10 @@ impl Control {
         actor: &str,
     ) -> Result<Value, Diagnostic> {
         let job = self.job_def(workspace, name)?;
+        // A job run asked for by hand counts against the client's quota as a run does (E37-2).
+        if reason != "schedule" {
+            self.check_quota(workspace)?;
+        }
         let stages = stages_of(&job["stages"]);
         if from_stage >= stages.len() {
             return Err(bad(format!(

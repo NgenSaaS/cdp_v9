@@ -160,3 +160,115 @@ fn a_customer_with_many_queued_runs_does_not_take_every_worker() {
     let third = c.claim("w3", 60).unwrap().expect("a run");
     assert_eq!(third.pipeline, "acme/a2");
 }
+
+/// A client's quotas (E37-2): runs asked for by hand beyond its waiting limit, or once it wrote
+/// its rows for the day, are refused with a clear code; its queued runs wait while it is over its
+/// rows; the scheduler's fire times are never refused.
+#[test]
+fn a_client_over_its_quota_is_refused_and_its_queue_waits() {
+    use control::accounts::{Limits, QUEUE_FULL, ROWS_SPENT};
+    let Some(url) = std::env::var("CDP_IT_PG_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "CDP_IT_PG_URL is required"
+        );
+        return;
+    };
+    let schema = format!("cdp_it_quota_{}", std::process::id());
+    let mut c = Control::connect(&url, &schema).unwrap();
+    for id in ["acme", "globex"] {
+        c.create_account(id, id, "test").unwrap();
+    }
+    let now = Utc::now();
+    for (ws, name) in [("acme", "a1"), ("acme", "a2"), ("globex", "g1")] {
+        let yaml = doc(name);
+        let pipeline = validate_yaml(&yaml).unwrap_or_else(|e| panic!("{e:?}"));
+        c.register_in(ws, &pipeline, &yaml, now, None).unwrap();
+    }
+    let (a1, a2, g1) = (
+        control::pipeline_key("acme", "a1"),
+        control::pipeline_key("acme", "a2"),
+        control::pipeline_key("globex", "g1"),
+    );
+
+    // Two runs may wait: a third is refused, and another client is not affected.
+    let limits = Limits {
+        max_queued_runs: Some(2),
+        ..Limits::default()
+    };
+    let account = c.set_account_limits("acme", limits).unwrap();
+    assert_eq!(account.max_queued_runs, Some(2));
+    assert_eq!(account.view()["max_queued_runs"], 2);
+    c.trigger(&a1, now).unwrap();
+    c.trigger(&a2, now).unwrap();
+    let later = |n: i64| now + chrono::Duration::seconds(n);
+    let refused = c.trigger(&a1, later(1)).unwrap_err();
+    assert_eq!(refused.code, QUEUE_FULL, "{refused:?}");
+    c.trigger(&g1, now).unwrap();
+    let usage = c.account_usage().unwrap();
+    assert_eq!(usage["acme"].queued, 2);
+
+    // Once a run has started there is room again.
+    let started = c.claim("w1", 60).unwrap().expect("a run");
+    assert_eq!(
+        started.pipeline, a1,
+        "acme has no run going, so it goes first"
+    );
+    c.trigger(&a1, later(2)).unwrap();
+
+    // Rows: a run that wrote 1,000 rows spends acme's 500 a day; new runs are refused and the
+    // queued ones wait while globex still runs.
+    c.complete(
+        &started,
+        "w1",
+        &control::queue::Outcome::Succeeded {
+            run_id: "r1".into(),
+            rows_read: 1000,
+            rows_written: 1000,
+            bytes_written: 10,
+            artifacts: vec![],
+            lineage: None,
+        },
+    )
+    .unwrap();
+    c.set_account_limits(
+        "acme",
+        Limits {
+            max_rows_per_day: Some(500),
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(c.account_usage().unwrap()["acme"].rows_24h, 1000);
+    let refused = c.trigger(&a2, later(3)).unwrap_err();
+    assert_eq!(refused.code, ROWS_SPENT, "{refused:?}");
+    let next = c.claim("w2", 60).unwrap().expect("globex runs");
+    assert_eq!(next.pipeline, g1);
+    assert!(
+        c.claim("w3", 60).unwrap().is_none(),
+        "acme's queued runs wait while it is over its rows"
+    );
+
+    // Lifting the limit lets them go; a limit below one is refused.
+    c.set_account_limits("acme", Limits::default()).unwrap();
+    assert!(c.claim("w3", 60).unwrap().is_some());
+    assert!(
+        c.set_account_limits(
+            "acme",
+            Limits {
+                max_rows_per_day: Some(0),
+                ..Limits::default()
+            }
+        )
+        .is_err()
+    );
+    let mut admin = connectors::pg::connect(&url, &serde_json::Value::Null)
+        .unwrap()
+        .0;
+    admin
+        .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
+        .unwrap();
+}

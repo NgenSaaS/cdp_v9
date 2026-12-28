@@ -1212,7 +1212,7 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
         Some("PLAT-SECRET-011" | "PLAT-SEAL-501") => StatusCode::NOT_IMPLEMENTED,
         Some("PLAT-SECRET-012" | "PLAT-SEAL-502") => StatusCode::BAD_GATEWAY,
         Some("PLAT-API-401") => StatusCode::UNAUTHORIZED,
-        Some("PLAT-API-429") => StatusCode::TOO_MANY_REQUESTS,
+        Some("PLAT-API-429" | "PLAT-QUOTA-001" | "PLAT-QUOTA-002") => StatusCode::TOO_MANY_REQUESTS,
         Some(
             "PLAT-API-403" | "PLAT-ACCT-002" | "PLAT-ACCT-005" | "PLAT-SECRET-020"
             | "PLAT-LOOK-003",
@@ -2478,6 +2478,7 @@ async fn list_accounts(State(state): State<Shared>) -> ApiResult {
                 view["usage"] = json!({
                     "pipelines": u.pipelines, "runs_24h": u.runs_24h, "failed_24h": u.failed_24h,
                     "running": u.running, "agents": u.agents,
+                    "queued": u.queued, "rows_24h": u.rows_24h,
                 });
                 view
             })
@@ -3133,7 +3134,17 @@ async fn create_account(
     let id = parsed.id.unwrap_or_default();
     let name = parsed.name.unwrap_or_else(|| id.clone());
     let me = principal.subject;
-    let created = with_control(&state, move |c| c.create_account(&id, &name, &me)).await?;
+    // A new client starts with the platform's default limits, if it sets any (E37-2).
+    let defaults = control::accounts::Limits::defaults_from_env();
+    let created = with_control(&state, move |c| {
+        let created = c.create_account(&id, &name, &me)?;
+        if defaults == control::accounts::Limits::default() {
+            Ok(created)
+        } else {
+            c.set_account_limits(&created.id, defaults)
+        }
+    })
+    .await?;
     let detail = format!("{} ({})", created.id, created.name);
     let mut response = (StatusCode::CREATED, axum::Json(created.view())).into_response();
     response.extensions_mut().insert(AuditDetail(detail));
@@ -3188,32 +3199,71 @@ struct AdoptParams {
     dry_run: Option<String>,
 }
 
-/// `{"max_concurrent_runs": n}` or `null` for no limit (E36-8).
+/// `{"max_concurrent_runs": n, "max_queued_runs": n, "max_rows_per_day": n}`, each `null` for no
+/// limit (E36-8, E37-2). A limit left out keeps its value.
 async fn set_account_limits(
     State(state): State<Shared>,
     Path(id): Path<String>,
     body: String,
 ) -> ApiResult {
     let document = body_json(&body, "PLAT-ACCT-001")?;
-    let limit = match document.get("max_concurrent_runs") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            v.as_i64()
-                .and_then(|n| i32::try_from(n).ok())
-                .ok_or_else(|| {
-                    ApiError::from(
-                        Diagnostic::invalid("max_concurrent_runs", "a whole number, or null")
-                            .with_code("PLAT-ACCT-001"),
-                    )
-                })?,
-        ),
+    let read = |key: &str| -> Result<Option<Option<i64>>, ApiError> {
+        match document.get(key) {
+            None => Ok(None),
+            Some(Value::Null) => Ok(Some(None)),
+            Some(v) => v.as_i64().map(|n| Some(Some(n))).ok_or_else(|| {
+                ApiError::from(
+                    Diagnostic::invalid(key, "a whole number, or null").with_code("PLAT-ACCT-001"),
+                )
+            }),
+        }
     };
+    let small = |key: &str, n: Option<i64>| -> Result<Option<i32>, ApiError> {
+        n.map(|n| {
+            i32::try_from(n).map_err(|_| {
+                ApiError::from(Diagnostic::invalid(key, "too large").with_code("PLAT-ACCT-001"))
+            })
+        })
+        .transpose()
+    };
+    let (concurrent, queued, rows) = (
+        read("max_concurrent_runs")?,
+        read("max_queued_runs")?,
+        read("max_rows_per_day")?,
+    );
+    let concurrent = concurrent
+        .map(|n| small("max_concurrent_runs", n))
+        .transpose()?;
+    let queued = queued.map(|n| small("max_queued_runs", n)).transpose()?;
     let name = id.clone();
-    let changed = with_control(&state, move |c| c.set_account_limit(&name, limit)).await?;
+    let changed = with_control(&state, move |c| {
+        let current = c.account(&name)?.ok_or_else(|| {
+            Diagnostic::invalid("account", format!("{name} does not exist"))
+                .with_code("PLAT-ACCT-004")
+        })?;
+        c.set_account_limits(
+            &name,
+            control::accounts::Limits {
+                max_concurrent_runs: concurrent.unwrap_or(current.max_concurrent_runs),
+                max_queued_runs: queued.unwrap_or(current.max_queued_runs),
+                max_rows_per_day: rows.unwrap_or(current.max_rows_per_day),
+            },
+        )
+    })
+    .await?;
     Ok(with_detail(
         ok(changed.view()),
-        format!("limits of {id} changed"),
+        format!(
+            "limits of {id}: runs at once {}, waiting {}, rows a day {}",
+            limit_text(changed.max_concurrent_runs.map(i64::from)),
+            limit_text(changed.max_queued_runs.map(i64::from)),
+            limit_text(changed.max_rows_per_day)
+        ),
     ))
+}
+
+fn limit_text(limit: Option<i64>) -> String {
+    limit.map_or_else(|| "none".to_owned(), |n| n.to_string())
 }
 
 async fn suspend_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {

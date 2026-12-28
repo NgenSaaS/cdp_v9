@@ -193,7 +193,14 @@ Work in a customer (the switcher at the top), then open **Build a pipeline** und
 
 ## Limiting a customer's share of the workers
 
-All customers share one worker pool. To stop one customer from filling it, give its account a limit on runs going at once (`PUT /v1/accounts/{id}/limits` with `{"max_concurrent_runs": 2}`; `null` removes the limit). Runs over the limit stay queued and start as its running ones finish; other customers' runs are not held back. Runs of a suspended or archived customer are never started; they wait in the queue and run after the customer is resumed. A customer with no limit can still use every worker.
+All customers share one worker pool. To stop one customer from filling it, give its account a limit on runs going at once (`PUT /v1/accounts/{id}/limits` with `{"max_concurrent_runs": 2}`; `null` removes the limit). Runs over the limit stay queued and start as its running ones finish; other customers' runs are not held back. Runs of a suspended or archived customer are never started; they wait in the queue and run after the customer is resumed. Among the runs that may start, a customer with fewer runs going goes first, so a customer with a long queue does not keep others waiting for the next free worker. A customer with no limit can still use every worker that is free.
+
+Two quotas bound what a customer asks for (E37-2), set with the same route (`{"max_queued_runs": 50, "max_rows_per_day": 100000000}`; a limit left out keeps its value, `null` removes it) or on the Clients page:
+
+- `max_queued_runs`: a run asked for by hand (API, CLI, console, starting a job) while the customer already has that many runs waiting is refused with `PLAT-QUOTA-001` (HTTP 429).
+- `max_rows_per_day`: once the customer's runs that ended in the last 24 hours wrote that many rows, a run asked for by hand is refused with `PLAT-QUOTA-002` (429), and its queued runs wait until the 24-hour window has room again. A run already going is not stopped.
+
+The scheduler's fire times are never refused by a quota: they are queued and wait like any other run, so a schedule is not lost to a busy hour. New customers start with the limits in `CDP_CLIENT_MAX_CONCURRENT_RUNS`, `CDP_CLIENT_MAX_QUEUED_RUNS` and `CDP_CLIENT_MAX_ROWS_PER_DAY` on the API server (unset: no limit). `GET /v1/accounts` shows each customer's `usage`, with `running`, `queued` and `rows_24h` beside its limits.
 
 ## Moving an install that already uses workspaces
 
@@ -360,4 +367,4 @@ agent's state location, `CDP_STATE_DIR`).
 Not done: a long-running source on an agent is not supported; no test has been run on a real customer
 network or as a Windows service.
 
-Not done yet (epic E36): datasets and the data catalog have no workspace; one scheduler and worker pool serves every customer, with no per-customer limits; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; the scheduler still works on a suspended customer's data; and a request that names no workspace uses the default account without a check.
+Not done yet (epic E36): datasets and the data catalog have no workspace; a key bound to one workspace can still name another in `?workspace=`; the console still works in the `default` workspace; and a request that names no workspace uses the default account without a check.

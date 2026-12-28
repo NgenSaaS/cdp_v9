@@ -1786,6 +1786,11 @@ CREATE TABLE {s}.appearance (
 ALTER TABLE {s}.jobs ADD COLUMN stop_requested_at timestamptz;
 ALTER TABLE {s}.jobs ADD COLUMN stop_requested_by text;
 ",
+    // Client quotas (E37-2): runs waiting at once, and rows written in a day.
+    "
+ALTER TABLE {s}.customer_accounts ADD COLUMN max_queued_runs integer CHECK (max_queued_runs > 0);
+ALTER TABLE {s}.customer_accounts ADD COLUMN max_rows_per_day bigint CHECK (max_rows_per_day > 0);
+",
 ];
 
 impl Control {

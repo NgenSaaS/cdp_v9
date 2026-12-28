@@ -49,6 +49,20 @@ fn call(a: &str, method: &str, path: &str, body: Option<&Value>) -> (u16, Value)
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
+/// A request whose body is text (a pipeline document).
+fn raw(a: &str, method: &str, path: &str, body: &str) -> (u16, Value) {
+    let response = match ureq::request(method, &format!("http://{a}{path}"))
+        .set("Authorization", "Bearer t0ken")
+        .send_string(body)
+    {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{e}"),
+    };
+    let status = response.status();
+    let text = response.into_string().unwrap_or_default();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
 #[test]
 #[allow(clippy::too_many_lines)] // one story: create, use, suspend, resume, archive
 fn accounts_own_their_workspaces() {
@@ -170,6 +184,53 @@ fn accounts_own_their_workspaces() {
         Some(&json!({"max_concurrent_runs": null})),
     );
     assert!(cleared["max_concurrent_runs"].is_null(), "{cleared}");
+
+    // Quotas (E37-2): a limit left out keeps its value; a run asked for beyond the waiting limit
+    // is refused with 429, and the account's usage counts what waits.
+    let (_, both) = call(
+        &a,
+        "PUT",
+        "/v1/accounts/acme/limits",
+        Some(
+            &json!({"max_concurrent_runs": 3, "max_queued_runs": 1, "max_rows_per_day": 1_000_000}),
+        ),
+    );
+    assert_eq!(
+        (
+            both["max_concurrent_runs"].as_i64(),
+            both["max_queued_runs"].as_i64(),
+            both["max_rows_per_day"].as_i64()
+        ),
+        (Some(3), Some(1), Some(1_000_000)),
+        "{both}"
+    );
+    let (_, kept) = call(
+        &a,
+        "PUT",
+        "/v1/accounts/acme/limits",
+        Some(&json!({"max_rows_per_day": null})),
+    );
+    assert_eq!(kept["max_queued_runs"], 1, "{kept}");
+    assert!(kept["max_rows_per_day"].is_null(), "{kept}");
+    let quota_doc = "apiVersion: platform/v2\nkind: Pipeline\nmetadata: { name: quota }\nspec:\n  lifecycle: one_time\n  source: { connector: csv, config: { path: '/tmp/in.csv' } }\n  sink: { connector: parquet, config: { path: '/tmp/out.parquet' } }\n";
+    let (status, registered) = raw(&a, "POST", "/v1/pipelines?workspace=acme", quota_doc);
+    assert!(status < 300, "{registered}");
+    let (status, first) = call(&a, "POST", "/v1/pipelines/quota/runs?workspace=acme", None);
+    assert!(status < 300, "{first}");
+    let (status, refused) = call(&a, "POST", "/v1/pipelines/quota/runs?workspace=acme", None);
+    assert_eq!(status, 429, "{refused}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "PLAT-QUOTA-001",
+        "{refused}"
+    );
+    let (_, listed) = call(&a, "GET", "/v1/accounts", None);
+    let acme = listed
+        .as_array()
+        .and_then(|l| l.iter().find(|x| x["id"] == "acme"))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(acme["usage"]["queued"], 1, "{acme}");
+    assert!(acme["usage"]["rows_24h"].is_number(), "{acme}");
 
     // Archiving is for good.
     assert_eq!(call(&a, "POST", "/v1/accounts/acme/archive", None).0, 200);
