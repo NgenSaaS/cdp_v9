@@ -45,6 +45,7 @@ pub mod sftp_io;
 pub mod sqlserver;
 pub mod sqlserver_cdc;
 pub mod sqlserver_io;
+pub mod vault_ops;
 pub mod warehouse;
 pub mod warehouse_io;
 

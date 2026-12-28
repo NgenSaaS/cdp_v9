@@ -26,13 +26,14 @@
 //! | `cdp_control_connections` | gauge | | connections to the control database's database |
 //! | `cdp_control_connections_max` | gauge | | the database server's `max_connections` |
 //! | `cdp_control_database_bytes` | gauge | | size of the control database's database |
+//! | `cdp_secret_store_sealed` | gauge | | 1 when the secret store at `VAULT_ADDR` is sealed |
 //! | `cdp_audit_unshipped_age_seconds` | gauge | | age of the oldest audit entry not yet archived (only once archiving has run) |
 use control::metrics::{DURATION_BUCKETS, Snapshot};
 use std::fmt::Write;
 
 /// Every metric name this module writes; alert rules and dashboards may
 /// only use these (tested).
-pub const NAMES: [&str; 25] = [
+pub const NAMES: [&str; 26] = [
     "cdp_up",
     "cdp_runs_total",
     "cdp_rows_read_total",
@@ -58,6 +59,7 @@ pub const NAMES: [&str; 25] = [
     "cdp_control_connections_max",
     "cdp_control_database_bytes",
     "cdp_audit_unshipped_age_seconds",
+    "cdp_secret_store_sealed",
 ];
 
 /// Escapes a label value.
@@ -107,6 +109,16 @@ pub fn checkpoint_ages() -> Option<CheckpointAges> {
 #[allow(clippy::too_many_lines)] // one block per metric family
 pub fn render(snapshot: Option<&Snapshot>, checkpoints: Option<&CheckpointAges>) -> String {
     let mut out = String::new();
+    // Asked of the store itself, so it shows even when the control database is down (E39-3).
+    header(
+        &mut out,
+        "cdp_secret_store_sealed",
+        "gauge",
+        "1 when the secret store at VAULT_ADDR is sealed; absent without VAULT_ADDR or an answer.",
+    );
+    if let Some(sealed) = connectors::vault_ops::sealed_now() {
+        let _ = writeln!(out, "cdp_secret_store_sealed {}", u8::from(sealed));
+    }
     header(
         &mut out,
         "cdp_up",

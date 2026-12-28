@@ -531,6 +531,14 @@ enum Command {
         #[arg(long, env = "CDP_SECRETS_MOUNT", default_value = "cdp")]
         mount: String,
     },
+    /// The secret store at `VAULT_ADDR`: whether it is sealed and its key term, or rotate its
+    /// encryption key (E39-3). The token comes from `VAULT_TOKEN`.
+    SecretStore {
+        #[arg(value_enum)]
+        action: StoreAction,
+        #[arg(long)]
+        json: bool,
+    },
     /// Lists the audit log, newest first, or checks its hash chain.
     Audit {
         #[arg(long)]
@@ -2371,6 +2379,56 @@ fn serve_command(command: Command) {
 }
 
 /// Prints the store policy for one client's own reader token (E37-10).
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum StoreAction {
+    Status,
+    Rotate,
+}
+
+/// `pipeline-cli secret-store status|rotate` (E39-3).
+fn secret_store(action: StoreAction, json: bool) {
+    let Some(address) = std::env::var("VAULT_ADDR").ok().filter(|a| !a.is_empty()) else {
+        fail(
+            vec![
+                platform_core::Diagnostic::invalid("secret_store", "VAULT_ADDR is not set")
+                    .with_code("PLAT-SECRET-004"),
+            ],
+            json,
+        );
+    };
+    let token = std::env::var("VAULT_TOKEN").ok().filter(|t| !t.is_empty());
+    let ca = std::env::var("VAULT_CACERT").ok();
+    let result = match action {
+        StoreAction::Status => connectors::vault_ops::status(&address, token.as_deref(), ca),
+        StoreAction::Rotate => match token.as_deref() {
+            Some(token) => connectors::vault_ops::rotate(&address, token, ca),
+            None => Err(platform_core::Diagnostic::invalid(
+                "secret_store",
+                "rotation needs VAULT_TOKEN (sudo on sys/rotate)",
+            )
+            .with_code("PLAT-SECRET-008")),
+        },
+    };
+    match result {
+        Ok(found) if json => print_json(&serde_json::json!({
+            "status": if matches!(action, StoreAction::Rotate) { "rotated" } else if found.sealed { "sealed" } else { "unsealed" },
+            "initialized": found.initialized,
+            "sealed": found.sealed,
+            "version": found.version,
+            "term": found.term,
+            "installed": found.installed,
+        })),
+        Ok(found) => println!(
+            "secret store {} version={} term={} installed={}",
+            if found.sealed { "sealed" } else { "unsealed" },
+            found.version,
+            found.term.map_or_else(|| "-".to_owned(), |t| t.to_string()),
+            found.installed.as_deref().unwrap_or("-"),
+        ),
+        Err(error) => fail(vec![error], json),
+    }
+}
+
 fn secret_policy(workspace: &str, mount: &str) {
     let plain = |t: &str| {
         !t.is_empty()
@@ -2471,6 +2529,7 @@ fn main() {
         Command::Catalog(args) => catalog_command(args),
         Command::Probe { url } => probe(&url),
         Command::SecretPolicy { workspace, mount } => secret_policy(&workspace, &mount),
+        Command::SecretStore { action, json } => secret_store(action, json),
         command @ (Command::Export { .. } | Command::Import { .. }) => promotion_command(command),
         command @ (Command::Run { .. }
         | Command::Backfill { .. }

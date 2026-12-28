@@ -69,6 +69,9 @@ Least privilege: grant **Secret Manager Secret Accessor** (`roles/secretmanager.
 | `PLAT-SECRET-004` | No credentials were found, the cloud refused the request (the message gives the HTTP status), or the secret or `#field` is missing. |
 | `PLAT-SECRET-005` | Unknown provider. |
 | `PLAT-SECRET-006` | The provider isn't in `CDP_SECRET_PROVIDERS` for this deployment. |
+| `PLAT-SECRET-007` | The OpenBao or Vault secret store is sealed. Unseal it. |
+| `PLAT-SECRET-008` | The token may not do that to the secret store (`secret-store rotate`). |
+| `PLAT-SECRET-009` | The store accepted a rotation, but its key term did not move. |
 | `PLAT-TLS-001` | A secret endpoint uses plain HTTP to a remote host. |
 
 Error messages give the HTTP status only, never the cloud's response body, because a body can echo the request.
@@ -101,7 +104,18 @@ docker compose -f docker-compose.yml -f compose.openbao.yml up -d
 
 **What is tested and what is not.** The write path, the policies and the two-token split are tested in CI against a real OpenBao in dev mode (`apps/pipeline-cli/tests/secret_store.rs`). The compose file, the production `config.hcl` (static seal, Raft storage, file audit device) and `bootstrap.sh` were not run by the project's CI or by the author: the first start is the first test. The unseal key sits on the same host as the data, which protects about as much as a master key in an environment variable; for a hosted service use a cloud key service to unseal instead. Back up OpenBao's volume together with the unseal key and recovery key, kept apart.
 
-**Rotating the unseal key (static seal).** OpenBao's static seal takes a current and a previous key, each with an id that must stay the same for as long as that key exists. To rotate: make a new key file (`printf '%s' "$(openssl rand -hex 32)" > secrets/openbao_unseal_key_2`), mount it next to the old one, and change `seal "static"` in `config.hcl` to `current_key_id = "2"`, `current_key = "file:///run/secrets/openbao_unseal_key_2"`, `previous_key_id = "1"`, `previous_key = "file:///run/secrets/openbao_unseal_key"`; then restart OpenBao and check that it unseals (`bao status`). Keep the old key file until you have confirmed that, and keep both copies off the host as well. The OpenBao documentation says when the previous key can be dropped; read it before removing it. Rotating OpenBao's own internal encryption key (`bao operator rotate`) is a separate, online operation that needs no re-encryption, because older keys stay in its keyring.
+**Rotating the unseal key (static seal).** OpenBao's static seal takes a current and a previous key, each with an id that must stay the same for as long as that key exists. To rotate: make a new key file (`printf '%s' "$(openssl rand -hex 32)" > secrets/openbao_unseal_key_2`), mount it next to the old one, and change `seal "static"` in `config.hcl` to `current_key_id = "2"`, `current_key = "file:///run/secrets/openbao_unseal_key_2"`, `previous_key_id = "1"`, `previous_key = "file:///run/secrets/openbao_unseal_key"`; then restart OpenBao and check that it unseals (`bao status`). Keep the old key file until you have confirmed that, and keep both copies off the host as well. The OpenBao documentation says when the previous key can be dropped; read it before removing it. Rotating OpenBao's own internal encryption key is a separate, online operation that needs no re-encryption, because older keys stay in its keyring: `pipeline-cli secret-store rotate` does it (below).
+
+**Rotating the encryption key and checking the store (E39-3).** The platform holds no master key; OpenBao does. With `VAULT_ADDR` and an operator's `VAULT_TOKEN` (`sudo` on `sys/rotate`, `read` on `sys/key-status`):
+
+```sh
+pipeline-cli secret-store status   # sealed or not, version, key term and when it was installed
+pipeline-cli secret-store rotate   # adds a new key to the keyring; the term moves by one
+```
+
+Secrets written before a rotation stay readable; new writes use the new key. Record the term and install time for your key-rotation evidence. Without a token, `status` shows only the seal state. A token that may not rotate is refused with `PLAT-SECRET-008`, and the term is left unchanged. The token is never printed.
+
+A sealed store fails every read with `PLAT-SECRET-007`, not a generic error. The API's `/metrics` reports `cdp_secret_store_sealed` (checked at most every 30 seconds), and `CdpSecretStoreSealed` alerts on it.
 
 **Unsealing with a cloud key service.** `deploy/openbao/config.hcl` carries commented `awskms` and `gcpckms` stanzas. With one of them the key never sits on the host, and revoking the cloud key revokes the unseal. Moving an install that already runs on the static seal is an OpenBao seal migration, not an edit; follow OpenBao's seal-migration documentation. None of this has been run by the project.
 

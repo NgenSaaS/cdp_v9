@@ -12,6 +12,13 @@ groups:
           summary: The API cannot read the control database.
           description: Scheduling, workers, the API and the catalog all depend on it.
           runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-control-database-is-unavailable
+      - alert: CdpSecretStoreSealed
+        expr: cdp_secret_store_sealed == 1
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: The secret store is sealed; no run that needs a secret can start.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-secret-store-is-sealed
       - alert: CdpApiDown
         expr: up{job="cdp-api"} == 0
         for: 2m
