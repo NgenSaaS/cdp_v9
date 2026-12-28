@@ -540,6 +540,15 @@ fn table_path(kind: Kind, side: &str, name: &str) -> Result<String, Diagnostic> 
     })
 }
 
+/// Runs one statement that returns no rows the caller needs (DDL for set-up, tests and
+/// operations), with the source's settings (E38-3, E39-4).
+///
+/// # Errors
+/// `PLAT-WH-001` for settings, `PLAT-WH-002` for what the warehouse answered.
+pub fn execute(kind: Kind, config: &Value, sql: &str) -> Result<(), Diagnostic> {
+    Api::open(kind, "source", config)?.run(sql, &[]).map(|_| ())
+}
+
 /// The pages of a query's result, read one at a time.
 pub struct WarehouseReader {
     api: Api,
