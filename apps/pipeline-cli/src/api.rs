@@ -1178,6 +1178,86 @@ struct ApiState {
     require_accounts: bool,
     /// Account status by id, seen recently: a lookup per request would double the database work.
     accounts: Mutex<HashMap<String, (Option<control::accounts::Status>, Instant)>>,
+    /// Requests each caller may make (E37-6): token buckets by subject.
+    callers: Mutex<HashMap<String, (f64, Instant)>>,
+    /// Failed sign-ins each address may make (E37-6): token buckets by remote address.
+    failures: Mutex<HashMap<String, (f64, Instant)>>,
+    limits: RateLimits,
+}
+
+/// How fast callers may go (E37-6). Per API process: with several replicas, each keeps its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RateLimits {
+    /// Requests a second each signed-in caller may make, and how many it may make at once;
+    /// `None` is no limit (`CDP_API_RATE=0`).
+    pub caller: Option<(f64, f64)>,
+    /// Failed sign-ins a second from one address, and at once; `None` is no limit.
+    pub failures: Option<(f64, f64)>,
+}
+
+impl RateLimits {
+    /// `CDP_API_RATE` (default 50 a second) and `CDP_API_BURST` (default 500) for each caller;
+    /// `CDP_API_AUTH_FAIL_RATE` (default 1 a second) and `CDP_API_AUTH_FAIL_BURST` (default 30)
+    /// for failed sign-ins from one address. A rate of `0` turns that limit off.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let read = |name: &str, default: f64| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(default)
+        };
+        let pair = |rate: f64, burst: f64| (rate > 0.0).then_some((rate, burst.max(1.0)));
+        Self {
+            caller: pair(read("CDP_API_RATE", 50.0), read("CDP_API_BURST", 500.0)),
+            failures: pair(
+                read("CDP_API_AUTH_FAIL_RATE", 1.0),
+                read("CDP_API_AUTH_FAIL_BURST", 30.0),
+            ),
+        }
+    }
+}
+
+/// Takes one request from `key`'s bucket of `burst` refilled at `rate` a second. Returns how
+/// many whole seconds to wait when it is empty.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small positive number of seconds
+fn take_request(
+    buckets: &Mutex<HashMap<String, (f64, Instant)>>,
+    key: &str,
+    (rate, burst): (f64, f64),
+) -> Result<(), u64> {
+    let now = Instant::now();
+    let Ok(mut buckets) = buckets.lock() else {
+        return Ok(());
+    };
+    if buckets.len() > 50_000 {
+        // Full buckets carry no state worth keeping; drop them rather than grow without end.
+        buckets.retain(|_, (tokens, at)| {
+            (*tokens + now.duration_since(*at).as_secs_f64() * rate) < burst
+        });
+    }
+    let entry = buckets.entry(key.to_owned()).or_insert((burst, now));
+    let refilled = (entry.0 + now.duration_since(entry.1).as_secs_f64() * rate).min(burst);
+    if refilled >= 1.0 {
+        *entry = (refilled - 1.0, now);
+        Ok(())
+    } else {
+        *entry = (refilled, now);
+        let wait = ((1.0 - refilled) / rate).ceil();
+        Err(if wait < 1.0 { 1 } else { wait as u64 })
+    }
+}
+
+/// `429 Too Many Requests` with `Retry-After`.
+fn too_many(message: String, wait: u64) -> Response {
+    let mut response =
+        ApiError::from(Diagnostic::invalid("rate", message).with_code("PLAT-API-429"))
+            .into_response();
+    if let Ok(value) = header::HeaderValue::from_str(&wait.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
 }
 
 type Shared = Arc<ApiState>;
@@ -1318,6 +1398,9 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         metrics_token: options.metrics_token.clone(),
         oidc: options.oidc.clone(),
         local_limits: std::env::var("CDP_RATE_LIMIT_SCOPE").is_ok_and(|v| v.trim() == "process"),
+        callers: Mutex::new(HashMap::new()),
+        failures: Mutex::new(HashMap::new()),
+        limits: RateLimits::from_env(),
     });
     let origins = Arc::new(cors_origins());
     let app = Router::new()
@@ -2100,6 +2183,10 @@ async fn guard(
     let resource = request.uri().path().to_owned();
     let action = route.action.unwrap_or("request");
     let ws = named_workspace(None, request.uri().query()).unwrap_or_else(|| "default".to_owned());
+    let address = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|c| c.0.ip().to_string());
     let principal = match principal(&state, request.headers()).await {
         Ok(principal) if principal.role.allows(route.permission) => principal,
         Ok(principal) => {
@@ -2117,8 +2204,36 @@ async fn guard(
             .with_code("PLAT-API-403");
             return refuse(&state, &ws, Some(&principal), action, &resource, refusal).await;
         }
-        Err(refusal) => return refuse(&state, &ws, None, action, &resource, refusal).await,
+        Err(refusal) => {
+            // An address that keeps failing to sign in gets 429 and is no longer written to the
+            // audit log, so a flood of bad tokens cannot fill it (E37-6). A good token from the
+            // same address still works: behind a proxy, every caller shares one address.
+            if let (Some(address), Some(limit)) = (&address, state.limits.failures)
+                && let Err(wait) = take_request(&state.failures, address, limit)
+            {
+                return too_many(
+                    format!("too many failed sign-ins from this address: retry in {wait} s"),
+                    wait,
+                );
+            }
+            return refuse(&state, &ws, None, action, &resource, refusal).await;
+        }
     };
+    // Each caller has its own budget of requests (E37-6). Write keys have their own event rate,
+    // and agents are bounded by their concurrency, so neither is counted here.
+    if let Some(limit) = state.limits.caller
+        && route.permission != Permission::AgentWork
+        && !principal.subject.starts_with("writekey:")
+        && let Err(wait) = take_request(&state.callers, &principal.subject, limit)
+    {
+        return too_many(
+            format!(
+                "{} made more than {} requests a second: retry in {wait} s",
+                principal.subject, limit.0
+            ),
+            wait,
+        );
+    }
     let ws = named_workspace(Some(&principal), request.uri().query())
         .unwrap_or_else(|| "default".to_owned());
     // A key tied to one customer works in that customer when the request names none: the route
@@ -10148,10 +10263,14 @@ pub fn serve(listen: SocketAddr, options: &ApiOptions) -> Result<(), Diagnostic>
             .local_addr()
             .map_err(|e| Diagnostic::invalid("listen", e.to_string()).with_code("PLAT-API-002"))?;
         eprintln!("listening on http://{bound}");
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown())
-            .await
-            .map_err(|e| Diagnostic::invalid("api", e.to_string()).with_code("PLAT-API-002"))
+        // The remote address is kept with each request, for the failed sign-in limit (E37-6).
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown())
+        .await
+        .map_err(|e| Diagnostic::invalid("api", e.to_string()).with_code("PLAT-API-002"))
     })
 }
 
@@ -10178,6 +10297,38 @@ async fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_callers_bucket_refills_at_its_rate() {
+        let buckets = Mutex::new(HashMap::new());
+        let limit = (1.0, 3.0);
+        for _ in 0..3 {
+            assert!(take_request(&buckets, "alice", limit).is_ok());
+        }
+        assert_eq!(
+            take_request(&buckets, "alice", limit),
+            Err(1),
+            "empty: wait a second"
+        );
+        assert!(
+            take_request(&buckets, "bob", limit).is_ok(),
+            "each caller has its own"
+        );
+        if let Ok(mut b) = buckets.lock()
+            && let Some(entry) = b.get_mut("alice")
+        {
+            entry.1 = Instant::now()
+                .checked_sub(std::time::Duration::from_secs(2))
+                .unwrap_or_else(Instant::now);
+        }
+        assert!(
+            take_request(&buckets, "alice", limit).is_ok(),
+            "two seconds later"
+        );
+        let slow = (0.1, 1.0);
+        assert!(take_request(&buckets, "carol", slow).is_ok());
+        assert_eq!(take_request(&buckets, "carol", slow), Err(10));
+    }
+
     #[test]
     fn the_second_approver_default_follows_how_people_sign_in() {
         assert!(!super::second_approver_default(None, false));

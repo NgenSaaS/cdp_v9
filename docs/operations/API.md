@@ -39,6 +39,12 @@ export CDP_OIDC_ROLE_MAP=admin=cdp-admins,engineer=cdp-engineers,operator=cdp-op
 - The issuer must use HTTPS, except on this machine.
 - Each endpoint's role is in the OpenAPI document as `x-required-role`.
 
+## Rate limits (E37-6)
+
+- **Per caller.** Each signed-in caller (a person, a customer key, the shared token) may make `CDP_API_RATE` requests a second (default 50), with bursts up to `CDP_API_BURST` (default 500). Beyond that the answer is 429 `PLAT-API-429` with `Retry-After` in seconds. Write keys keep their own event rate (`rate_per_sec`), and agents are not counted; their concurrency bounds them.
+- **Failed sign-ins.** An address that sends more failed sign-ins than `CDP_API_AUTH_FAIL_RATE` a second (default 1, bursts up to `CDP_API_AUTH_FAIL_BURST`, default 30) gets 429 for the next ones. These are no longer written to the audit log, so a flood of bad tokens cannot fill it. A good token from the same address is never refused for this, because behind a proxy every caller shares one address.
+- A rate of `0` turns that limit off. Limits are kept in each API process: with several replicas each has its own budget, so keep the gateway's limits for anything stricter.
+
 ## Audit log (E8-5)
 
 The control database keeps an append-only, hash-chained log of privileged actions.
@@ -100,6 +106,7 @@ A failure is the CLI's `--json` failure document:
 | 403 | the caller's role does not allow the call (`PLAT-API-403`) |
 | 404 | unknown pipeline, version, run, artifact or route |
 | 409 | the run has already finished (cancel), or another run holds the lease |
+| 429 | the caller made more requests than its rate allows, or its address failed to sign in too often (`PLAT-API-429`, with `Retry-After` in seconds); a client is over a quota (`PLAT-QUOTA-*`) |
 | 422 | invalid document, configuration or secret; data rejected |
 | 503 | the control database, a connector or the identity provider is unavailable |
 | 500 | anything else |
