@@ -33,6 +33,13 @@ This guide is for whoever carries the pager for the platform. It covers what run
 | `CdpDataStale` | warning | [Data is stale](FAILURES.md#data-is-stale) |
 | `CdpCheckpointNotAdvancing` | warning | [The checkpoint is not advancing](FAILURES.md#the-checkpoint-is-not-advancing) |
 | `CdpRunsSlow` | warning | [Runs are slow](FAILURES.md#runs-are-slow) |
+| `CdpNoWorkers` | critical | [No worker is running](CONTROL_PLANE.md#no-worker-is-running) |
+| `CdpWorkersSaturated` | warning | [The workers are saturated](CONTROL_PLANE.md#the-workers-are-saturated) |
+| `CdpLeasesExpiring` | warning | [Workers keep losing their leases](CONTROL_PLANE.md#workers-keep-losing-their-leases) |
+| `CdpControlConnectionsHigh` | warning | [The control database is near its connection limit](CONTROL_PLANE.md#the-control-database-is-near-its-connection-limit) |
+| `CdpControlDatabaseGrowing` | warning | [The control database is growing fast](CONTROL_PLANE.md#the-control-database-is-growing-fast) |
+| `CdpStreamLagging` | warning | [An event stream is falling behind](CONTROL_PLANE.md#an-event-stream-is-falling-behind) |
+| `CdpClientRunsFailing` | warning | [Many runs of one client fail](FAILURES.md#many-runs-of-one-client-fail) |
 
 ## Everyday operations
 

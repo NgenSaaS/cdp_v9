@@ -57,6 +57,10 @@ export OTEL_EXPORTER_OTLP_HEADERS=x-api-key=…                 # if the collect
 | `cdp_ingest_invalid_batches_total` | workspace, channel | Batches refused as invalid |
 | `cdp_ingest_rate_limited_total` | workspace, channel | Batches refused by the rate limit |
 | `cdp_stream_lag` | workspace, stream | Messages a Kafka or NATS broker holds beyond an event stream's checkpoint (E19-4) |
+| `cdp_worker_slots` | state | Worker slots alive (`total`: polled in the last two minutes or holding a lease) and running a job (`busy`) (E39-1) |
+| `cdp_lease_reaps_total` | | Jobs reclaimed because their worker stopped renewing its lease (E39-1) |
+| `cdp_control_connections`, `cdp_control_connections_max` | | Connections to the control database's database, and the server's `max_connections` (E39-1) |
+| `cdp_control_database_bytes` | | Size of the control database's database (E39-1) |
 
 `deploy/monitoring/prometheus.yml` is an example scrape configuration.
 

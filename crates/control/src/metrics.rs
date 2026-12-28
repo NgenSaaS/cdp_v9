@@ -45,6 +45,16 @@ pub struct Snapshot {
     pub ingest: Vec<IngestTotals>,
     /// How far behind the broker each event stream is, in messages (E19-4).
     pub stream_lags: Vec<(String, String, i64)>,
+    /// Worker slots alive (polled in the last two minutes, or holding a lease) and busy (E39-1).
+    pub slots_total: i64,
+    pub slots_busy: i64,
+    /// Jobs reclaimed from a worker whose lease ran out, all time.
+    pub lease_reaps: i64,
+    /// Connections to the control database's database, and the server's limit.
+    pub connections: i64,
+    pub connections_max: i64,
+    /// Size of the control database's database on disk.
+    pub database_bytes: i64,
 }
 
 /// Collection totals for one workspace and channel.
@@ -146,7 +156,14 @@ impl Control {
             .get(0);
         let ingest = self.ingest_totals()?;
         let stream_lags = self.stream_lags()?;
+        let load = self.load()?;
         Ok(Snapshot {
+            slots_total: load[0],
+            slots_busy: load[1],
+            lease_reaps: load[2],
+            connections: load[3],
+            connections_max: load[4],
+            database_bytes: load[5],
             ingest,
             stream_lags,
             pipelines,
@@ -156,5 +173,37 @@ impl Control {
             now: queue.get(3),
             denied,
         })
+    }
+
+    /// Worker slots alive and busy, lease reaps, connections, their limit and the database
+    /// size (E39-1).
+    fn load(&mut self) -> Result<[i64; 6], Diagnostic> {
+        let s = self.s().to_owned();
+        let row = self
+            .client
+            .query_one(
+                &format!(
+                    "SELECT (SELECT count(*) FROM (
+                                SELECT slot FROM {s}.worker_slots WHERE seen_at > now() - interval '2 minutes'
+                                UNION
+                                SELECT lease_owner FROM {s}.jobs
+                                WHERE state = 'running' AND lease_until > now() AND lease_owner IS NOT NULL) t),
+                            (SELECT count(*) FROM {s}.jobs WHERE state = 'running' AND lease_until > now()),
+                            coalesce((SELECT value FROM {s}.counters WHERE name = 'lease_reaps'), 0),
+                            (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()),
+                            current_setting('max_connections')::int8,
+                            pg_database_size(current_database())"
+                ),
+                &[],
+            )
+            .map_err(|e| db_error("metrics", &e))?;
+        Ok([
+            row.get(0),
+            row.get(1),
+            row.get(2),
+            row.get(3),
+            row.get(4),
+            row.get(5),
+        ])
     }
 }

@@ -72,3 +72,61 @@ groups:
         annotations:
           summary: "{{ $labels.pipeline }} runs take {{ $value | humanizeDuration }} at the 95th percentile."
           runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/FAILURES.md#runs-are-slow
+  # Saturation (E39-1): capacity runs out before anything fails.
+  - name: cdp-saturation
+    rules:
+      - alert: CdpNoWorkers
+        expr: cdp_worker_slots{state="total"} == 0 and on() cdp_jobs{state="queued"} > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: Jobs are queued and no worker slot has polled for work in two minutes.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#no-worker-is-running
+      - alert: CdpWorkersSaturated
+        expr: cdp_worker_slots{state="busy"} / ignoring(state) cdp_worker_slots{state="total"} >= 0.9 and ignoring(state) cdp_worker_slots{state="total"} > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the worker slots have been busy for 15 minutes."
+          description: New runs will wait; add workers or slots before the queue backs up.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-workers-are-saturated
+      - alert: CdpLeasesExpiring
+        expr: increase(cdp_lease_reaps_total[30m]) > 2
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} runs lost their worker's lease in 30 minutes."
+          description: Workers are dying, being killed (memory, node drains) or cannot reach the control database.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#workers-keep-losing-their-leases
+      - alert: CdpControlConnectionsHigh
+        expr: cdp_control_connections / cdp_control_connections_max > 0.8
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "The control database is at {{ $value | humanizePercentage }} of its connection limit."
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-control-database-is-near-its-connection-limit
+      - alert: CdpControlDatabaseGrowing
+        expr: predict_linear(cdp_control_database_bytes[6h], 7 * 86400) > 2 * cdp_control_database_bytes
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: At its growth of the last six hours, the control database doubles within a week.
+          description: Free disk on the database host is not a platform metric; alert on it from the host (node_exporter) as well.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-control-database-is-growing-fast
+      - alert: CdpStreamLagging
+        expr: cdp_stream_lag > 100000
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Event stream {{ $labels.stream }} ({{ $labels.workspace }}) is {{ $value }} messages behind its broker."
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#an-event-stream-is-falling-behind
+      - alert: CdpClientRunsFailing
+        expr: >-
+          sum by (workspace) (label_replace(increase(cdp_runs_total{outcome="failed"}[1h]), "workspace", "$1", "pipeline", "([^/]+)/.+"))
+          / sum by (workspace) (label_replace(increase(cdp_runs_total[1h]), "workspace", "$1", "pipeline", "([^/]+)/.+")) > 0.2
+          and sum by (workspace) (label_replace(increase(cdp_runs_total[1h]), "workspace", "$1", "pipeline", "([^/]+)/.+")) >= 5
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than one run in five failed for client {{ $labels.workspace }} in the last hour."
+          description: An empty workspace label is the platform's own pipelines. Look for a shared cause first (a source down, a secret rotated, a quota reached).
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/FAILURES.md#many-runs-of-one-client-fail

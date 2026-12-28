@@ -49,6 +49,51 @@ Runs already in progress finish writing their data. Their workers retry the comp
    - `pipeline-cli jobs` shows both.
 4. **Is a run stuck?** A worker that died has its job requeued when its lease expires. A run that is going but taking too long can be stopped: see below.
 
+## No worker is running
+
+`CdpNoWorkers` fires when jobs are queued and no worker slot has polled for work in two minutes. Each slot records itself at most every 30 seconds while it waits for work (`worker_slots`), and a slot holding a running job's lease counts too.
+
+1. **Check the processes.** `pipeline-cli worker` (or the chart's worker deployment). A worker that exits names the reason in its last log line; `PLAT-CTL-001` means it cannot reach the control database.
+2. **Agents.** Pipelines with `runs_on` an agent are run by that agent, not by cloud workers, and its idle slots are not counted here; if only agent pipelines are queued, check the agent (`pipeline-cli agents`).
+
+## The workers are saturated
+
+`CdpWorkersSaturated` fires when nine in ten worker slots have been busy for 15 minutes. Runs still start, but each new one waits for a slot.
+
+1. **Is it one client?** The Usage page and `cdp_jobs` show who is running. A per-client limit on runs at once (`max_concurrent_runs`, see DEPLOYMENT.md) keeps one client's backfill from taking every slot.
+2. **Add capacity.** Raise `--concurrency` on the workers or add worker replicas. Each slot holds one control-database connection and the connections its pipelines open.
+3. **Long runs.** `CdpRunsSlow` and the run history show runs that hold slots for hours; a `spec.timeout` on the pipeline bounds them.
+
+## Workers keep losing their leases
+
+`CdpLeasesExpiring` fires when more than two runs in 30 minutes were reclaimed because their worker stopped renewing its lease (`cdp_lease_reaps_total`). The run is requeued (or fails when out of attempts); the state store's fencing keeps a second commit out.
+
+1. **Find the worker.** A reclaimed job's error names the lease owner (`the worker stopped responding (lease host/slot expired)`).
+2. **Usual causes:** the process was killed (out of memory: look for OOM kills; a node drained without a graceful stop), the host paused, or the worker could not reach the control database for longer than the lease (60 s).
+3. **Graceful stops** (SIGTERM) let running jobs finish and do not reap.
+
+## The control database is near its connection limit
+
+`CdpControlConnectionsHigh` fires above 80% of `max_connections` for 10 minutes. The API, each scheduler and each worker slot hold connections; pipelines that write to the same server add their own.
+
+1. **See who holds them:** `SELECT application_name, client_addr, state, count(*) FROM pg_stat_activity GROUP BY 1, 2, 3 ORDER BY 4 DESC`.
+2. **Fix:** put a pooler (PgBouncer, transaction mode) in front of the database, lower worker `--concurrency`, or raise `max_connections` with memory to match.
+
+## The control database is growing fast
+
+`CdpControlDatabaseGrowing` fires when, at the rate of the last six hours, the database would double within a week (`cdp_control_database_bytes`). Free disk space itself is not a platform metric: alert on it from the host or volume too.
+
+1. **Find the tables:** `SELECT relname, pg_size_pretty(pg_total_relation_size(relid)) FROM pg_statio_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 10`.
+2. **Usual causes:** job logs and failed records from a pipeline that fails every minute, event collection, or the audit log under heavy API use. Retention is in [RETENTION.md](../operations/RETENTION.md); a pipeline failing every minute is fixed first.
+3. **WAL archive.** The WAL archive is on its own volume and is pruned by `scripts/base-backup.sh` (see BACKUP.md); it is not counted here.
+
+## An event stream is falling behind
+
+`CdpStreamLagging` fires when the broker holds more than 100,000 messages beyond an event stream's checkpoint for 15 minutes.
+
+1. **Is the stream's pipeline running?** It must be scheduled or kept running; a failed run stops consumption.
+2. **Is it keeping up?** Compare its rows per run with the inflow; raise the source's `max_messages` (Kafka) or run it more often.
+
 ## Stopping a run that is going
 
 `pipeline-cli cancel <job>`, `POST /v1/runs/{id}/cancel` or **Stop** on the run's page (operator) asks a running run to stop (E37-1). The worker or agent sees the request at its next heartbeat (a third of the lease, 20 seconds by default), and the run stops at its next batch:

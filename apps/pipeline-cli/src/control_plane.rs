@@ -146,10 +146,16 @@ pub fn run_worker(db: &ControlDb, options: &WorkerOptions) -> Result<WorkerRepor
 fn run_slot(db: &ControlDb, options: &WorkerOptions) -> Result<WorkerReport, Diagnostic> {
     let mut control = db.connect()?;
     let mut report = WorkerReport::default();
+    let mut seen: Option<std::time::Instant> = None;
     loop {
         if options.stop.load(Ordering::Relaxed) {
             tracing::info!(worker = %options.id, "stopping: no new jobs are claimed");
             return Ok(report);
+        }
+        // The slot counts as alive in the metrics (E39-1); at most twice a minute.
+        if seen.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+            control.worker_seen(&options.id)?;
+            seen = Some(std::time::Instant::now());
         }
         control.reap()?;
         let Some(job) = control.claim(&options.id, options.lease_seconds)? else {
