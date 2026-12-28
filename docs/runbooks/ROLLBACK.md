@@ -15,7 +15,7 @@ This path is tested on every change (E10-6): `scripts/upgrade-rollback-test.sh <
 
 ## Database restore
 
-Restore the database only when a release corrupted data in the control or state database. You need the backup taken before the upgrade.
+Restore the database only when a release corrupted data in the control or state database. You need the backup taken before the upgrade ([BACKUP.md](BACKUP.md)); rehearse the restore with its drill first.
 
 1. **Stop every platform process.**
 2. **Restore** `cdp_control`, and `cdp_state` if it is PostgreSQL, from the backup.
