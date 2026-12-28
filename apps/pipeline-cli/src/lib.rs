@@ -152,6 +152,7 @@ pub mod agent;
 pub mod api;
 pub mod appearance;
 pub mod audience_delivery;
+pub mod audit_archive;
 pub mod auth;
 pub mod bundle;
 pub mod continuous;

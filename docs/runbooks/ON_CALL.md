@@ -38,6 +38,7 @@ This guide is for whoever carries the pager for the platform. It covers what run
 | `CdpLeasesExpiring` | warning | [Workers keep losing their leases](CONTROL_PLANE.md#workers-keep-losing-their-leases) |
 | `CdpControlConnectionsHigh` | warning | [The control database is near its connection limit](CONTROL_PLANE.md#the-control-database-is-near-its-connection-limit) |
 | `CdpControlDatabaseGrowing` | warning | [The control database is growing fast](CONTROL_PLANE.md#the-control-database-is-growing-fast) |
+| `CdpAuditNotShipped` | warning | [The audit log is not being shipped](CONTROL_PLANE.md#the-audit-log-is-not-being-shipped) |
 | `CdpStreamLagging` | warning | [An event stream is falling behind](CONTROL_PLANE.md#an-event-stream-is-falling-behind) |
 | `CdpClientRunsFailing` | warning | [Many runs of one client fail](FAILURES.md#many-runs-of-one-client-fail) |
 

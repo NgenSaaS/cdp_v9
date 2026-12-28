@@ -51,7 +51,7 @@ pub struct AuditEntry {
 }
 
 /// An entry as stored.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AuditRecord {
     pub id: i64,
     pub at: DateTime<Utc>,
@@ -256,6 +256,66 @@ impl Control {
             checked += 1;
         }
         Ok(checked)
+    }
+}
+
+/// True when `record` follows the entry whose hash is `previous` (the first entry follows "").
+#[must_use]
+pub fn follows(previous: &str, record: &AuditRecord) -> bool {
+    chain(previous, record.at, fields(record)) == record.hash
+}
+
+impl Control {
+    /// Entries after `after`, oldest first, at most `limit` (E39-2: shipping the log).
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn audit_after(&mut self, after: i64, limit: i64) -> Result<Vec<AuditRecord>, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!("SELECT {COLUMNS} FROM {s}.audit_log WHERE id > $1 ORDER BY id LIMIT $2"),
+                &[&after, &limit.max(1)],
+            )
+            .map_err(|e| db_error("audit", &e))?;
+        Ok(rows.iter().map(record).collect())
+    }
+
+    /// Entries with ids from `first` to `last`, oldest first.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn audit_between(&mut self, first: i64, last: i64) -> Result<Vec<AuditRecord>, Diagnostic> {
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT {COLUMNS} FROM {s}.audit_log WHERE id BETWEEN $1 AND $2 ORDER BY id"
+                ),
+                &[&first, &last],
+            )
+            .map_err(|e| db_error("audit", &e))?;
+        Ok(rows.iter().map(record).collect())
+    }
+
+    /// Records the last entry shipped to the archive, for the metrics (E39-2).
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn set_audit_shipped(&mut self, last: i64) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {s}.counters (name, value) VALUES ('audit_shipped', $1)
+                     ON CONFLICT (name) DO UPDATE SET value = greatest({s}.counters.value, EXCLUDED.value)"
+                ),
+                &[&last],
+            )
+            .map_err(|e| db_error("audit", &e))?;
+        Ok(())
     }
 }
 

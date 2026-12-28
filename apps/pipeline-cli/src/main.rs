@@ -542,6 +542,12 @@ enum Command {
         /// Check every entry against the hash chain instead of listing.
         #[arg(long)]
         verify: bool,
+        /// Ship entries not yet archived to this folder or bucket (E39-2), then stop.
+        #[arg(long, value_name = "URL", conflicts_with_all = ["verify", "check_copy"])]
+        ship_to: Option<String>,
+        /// Compare the table with the archived copy in this folder or bucket (E39-2).
+        #[arg(long, value_name = "URL", conflicts_with = "verify")]
+        check_copy: Option<String>,
         #[arg(long)]
         json: bool,
         #[command(flatten)]
@@ -1427,12 +1433,25 @@ fn control_command(command: Command) {
             }
         }
         Command::Audit {
+            ship_to,
+            check_copy,
+            json,
+            db,
+            ..
+        } if ship_to.is_some() || check_copy.is_some() => audit_copy(
+            &mut db.connect_or_fail(json),
+            ship_to.as_deref(),
+            check_copy.as_deref(),
+            json,
+        ),
+        Command::Audit {
             actor,
             action,
             limit,
             verify,
             json,
             db,
+            ..
         } => audit(
             &mut db.connect_or_fail(json),
             actor,
@@ -1918,6 +1937,32 @@ fn catalog(
                 );
             }
         }
+        Err(error) => fail(vec![error], json),
+    }
+}
+
+/// Ships the audit log to its archive, or checks the table against it (E39-2).
+fn audit_copy(control: &mut control::Control, ship: Option<&str>, check: Option<&str>, json: bool) {
+    use pipeline_cli::audit_archive::{Archive, check as compare, ship as send};
+    let result = match (ship, check) {
+        (Some(url), _) => Archive::open(url).and_then(|a| send(control, &a, 10_000)).map(|done| {
+            serde_json::json!({ "status": "shipped", "files": done.files, "entries": done.entries, "last": done.last })
+        }),
+        (None, Some(url)) => Archive::open(url).and_then(|a| compare(control, &a)).map(|found| {
+            serde_json::json!({ "status": "matches", "archived": found.archived, "unshipped": found.unshipped })
+        }),
+        (None, None) => return,
+    };
+    match result {
+        Ok(report) if json => print_json(&report),
+        Ok(report) if report["status"] == "shipped" => println!(
+            "audit shipped entries={} files={} last={}",
+            report["entries"], report["files"], report["last"]
+        ),
+        Ok(report) => println!(
+            "audit copy matches archived={} unshipped={}",
+            report["archived"], report["unshipped"]
+        ),
         Err(error) => fail(vec![error], json),
     }
 }
