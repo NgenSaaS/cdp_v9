@@ -402,10 +402,11 @@ fn a_stop_ends_a_sql_server_read_that_is_still_working() {
         return;
     }
     let dir = scratch("waiting-mssql");
-    // Counts a very large cross join: no row comes back for a long time.
+    // Counts a four-way cross join of the catalog (about 10^13 rows): no row comes back for a
+    // long time. CI found a three-way one counted in under two seconds.
     let took = stopped_while_reading(
         &dir,
-        "{ connector: sqlserver, config: { url: 'secret://env/CDP_IT_MSSQL_URL', query: \"SELECT COUNT_BIG(*) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c\" } }",
+        "{ connector: sqlserver, config: { url: 'secret://env/CDP_IT_MSSQL_URL', query: \"SELECT COUNT_BIG(*) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c CROSS JOIN sys.all_objects d\" } }",
     );
     assert!(took < Duration::from_secs(20), "{took:?}");
     let _ = std::fs::remove_dir_all(dir);
