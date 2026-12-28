@@ -44,7 +44,7 @@ export CDP_OIDC_ROLE_MAP=admin=cdp-admins,engineer=cdp-engineers,operator=cdp-op
 
 - **Per caller.** Each signed-in caller (a person, a customer key, the shared token) may make `CDP_API_RATE` requests a second (default 50), with bursts up to `CDP_API_BURST` (default 500). Beyond that the answer is 429 `PLAT-API-429` with `Retry-After` in seconds. Write keys keep their own event rate (`rate_per_sec`), and agents are not counted; their concurrency bounds them.
 - **Failed sign-ins.** An address that sends more failed sign-ins than `CDP_API_AUTH_FAIL_RATE` a second (default 1, bursts up to `CDP_API_AUTH_FAIL_BURST`, default 30) gets 429 for the next ones. These are no longer written to the audit log, so a flood of bad tokens cannot fill it. A good token from the same address is never refused for this, because behind a proxy every caller shares one address.
-- A rate of `0` turns that limit off. Limits are kept in each API process: with several replicas each has its own budget, so keep the gateway's limits for anything stricter.
+- A rate of `0` turns that limit off. By default each API process keeps its own budgets. With several replicas, set `CDP_API_RATE_SCOPE=shared` on all of them: the budgets are then kept in the control database, so a caller has one budget across the replicas (E37-8). This costs one short database write per request; if the database cannot answer, a process falls back to its own budget.
 
 ## Audit log (E8-5)
 

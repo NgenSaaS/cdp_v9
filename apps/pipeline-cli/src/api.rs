@@ -1221,6 +1221,9 @@ pub struct RateLimits {
     pub caller: Option<(f64, f64)>,
     /// Failed sign-ins a second from one address, and at once; `None` is no limit.
     pub failures: Option<(f64, f64)>,
+    /// `CDP_API_RATE_SCOPE=shared`: the buckets are kept in the control database, so every API
+    /// replica counts against one budget (E37-8). Otherwise each process keeps its own.
+    pub shared: bool,
 }
 
 impl RateLimits {
@@ -1243,6 +1246,7 @@ impl RateLimits {
                 read("CDP_API_AUTH_FAIL_RATE", 1.0),
                 read("CDP_API_AUTH_FAIL_BURST", 30.0),
             ),
+            shared: std::env::var("CDP_API_RATE_SCOPE").is_ok_and(|v| v.trim() == "shared"),
         }
     }
 }
@@ -1275,6 +1279,25 @@ fn take_request(
         let wait = ((1.0 - refilled) / rate).ceil();
         Err(if wait < 1.0 { 1 } else { wait as u64 })
     }
+}
+
+/// Takes one request from a bucket: in the control database when the limits are shared
+/// (E37-8), falling back to this process's own bucket when the database cannot answer.
+async fn take_limited(
+    state: &Shared,
+    local: &Mutex<HashMap<String, (f64, Instant)>>,
+    key: &str,
+    limit: (f64, f64),
+) -> Result<(), u64> {
+    if state.limits.shared {
+        let id = key.to_owned();
+        if let Ok(outcome) =
+            with_control(state, move |c| c.take_bucket(&id, limit.0, limit.1, 1.0)).await
+        {
+            return outcome;
+        }
+    }
+    take_request(local, key, limit)
 }
 
 /// `429 Too Many Requests` with `Retry-After`.
@@ -2351,7 +2374,8 @@ async fn guard(
             // audit log, so a flood of bad tokens cannot fill it (E37-6). A good token from the
             // same address still works: behind a proxy, every caller shares one address.
             if let (Some(address), Some(limit)) = (&address, state.limits.failures)
-                && let Err(wait) = take_request(&state.failures, address, limit)
+                && let Err(wait) =
+                    take_limited(&state, &state.failures, &format!("addr:{address}"), limit).await
             {
                 return too_many(
                     format!("too many failed sign-ins from this address: retry in {wait} s"),
@@ -2366,7 +2390,13 @@ async fn guard(
     if let Some(limit) = state.limits.caller
         && route.permission != Permission::AgentWork
         && !principal.subject.starts_with("writekey:")
-        && let Err(wait) = take_request(&state.callers, &principal.subject, limit)
+        && let Err(wait) = take_limited(
+            &state,
+            &state.callers,
+            &format!("caller:{}", principal.subject),
+            limit,
+        )
+        .await
     {
         return too_many(
             format!(
