@@ -48,6 +48,9 @@ pub struct AgentOptions {
     /// be delivered stays here and is sent again, also after the agent is restarted. `None`:
     /// reports are only retried while the agent runs.
     pub spool_dir: Option<std::path::PathBuf>,
+    /// The longest a run may take, and the default for pipelines with no `spec.timeout`
+    /// (`CDP_MAX_RUN_SECONDS`, default a day); `None` sets no default (E37-1).
+    pub max_run: Option<Duration>,
 }
 
 impl AgentOptions {
@@ -65,6 +68,7 @@ impl AgentOptions {
             token_file: None,
             rotate_every: None,
             spool_dir: None,
+            max_run: crate::stop::ceiling(),
         }
     }
 }
@@ -502,26 +506,53 @@ fn run_job(client: &Client, job: &Value, options: &AgentOptions) -> bool {
     let (yaml, workspace) = (text("yaml").to_owned(), text("workspace").to_owned());
     let lease = options.lease_seconds;
     let done = Arc::new(AtomicBool::new(false));
+    // Cancelled on the platform, or past its time limit: the run stops at its next batch (E37-1).
+    let stop = crate::stop::StopSignal::default();
+    let limit = crate::stop::time_limit(&yaml, options.max_run);
     let heartbeat = {
-        let (client, done) = (client.clone(), done.clone());
+        let (client, done, stop) = (client.clone(), done.clone(), stop.clone());
         std::thread::spawn(move || {
+            let began = std::time::Instant::now();
             let every = Duration::from_secs(u64::try_from(lease / 3).unwrap_or(1).max(1));
             while !done.load(Ordering::Relaxed) {
                 let started = std::time::Instant::now();
                 while started.elapsed() < every && !done.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(100));
+                    crate::stop::enforce(&stop, began, limit);
                 }
                 if done.load(Ordering::Relaxed) {
                     break;
                 }
-                let held = client
+                let answer = client
                     .post(
                         &format!("/v1/agent/jobs/{id}/heartbeat"),
                         &json!({ "lease_seconds": lease }),
                     )
-                    .ok()
-                    .and_then(|a| a.get("held").and_then(Value::as_bool));
+                    .ok();
+                if let Some(by) = answer
+                    .as_ref()
+                    .and_then(|a| a.get("stop"))
+                    .and_then(Value::as_str)
+                {
+                    stop.stop(
+                        crate::stop::STOPPED,
+                        if by.is_empty() {
+                            "the job was cancelled and the run stopped before its sink committed"
+                                .to_owned()
+                        } else {
+                            format!(
+                                "the job was cancelled by {by} and the run stopped before its sink committed"
+                            )
+                        },
+                    );
+                }
+                let held = answer.and_then(|a| a.get("held").and_then(Value::as_bool));
                 if held == Some(false) {
+                    // Taken back by the platform: whatever the run does now cannot be reported.
+                    stop.stop(
+                        crate::stop::STOPPED,
+                        "the platform took the job back and the run stopped before its sink committed",
+                    );
                     break;
                 }
             }
@@ -568,6 +599,7 @@ fn run_job(client: &Client, job: &Value, options: &AgentOptions) -> bool {
             as_of,
             overlay: options.run.parameters.overlay.clone(),
         },
+        stop: Some(stop),
         ..options.run.clone()
     };
     let result = run_yaml_with(&yaml, &run);

@@ -405,8 +405,8 @@ impl Control {
         )
     }
 
-    /// Cancels a running job run: its waiting pipeline runs are cancelled; runs already going
-    /// finish, and no further stage is queued.
+    /// Cancels a running job run: its waiting pipeline runs are cancelled, runs already going
+    /// are asked to stop at their next batch (E37-1), and no further stage is queued.
     ///
     /// # Errors
     /// `PLAT-JOB-404`, or `PLAT-JOB-001` for a run that is not running.
@@ -429,6 +429,15 @@ impl Control {
         self.client
             .execute(
                 &format!("UPDATE {s}.jobs SET state = 'cancelled', finished_at = now() WHERE job_run_id = $1 AND state = 'queued'"),
+                &[&id],
+            )
+            .map_err(|e| db_error("job run", &e))?;
+        self.client
+            .execute(
+                &format!(
+                    "UPDATE {s}.jobs SET stop_requested_at = coalesce(stop_requested_at, now())
+                     WHERE job_run_id = $1 AND state = 'running'"
+                ),
                 &[&id],
             )
             .map_err(|e| db_error("job run", &e))?;

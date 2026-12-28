@@ -2397,6 +2397,11 @@
           },
           "type": "object"
         },
+        "timeout": {
+          "description": "The longest one run may take, e.g. 30m or 6h; a run past it is stopped before its sink commits.",
+          "pattern": "^[0-9]+(s|m|h)$",
+          "type": "string"
+        },
         "transformations": {
           "items": {
             "allOf": [

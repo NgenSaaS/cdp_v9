@@ -114,6 +114,20 @@ fn validate_orchestration(name: &str, schedule: &crate::Schedule, out: &mut Vec<
     }
 }
 
+/// `spec.timeout`, the longest one run may take (E37-1).
+fn validate_timeout(timeout: Option<&str>, out: &mut Vec<Diagnostic>) {
+    if let Some(timeout) = timeout
+        && parse_duration_seconds(timeout).is_none()
+    {
+        out.push(rule(
+            codes::INVALID_DURATION,
+            "spec.timeout",
+            "timeout must be a positive number followed by s, m or h",
+            "use a value such as '30m' or '6h'",
+        ));
+    }
+}
+
 fn validate_lifecycle(p: &Pipeline, out: &mut Vec<Diagnostic>) {
     let spec = &p.spec;
     let execution = spec.execution;
@@ -194,6 +208,7 @@ fn validate_lifecycle(p: &Pipeline, out: &mut Vec<Diagnostic>) {
         )),
         (None, false) => {}
     }
+    validate_timeout(spec.timeout.as_deref(), out);
     if matches!(
         execution,
         Some(ExecutionMode::Incremental | ExecutionMode::Streaming)
@@ -533,7 +548,7 @@ mod tests {
 
     #[test]
     fn enforces_the_adr_0010_matrix() {
-        let cases: [(&str, &str); 10] = [
+        let cases: [(&str, &str); 11] = [
             ("  lifecycle: scheduled", codes::SCHEDULE_REQUIRED),
             (
                 "  lifecycle: one_time\n  schedule: { cron: '0 2 * * *' }",
@@ -560,6 +575,10 @@ mod tests {
                 codes::INVALID_DURATION,
             ),
             (
+                "  lifecycle: one_time\n  timeout: soon",
+                codes::INVALID_DURATION,
+            ),
+            (
                 "  lifecycle: continuous\n  execution: streaming",
                 codes::STATE_REQUIRED,
             ),
@@ -582,6 +601,7 @@ mod tests {
         for spec in [
             "  lifecycle: scheduled\n  schedule: { cron: '*/15 1-5 * JAN-MAR mon-fri', timezone: Asia/Kolkata }\n  execution: incremental\n  state: { checkpoint: true }",
             "  lifecycle: continuous\n  execution: batch\n  poll_interval: 5m",
+            "  lifecycle: one_time\n  timeout: 6h",
             "  lifecycle: continuous\n  execution: streaming\n  state: { checkpoint: true }",
             "  solution: cdc-realtime",
         ] {

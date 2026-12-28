@@ -29,7 +29,7 @@ The menu is the storyboard's (the Zorvek 1.0 mockup). A person works in one clie
 | Build | Jobs | Pipelines that run together in stages: pipelines in one stage run side by side, the next stage starts when they all succeeded, the first failure stops the job. Make and edit a job, run it (or from a later stage), give it a schedule, choose where all its pipelines run; a job run shows each stage and each pipeline's run, and is cancelled or resumed from the stage that failed. Portable and sealed downloads as for a pipeline. A Kettle `.kjb` import becomes a job | `/v1/jobs…`, `/v1/job-runs/{id}…` |
 | Build | Pipeline builder | Steps Read (table from discovery, optional incremental column), Filter, Map and cast (keep, rename, change type per column), Quality gate (rules that set a row aside, warn, or stop the run), Write (mode; upsert keys filled from the primary key; create the MySQL table), Run (name, schedule, where). Check validates and plans; Save version registers | `/v1/sources/{name}/schema`, `/v1/validate`, `/v1/plan`, `POST /v1/pipelines` |
 | Build | Move many tables | From, to, schema, all base tables or a chosen list, mode for tables without a key, prefix, schedule. The review lists one pipeline per table, upserted on its primary key where it has one; nothing is created until confirmed | `POST /v1/sources/{name}/migration` |
-| Operate | Runs and Run | Every run with where it ran (`ran_on`), rows and time; a run's log, quality rules, diagnosis, evidence; run again, cancel, download the log | `/v1/runs…` |
+| Operate | Runs and Run | Every run with where it ran (`ran_on`), rows and time; a run's log, quality rules, diagnosis, evidence; run again, cancel a queued run or stop a running one, download the log | `/v1/runs…` |
 | Operate | Where it runs | The cloud workers for this client; its agents with health; enrolment keys; key rotation; choose where a pipeline runs; machines for sealed files (add by public key, revoke) | `/v1/agents…`, `PUT /v1/pipelines/{name}/runs-on`, `/v1/machines…` |
 | Operate | Data quality | The rules in this client's pipelines: rows checked and failing, rows set aside (masked), rules failing now, pass rate per rule; source column changes to review | `/v1/quality/results`, `/v1/quality/failed`, `/v1/schema-changes` |
 | Govern | Approvals and requests | Backfills and exports waiting for a second person; requests from the people the data is about; how long each kind of data is kept | `/v1/approvals`, `/v1/subject-requests`, `/v1/retention` |
@@ -49,7 +49,7 @@ Not in the console yet: a dry run of a pipeline on a sample of rows (the CLI's `
 | Action | Needs | Audited as |
 | --- | --- | --- |
 | Run now, run again | operator | `run.trigger` |
-| Cancel a queued run | operator | `run.cancel` |
+| Cancel a queued run, or stop a running one | operator | `run.cancel` |
 | Request a backfill | operator | `backfill.request` |
 | Pause or resume a schedule | operator | `schedule.pause`, `schedule.resume` |
 | Test, pause or resume a connection | engineer | `source.test`, `source.pause`, `source.resume` |

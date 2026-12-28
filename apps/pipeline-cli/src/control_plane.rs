@@ -89,6 +89,9 @@ pub struct WorkerOptions {
     /// Set to stop claiming: runs in progress finish, then the worker
     /// returns (`pipeline worker` sets it on SIGTERM and Ctrl-C).
     pub stop: Arc<AtomicBool>,
+    /// The longest a run may take, and the default for pipelines with no `spec.timeout`
+    /// (`CDP_MAX_RUN_SECONDS`, default a day); `None` sets no default (E37-1).
+    pub max_run: Option<Duration>,
 }
 
 impl WorkerOptions {
@@ -103,6 +106,7 @@ impl WorkerOptions {
             once: false,
             run: RunOptions::default(),
             stop: Arc::new(AtomicBool::new(false)),
+            max_run: crate::stop::ceiling(),
         }
     }
 }
@@ -231,30 +235,49 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
         };
     }
     let done = Arc::new(AtomicBool::new(false));
+    // The run stops at its next batch when its job is cancelled or it passes its time limit
+    // (E37-1); the heartbeat thread watches for both.
+    let stop = crate::stop::StopSignal::default();
+    let limit = crate::stop::time_limit(&yaml, options.max_run);
     let heartbeat = {
-        let (db, done, id, job_id, lease) = (
+        let (db, done, id, job_id, lease, stop) = (
             db.clone(),
             done.clone(),
             options.id.clone(),
             job.id,
             options.lease_seconds,
+            stop.clone(),
         );
         std::thread::spawn(move || {
             let Ok(mut control) = db.connect() else {
                 return;
             };
+            let began = std::time::Instant::now();
             let every = Duration::from_secs(u64::try_from(lease / 3).unwrap_or(1).max(1));
             while !done.load(Ordering::Relaxed) {
                 // Sleep in short steps so the thread stops promptly.
                 let started = std::time::Instant::now();
                 while started.elapsed() < every && !done.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(100));
+                    crate::stop::enforce(&stop, began, limit);
                 }
                 if done.load(Ordering::Relaxed) {
                     break;
                 }
-                if !matches!(control.heartbeat(job_id, &id, lease), Ok(true)) {
-                    break;
+                match control.heartbeat_lease(job_id, &id, lease) {
+                    Ok(control::queue::Lease::Held) => {}
+                    Ok(control::queue::Lease::Stop { by }) => stop.stop(
+                        crate::stop::STOPPED,
+                        if by.is_empty() {
+                            "the job was cancelled and the run stopped before its sink committed"
+                                .to_owned()
+                        } else {
+                            format!(
+                                "the job was cancelled by {by} and the run stopped before its sink committed"
+                            )
+                        },
+                    ),
+                    Ok(control::queue::Lease::Lost) | Err(_) => break,
                 }
             }
         })
@@ -293,6 +316,7 @@ fn run_job(db: &ControlDb, control: &mut Control, job: &Job, options: &WorkerOpt
             // This worker's environment.
             overlay: options.run.parameters.overlay.clone(),
         },
+        stop: Some(stop),
         ..options.run.clone()
     };
     tracing::info!(job_id = job.id, pipeline = %job.pipeline, attempt = job.attempt, worker = %options.id, "job claimed");

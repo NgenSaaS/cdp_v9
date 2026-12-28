@@ -81,7 +81,7 @@ An interactive page for developers to read the API and try calls, built on [Rapi
 | POST | `/v1/pipelines/{name}/pause`, `/resume` | `pipeline-cli pause`, `resume` |
 | GET | `/v1/runs?pipeline=&limit=` | `pipeline-cli jobs --json` |
 | GET | `/v1/runs/{id}` | — (includes the artifacts kept) |
-| POST | `/v1/runs/{id}/cancel` | `pipeline-cli cancel --json` |
+| POST | `/v1/runs/{id}/cancel` | `pipeline-cli cancel --json`; a queued run is cancelled at once, a running one stops at its next batch without committing (`stop_requested_at`, `stop_requested_by` in the answer; see [CONTROL_PLANE.md](../runbooks/CONTROL_PLANE.md#stopping-a-run-that-is-going)) |
 | GET | `/v1/audit` | `pipeline-cli audit --json` |
 | GET | `/v1/datasets`, `/v1/datasets/{id}`, `/v1/datasets/{id}/lineage` | `pipeline-cli catalog --json` (see [CATALOG.md](CATALOG.md)) |
 | GET | `/v1/runs/{id}/artifacts/{name}` | the run's `evidence.json`, `evidence.html` or `plan.json` (the plan it executed) |
@@ -99,7 +99,7 @@ A failure is the CLI's `--json` failure document:
 | 401 | missing, invalid or expired token (`PLAT-API-401`) |
 | 403 | the caller's role does not allow the call (`PLAT-API-403`) |
 | 404 | unknown pipeline, version, run, artifact or route |
-| 409 | the run is not queued (cancel), or another run holds the lease |
+| 409 | the run has already finished (cancel), or another run holds the lease |
 | 422 | invalid document, configuration or secret; data rejected |
 | 503 | the control database, a connector or the identity provider is unavailable |
 | 500 | anything else |

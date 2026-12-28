@@ -188,6 +188,62 @@ fn an_agent_runs_the_jobs_of_its_pipelines_and_nothing_else() {
         "a cloud worker leaves a pipeline that runs on an agent"
     );
 
+    // A cancelled run is told to stop through the agent's heartbeat, and ends cancelled (E37-1).
+    let (s, claimed) = call(&a, &token, "POST", "/v1/agent/claim", Some("{}"));
+    assert_eq!(s, 200, "{claimed}");
+    let job_id = claimed["job"]["id"]
+        .as_i64()
+        .expect("the agent takes the job");
+    let beat = |token: &str| {
+        call(
+            &a,
+            token,
+            "POST",
+            &format!("/v1/agent/jobs/{job_id}/heartbeat"),
+            Some(r#"{"lease_seconds": 60}"#),
+        )
+    };
+    let (s, held) = beat(&token);
+    assert_eq!((s, held["held"].as_bool()), (200, Some(true)), "{held}");
+    assert!(held.get("stop").is_none(), "{held}");
+    let (s, cancelling) = call(
+        &a,
+        admin,
+        "POST",
+        &format!("/v1/runs/{job_id}/cancel?workspace=acme"),
+        None,
+    );
+    assert_eq!(s, 200, "{cancelling}");
+    assert_eq!(cancelling["state"], "running", "it stops at its next batch");
+    assert!(cancelling["stop_requested_at"].is_string(), "{cancelling}");
+    let (_, told) = beat(&token);
+    assert_eq!(told["held"].as_bool(), Some(true), "{told}");
+    assert!(told["stop"].is_string(), "{told}");
+    let (s, _) = call(
+        &a,
+        &token,
+        "POST",
+        &format!("/v1/agent/jobs/{job_id}/complete"),
+        Some(r#"{"state": "failed", "error": "stopped"}"#),
+    );
+    assert!(s < 300);
+    let (_, ended) = call(
+        &a,
+        admin,
+        "GET",
+        &format!("/v1/runs/{job_id}?workspace=acme"),
+        None,
+    );
+    assert_eq!(ended["state"], "cancelled", "{ended}");
+    let (s, queued) = call(
+        &a,
+        admin,
+        "POST",
+        "/v1/pipelines/copy/runs?workspace=acme",
+        None,
+    );
+    assert!(s < 300, "{queued}");
+
     // The agent program takes the job, runs it here and reports.
     let token_file = dir.join("token");
     std::fs::write(&token_file, format!("{token}\n")).unwrap();

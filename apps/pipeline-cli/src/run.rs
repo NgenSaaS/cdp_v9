@@ -913,6 +913,9 @@ fn run_inner(
             &planned,
             &mut progress,
             |batch| {
+                if let Some(stop) = &options.stop {
+                    stop.check()?;
+                }
                 let batch = drift.apply(batch)?;
                 sink.write(&batch)?;
                 platform_core::crash_point("after_first_write");
@@ -958,6 +961,10 @@ fn run_inner(
         );
     }
     streamed.map_err(wrap)?;
+    // A run asked to stop while its last batches were written stops here: nothing commits.
+    if let Some(stop) = &options.stop {
+        stop.check().map_err(wrap)?;
+    }
     platform_core::crash_point("before_sink_commit");
     let report = timed(evidence, "sink_commit", || sink.commit()).map_err(wrap)?;
     platform_core::crash_point("after_sink_commit");

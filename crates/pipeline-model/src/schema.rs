@@ -898,6 +898,10 @@ pub fn json_schema() -> Value {
             json!({ "type": "string", "pattern": "^[0-9]+(s|m|h)$", "description": "Polling interval for continuous batch, e.g. 30s, 5m, 1h." }),
         ),
         (
+            "timeout",
+            json!({ "type": "string", "pattern": "^[0-9]+(s|m|h)$", "description": "The longest one run may take, e.g. 30m or 6h; a run past it is stopped before its sink commits." }),
+        ),
+        (
             "state",
             json!({ "type": "object", "additionalProperties": false, "properties": props(&[
             ("checkpoint", json!({ "type": "boolean" })),
