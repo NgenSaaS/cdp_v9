@@ -4853,6 +4853,29 @@
         }
       }
     },
+    "/v1/quality/anomalies": {
+      "get": {
+        "summary": "Anomalies learned from each dataset's own history (E38-5): unusual volume, a column going empty, a late dataset; open=true for those not yet acknowledged",
+        "responses": {
+          "200": {
+            "description": "Newest first"
+          }
+        }
+      }
+    },
+    "/v1/quality/anomalies/{id}/ack": {
+      "post": {
+        "summary": "Mark an anomaly as seen",
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "404": {
+            "description": "No such anomaly here"
+          }
+        }
+      }
+    },
     "/v1/quality/failed": {
       "get": {
         "summary": "Failed (quarantined) records with the rule, the masked value and the source (customer sources, and pipelines as pipeline:<name>)",

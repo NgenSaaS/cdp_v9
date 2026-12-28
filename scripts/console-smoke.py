@@ -194,6 +194,7 @@ def main():
         # Data quality: the rows the pipeline set aside, masked.
         open_page("quality", "Data quality")
         check(page.locator("tr:has-text('price_positive')").count() >= 1, "quality: the failed rows of the pipeline")
+        check(page.locator("h3:text-is('Unusual runs')").count() == 1, "quality: the unusual runs card is shown")
         page.click("tr:has-text('price_positive') >> nth=0")
         page.wait_for_selector("h3:has-text('Rows set aside by')")
         check(True, "quality: masked rows shown")

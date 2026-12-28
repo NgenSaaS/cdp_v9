@@ -429,6 +429,12 @@ fn meter_usage(control: &mut control::Control) {
             eprintln!("warning: could not record usage for {day}: {error}");
         }
     }
+    // Datasets written much less often than usual (E38-5).
+    match control.check_freshness(Utc::now()) {
+        Ok(0) => {}
+        Ok(n) => eprintln!("anomalies: {n} dataset(s) are late"),
+        Err(error) => eprintln!("warning: could not check how fresh datasets are: {error}"),
+    }
 }
 
 /// Sends the activity digests that are due (E17-7). A digest counts as delivered only when the

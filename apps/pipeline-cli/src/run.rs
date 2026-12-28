@@ -13,7 +13,7 @@ use executor_native::operators_for_plan;
 use executor_native::quality::{QualityStep, QuarantineTarget, QuarantinedRow, RuleReport};
 use platform_core::Diagnostic;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -917,6 +917,8 @@ fn run_inner(
     let mut drift =
         crate::drift::Drift::new(&sink_config, previous_schema.clone(), target).map_err(wrap)?;
     let mut progress = Progress::default();
+    // Nulls written per column, for anomaly detection (E38-5).
+    let mut nulls: BTreeMap<String, u64> = BTreeMap::new();
     let streamed = timed(evidence, "read_transform_write", || {
         execute(
             &planned,
@@ -926,6 +928,9 @@ fn run_inner(
                     stop.check()?;
                 }
                 let batch = drift.apply(batch)?;
+                for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+                    *nulls.entry(field.name().clone()).or_default() += column.null_count() as u64;
+                }
                 sink.write(&batch)?;
                 platform_core::crash_point("after_first_write");
                 Ok(())
@@ -968,6 +973,9 @@ fn run_inner(
             progress.stats.records_read,
             progress.rows_out as u64,
         );
+        if let Some(output) = lineage.outputs.first_mut() {
+            output.nulls = Some(nulls);
+        }
     }
     streamed.map_err(wrap)?;
     // A run asked to stop while its last batches were written stops here: nothing commits.
