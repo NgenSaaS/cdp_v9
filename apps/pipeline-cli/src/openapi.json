@@ -7923,13 +7923,48 @@
     },
     "/v1/accounts/{id}/limits": {
       "put": {
-        "summary": "Set how many runs the customer may have going at once (max_concurrent_runs; null is no limit)",
+        "summary": "Set the client's limits: max_concurrent_runs, max_queued_runs, max_rows_per_day (null is no limit; a key left out keeps its value)",
         "responses": {
           "200": {
             "description": "Done"
           },
           "422": {
             "description": "Refused"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{id}/identity": {
+      "get": {
+        "summary": "The client's own identity provider (E37-4), or null",
+        "responses": {
+          "200": {
+            "description": "The setting"
+          }
+        }
+      },
+      "put": {
+        "summary": "Record the client's own OpenID Connect provider: issuer, audience, roles_claim, role_map [{value, role}], name_claim, client_id. Its tokens work only in this client, with at most the engineer role",
+        "responses": {
+          "200": {
+            "description": "Saved"
+          },
+          "409": {
+            "description": "Another client uses this issuer and audience"
+          },
+          "422": {
+            "description": "Refused"
+          },
+          "503": {
+            "description": "The provider cannot be reached"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove the client's own provider; its people's tokens stop working",
+        "responses": {
+          "200": {
+            "description": "Removed"
           }
         }
       }
