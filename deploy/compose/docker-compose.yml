@@ -64,11 +64,17 @@ services:
           chmod 600 server.key
           chmod 644 ca.crt server.crt
         fi
+        # Every WAL segment is archived for point-in-time recovery (E37-9; docs/runbooks/BACKUP.md).
+        # scripts/base-backup.sh prunes what no kept base backup needs.
+        mkdir -p /wal-archive && chown postgres:postgres /wal-archive
         exec docker-entrypoint.sh postgres -c ssl=on \
-          -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key
+          -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key \
+          -c wal_level=replica -c archive_mode=${CDP_WAL_ARCHIVE:-on} -c archive_timeout=300 \
+          -c "archive_command=test ! -f /wal-archive/%f && cp %p /wal-archive/%f"
     volumes:
       - certificates:/certs
       - postgres:/var/lib/postgresql/data
+      - wal-archive:/wal-archive
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U cdp -d cdp"]
       interval: 5s
@@ -146,6 +152,7 @@ services:
 volumes:
   certificates:
   postgres:
+  wal-archive:
   work:
   prometheus:
   grafana:
