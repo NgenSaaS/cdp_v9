@@ -130,4 +130,6 @@ own token is never used for a client. The `default` workspace keeps `VAULT_TOKEN
 file is picked up at the next read. Renew periodic tokens before their period ends.
 
 This is checked by `tests/client_tokens.rs` against a local KV v2 server that records each
-read's token; it has not been run against a live OpenBao.
+read's token, and against OpenBao itself under `docker compose --profile it`: the policy
+`secret-policy` prints lets a client's token read its own secrets, and OpenBao refuses it another
+client's (403).
