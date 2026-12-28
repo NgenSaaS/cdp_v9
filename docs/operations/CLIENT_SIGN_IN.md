@@ -11,7 +11,7 @@ company's directory ends their access: no key needs rotating.
    - a **public client** with PKCE (no secret), with redirect URI `https://<platform>/console`;
    - access tokens with an audience of your choice (`zorvek`, say);
    - the person's groups in a claim (often `groups` or `roles`).
-2. Record it for the client:
+2. Record it for the client, on the Clients page (**Sign-in**) or with the API:
 
 ```sh
 curl -X PUT https://<platform>/v1/accounts/acme/identity -H "Authorization: Bearer $ADMIN" -d '{
@@ -52,6 +52,8 @@ On the console's sign-in page a person enters their organisation id (`acme`) and
 company's sign-in page. The id is remembered in that browser. Scripts can send the provider's
 access token as `Authorization: Bearer <token>`.
 
+On the console, the Clients page has a **Sign-in** button on each client's row that shows the
+same setting as a form, saves it (the provider is reached first) and removes it (E37-11).
+
 Not done: SCIM provisioning (people are managed only in the company's directory, which is enough
-because nothing about them is stored here), and a console form for the setting (it is set with
-the API).
+because nothing about them is stored here).
