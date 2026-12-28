@@ -22,6 +22,18 @@ fn secret_error(code: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("secret", message).with_code(code)
 }
 
+/// A path that names exactly what it says once it is put in a URL: no `.` or `..` segment, no
+/// empty segment, and no `%`, `?` or `\\`, which a URL parser could turn into another path
+/// (`a/%2e%2e/b` is `b`).
+#[must_use]
+pub fn plain_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['%', '?', '\\'])
+        && path
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
 /// The HTTPS agent for a Vault or `OpenBao` address: remote hosts must use https, an optional CA file
 /// is trusted. Shared by the reading provider and the write-only secret store.
 pub(crate) fn vault_agent(
@@ -184,7 +196,7 @@ impl SecretProvider for VaultSecretProvider {
         })?;
         let (mount, path) = location
             .split_once('/')
-            .filter(|(m, p)| !m.is_empty() && !p.is_empty() && !p.contains(".."))
+            .filter(|(m, p)| plain_path(m) && plain_path(p))
             .ok_or_else(|| {
                 secret_error(
                     "PLAT-SECRET-003",
@@ -441,5 +453,39 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.code, "PLAT-SECRET-006");
         assert!(refused.message.contains("aws,file"));
+    }
+
+    #[test]
+    fn a_vault_path_cannot_climb_out_of_where_it_points() {
+        for path in ["cdp/acme/db", "kv/acme/orders-db"] {
+            assert!(plain_path(path), "{path}");
+        }
+        for path in [
+            "cdp/acme/../globex/db",
+            "cdp/acme/%2e%2e/globex/db",
+            "cdp/acme/%2E%2E/globex/db",
+            "cdp/acme/./db",
+            "cdp//db",
+            "cdp/acme/db?x=1",
+            "cdp\\acme",
+            "",
+        ] {
+            assert!(!plain_path(path), "{path}");
+        }
+        let provider = VaultSecretProvider::new(
+            "http://127.0.0.1:9",
+            SecretValue::resolved("unused"),
+            None,
+            None,
+        )
+        .unwrap();
+        let error = provider
+            .resolve(
+                &SecretReference::parse_uri("secret://vault/cdp/acme/%2e%2e/globex/db#url")
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "PLAT-SECRET-003", "refused before any request");
     }
 }

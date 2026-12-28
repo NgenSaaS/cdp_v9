@@ -149,3 +149,37 @@ fn story(postgres_state: bool) {
     assert!(!c.dataset_in_workspace(acme[0].id, "default").unwrap());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Where a run resolves a reference, after parameters are filled in, it is held to its customer
+/// again (E37-3): this document never passed the registration check, as one put together at run
+/// time would not.
+#[test]
+fn a_customers_run_resolves_only_its_own_secrets() {
+    let dir = std::env::temp_dir().join(format!("cdp-cresolve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let yaml = format!(
+        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: taken }}\nspec:\n  lifecycle: one_time\n  source: {{ connector: csv, config: {{ path: 'secret://vault/cdp/globex/db#path' }} }}\n  sink: {{ connector: parquet, config: {{ path: '{}' }} }}\n",
+        dir.join("taken.parquet").display()
+    );
+    let options = |workspace: Option<&str>| RunOptions {
+        state: StateLocation::Directory(dir.join("state")),
+        evidence_dir: dir.join("evidence"),
+        workspace: workspace.map(str::to_owned),
+        ..RunOptions::default()
+    };
+    let refused = pipeline_cli::run_yaml_with(&yaml, &options(Some("acme")))
+        .expect_err("another customer's secret");
+    assert!(
+        refused.iter().any(|d| d.code == "PLAT-SECRET-020"),
+        "{refused:?}"
+    );
+    // The operator's own run goes on to the secret store (none here), so it fails otherwise.
+    let other = pipeline_cli::run_yaml_with(&yaml, &options(None)).expect_err("no store here");
+    assert!(
+        other.iter().all(|d| d.code != "PLAT-SECRET-020"),
+        "{other:?}"
+    );
+    assert!(!dir.join("taken.parquet").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

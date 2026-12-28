@@ -1239,6 +1239,11 @@ pub(crate) fn config_string(
 ) -> Result<String, Diagnostic> {
     static SECRETS: std::sync::OnceLock<connectors::secrets::PlatformSecrets> =
         std::sync::OnceLock::new();
+    // A customer's run resolves only that customer's secrets, as filled in at run time (E37-3).
+    if let Some(raw) = endpoint.config.get(key).and_then(Value::as_str) {
+        crate::secret_scope::check_resolving(raw)
+            .map_err(|e| e.with_path(format!("connector.config.{key}")))?;
+    }
     endpoint
         .config_value(
             key,
