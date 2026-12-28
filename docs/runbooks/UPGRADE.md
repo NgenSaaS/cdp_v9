@@ -13,7 +13,7 @@ Releases are images on `ghcr.io/ngensaas/cdp:<version>`, signed and with an SBOM
      --certificate-oidc-issuer https://token.actions.githubusercontent.com
    ```
 
-3. **Back up the control database** (`cdp_control` schema), and the state store if it is PostgreSQL (`cdp_state`). Use `pg_dump -n cdp_control -n cdp_state`.
+3. **Back up the control database** (`cdp_control` schema), and the state store if it is PostgreSQL (`cdp_state`). Use `scripts/backup.sh` ([BACKUP.md](BACKUP.md)); its role needs `BYPASSRLS`, or the platform's row-level security leaves rows out.
 4. **Validate the pipelines.** Run `pipeline-cli validate` with the new version on every registered pipeline: `GET /v1/pipelines/{name}/versions/{v}` returns each document.
 
 ## Upgrade
