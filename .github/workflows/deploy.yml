@@ -64,7 +64,11 @@ jobs:
             sleep 2
           done
           [ "$health" = up ]
-          curl -fsS localhost:9090/api/v1/rules | jq -e '.data.groups | length == 2' >/dev/null
+          # Prometheus loaded every group and every alert in the rules file.
+          groups=$(grep -c '^  - name:' ../monitoring/alerts.yaml)
+          alerts=$(grep -c '^      - alert:' ../monitoring/alerts.yaml)
+          curl -fsS localhost:9090/api/v1/rules | jq -e --argjson g "$groups" --argjson a "$alerts" \
+            '(.data.groups | length == $g) and ([.data.groups[].rules[]] | length == $a)' >/dev/null
           curl -fsS -u "admin:$GRAFANA_ADMIN_PASSWORD" 'localhost:3000/api/search?query=CDP%20pipelines' | jq -e 'length == 1' >/dev/null
       - name: Compose logs
         if: failure()
