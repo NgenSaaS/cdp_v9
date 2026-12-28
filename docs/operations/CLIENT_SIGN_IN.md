@@ -33,7 +33,9 @@ once. `GET` shows the setting and `DELETE` removes it; both changes are audited 
 ## The rules
 
 - **One client.** A token from a client's provider works only in that client's workspace. One
-  issuer and audience pair belongs to one client only (`PLAT-IDP-002`, 409).
+  issuer and audience pair belongs to one client only (`PLAT-IDP-002`, 409), and a client's issuer
+  is never the platform's own (`PLAT-IDP-001`); to limit the platform's own people to some clients,
+  use `CDP_OIDC_CUSTOMERS_CLAIM` instead.
 - **Roles.** The client's groups map to viewer, operator or engineer. A provider can never grant
   admin, and a person with no mapped group gets 403. Without a `role_map`, the claim's values are
   read as role names, still at most engineer.

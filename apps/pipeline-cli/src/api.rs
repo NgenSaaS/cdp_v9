@@ -2020,9 +2020,15 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
             }
         }
     }
-    // A token from a client's own provider (E37-4).
-    if let Some(issuer) = claimed {
-        for idp in client_idps(state, &issuer).await? {
+    // A token from a client's own provider (E37-4). A client's issuer is never the platform's,
+    // so a token the platform's provider refused stays refused.
+    if let Some(issuer) = claimed.filter(|i| state.oidc.as_ref().is_none_or(|o| o.issuer() != i)) {
+        // When the clients' providers cannot be read, the token is simply not one we know.
+        let idps = client_idps(state, &issuer).await.unwrap_or_else(|error| {
+            eprintln!("warning: clients' identity providers cannot be read: {error}");
+            Vec::new()
+        });
+        for idp in idps {
             let token = presented.clone();
             let (oidc, identity) = (idp.oidc.clone(), idp.identity.clone());
             let checked = blocking(move || {
@@ -3534,6 +3540,18 @@ async fn put_client_identity(
 ) -> ApiResult {
     let document = body_json(&body, "PLAT-IDP-001")?;
     let identity = control::client_identity::ClientIdentity::parse(&id, &document)?;
+    if state
+        .oidc
+        .as_ref()
+        .is_some_and(|o| o.issuer() == identity.issuer)
+    {
+        return Err(Diagnostic::invalid(
+            "issuer",
+            "this is the platform's own sign-in; a client's provider is another issuer (to limit the platform's people to clients, use CDP_OIDC_CUSTOMERS_CLAIM)",
+        )
+        .with_code("PLAT-IDP-001")
+        .into());
+    }
     let config = crate::auth::OidcConfig::for_client(&identity);
     blocking(move || Oidc::discover(config).map(|_| ()).map_err(ApiError::from)).await?;
     let me = principal.subject;
