@@ -4671,6 +4671,7 @@ checksum = "0f27695f286b461da077b8c2f72f47feaa04ce3c3f9c0976257410e90e21208a"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.2",
+ "bitvec",
  "btoi",
  "byteorder",
  "bytes",
@@ -4687,6 +4688,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "uuid",
+ "zstd 0.13.6",
 ]
 
 [[package]]

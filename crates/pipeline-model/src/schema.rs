@@ -239,6 +239,29 @@ fn cdc_source() -> Value {
     ]), "required": ["url", "table", "slot", "publication"] })
 }
 
+fn mysql_cdc_source() -> Value {
+    json!({ "type": "object", "properties": props(&[
+        ("url", secret("Connection URL (an account with REPLICATION SLAVE and REPLICATION CLIENT).")),
+        ("table", text("Table to follow: database.table.")),
+        ("server_id", number("Replica server id for the log reader, unique on the server (default derived from the table).")),
+        ("max_changes", number("Read at least this many changes, then stop at the next transaction boundary (default 10,000).")),
+        ("batch_size", number("Changes per batch (default 8192).")),
+        ("tls_ca_file", text("CA certificate for the server's TLS certificate.")),
+    ]), "required": ["url", "table"] })
+}
+
+fn sqlserver_cdc_source() -> Value {
+    json!({ "type": "object", "properties": props(&[
+        ("url", secret("Connection string.")),
+        ("database", text("Database, when the connection string names none.")),
+        ("table", text("Table to follow: schema.table (default schema dbo).")),
+        ("capture_instance", text("Capture instance (default schema_table).")),
+        ("create", json!({ "type": "boolean", "description": "Enable capture for the database and table when it is off (default true)." })),
+        ("max_changes", number("Read at least this many changes, then stop at the next commit (default 10,000).")),
+        ("batch_size", number("Changes per batch (default 8192).")),
+    ]), "required": ["url", "table"] })
+}
+
 fn sources() -> Map<String, Value> {
     let [on_malformed, quarantine] = malformed();
     let csv = file_source(&[
@@ -335,6 +358,8 @@ fn sources() -> Map<String, Value> {
     out.insert("sftp".into(), sftp);
     out.insert("api".into(), api_source());
     out.insert("postgresql_cdc".into(), cdc_source());
+    out.insert("mysql_cdc".into(), mysql_cdc_source());
+    out.insert("sqlserver_cdc".into(), sqlserver_cdc_source());
     out.insert("nats".into(), nats_source());
     out.insert("kafka".into(), kafka_source());
     out

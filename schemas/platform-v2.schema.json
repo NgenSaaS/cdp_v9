@@ -1759,6 +1759,58 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "mysql_cdc"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Changes per batch (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "max_changes": {
+                        "description": "Read at least this many changes, then stop at the next transaction boundary (default 10,000).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "server_id": {
+                        "description": "Replica server id for the log reader, unique on the server (default derived from the table).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "table": {
+                        "description": "Table to follow: database.table.",
+                        "type": "string"
+                      },
+                      "tls_ca_file": {
+                        "description": "CA certificate for the server's TLS certificate.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection URL (an account with REPLICATION SLAVE and REPLICATION CLIENT). Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "table"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "nats"
                   }
                 },
@@ -2311,6 +2363,61 @@
                   }
                 }
               }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "sqlserver_cdc"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Changes per batch (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "capture_instance": {
+                        "description": "Capture instance (default schema_table).",
+                        "type": "string"
+                      },
+                      "create": {
+                        "description": "Enable capture for the database and table when it is off (default true).",
+                        "type": "boolean"
+                      },
+                      "database": {
+                        "description": "Database, when the connection string names none.",
+                        "type": "string"
+                      },
+                      "max_changes": {
+                        "description": "Read at least this many changes, then stop at the next commit (default 10,000).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "table": {
+                        "description": "Table to follow: schema.table (default schema dbo).",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Connection string. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "table"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
             }
           ],
           "description": "The source: a connector and its settings.",
@@ -2366,13 +2473,15 @@
                 "json",
                 "kafka",
                 "mysql",
+                "mysql_cdc",
                 "nats",
                 "odbc",
                 "parquet",
                 "postgresql",
                 "postgresql_cdc",
                 "sftp",
-                "sqlserver"
+                "sqlserver",
+                "sqlserver_cdc"
               ]
             },
             "secret": {

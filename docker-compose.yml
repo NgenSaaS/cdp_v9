@@ -193,6 +193,10 @@ services:
   mysql:
     profiles: [it]
     image: mysql:8.4
+    # Column names in the binary log, for the change-data-capture source (E38-2).
+    command: ["--binlog-row-metadata=FULL"]
+    volumes:
+      - ./infra/mysql-init:/docker-entrypoint-initdb.d:ro
     environment:
       MYSQL_ROOT_PASSWORD: platform
       MYSQL_DATABASE: platform_test
@@ -212,6 +216,8 @@ services:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "Platform-Test-1"
       MSSQL_PID: Developer
+      # SQL Server Agent runs the change-data-capture job (E38-2).
+      MSSQL_AGENT_ENABLED: "true"
     ports: ["51433:1433"]
     healthcheck:
       test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]

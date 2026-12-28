@@ -357,7 +357,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn text(value: &My) -> Option<String> {
+pub(crate) fn text(value: &My) -> Option<String> {
     match value {
         My::NULL => None,
         My::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),

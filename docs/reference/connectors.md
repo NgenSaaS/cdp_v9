@@ -153,6 +153,25 @@ Each connector names its conformance tests. Every database connector runs the sh
   - `apps/pipeline-cli/tests/contract.rs::contract_mysql`
   - `apps/pipeline-cli/tests/mysql.rs::mysql_types_incremental_upsert_and_replace`
 
+## `mysql_cdc`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | one table per pipeline; inserts, updates and deletes as rows with _op; starts at the end of the log, no initial snapshot |
+| cdc | yes | ordering=commit order | needs binlog_format=ROW, binlog_row_image=FULL and binlog_row_metadata=FULL; a changed column list ends the run before that transaction |
+| write | no | — | a source only |
+
+- **Configuration schema:** `mysql_cdc/v1`; secret references: `url`.
+- **State:** the log position is the checkpoint, saved after the sink commit; a crash in between re-delivers, which a keyed sink applies idempotently.
+- **Retries:** caller-managed; a read whose checkpoint was not saved is delivered again.
+- **Limitations:**
+  - an account with REPLICATION SLAVE and REPLICATION CLIENT
+  - a purged log file at the checkpoint stops the run (PLAT-CDC-003)
+  - compressed transactions and partial JSON updates are refused
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/cdc_mysql_sqlserver.rs::mysql_changes_are_replicated_in_commit_order`
+  - `crates/connectors/src/change_rows.rs::transactions_stay_whole_and_stop_once_enough_is_read`
+
 ## `nats`
 
 | Capability | Supported | Parameters | Limitations |
@@ -290,3 +309,21 @@ Each connector names its conformance tests. Every database connector runs the sh
 - **Conformance tests:**
   - `apps/pipeline-cli/tests/contract.rs::contract_sqlserver`
   - `apps/pipeline-cli/tests/sqlserver.rs::sqlserver_types_incremental_upsert_and_replace`
+
+## `sqlserver_cdc`
+
+| Capability | Supported | Parameters | Limitations |
+| --- | --- | --- | --- |
+| read | yes | — | one table per pipeline; inserts, updates and deletes as rows with _op; reads what the capture holds, no initial snapshot |
+| cdc | yes | ordering=commit order | reads SQL Server change tables (sys.sp_cdc_enable_table, run by SQL Server Agent); the captured column list is fixed when capture is enabled |
+| write | no | — | a source only |
+
+- **Configuration schema:** `sqlserver_cdc/v1`; secret references: `url`.
+- **State:** the LSN is the checkpoint, saved after the sink commit; a crash in between re-delivers, which a keyed sink applies idempotently.
+- **Retries:** caller-managed; a read whose checkpoint was not saved is delivered again.
+- **Limitations:**
+  - needs SQL Server Agent and capture enabled for the database and the table
+  - changes removed by the capture cleanup before a run stop it (PLAT-CDC-003)
+- **Conformance tests:**
+  - `apps/pipeline-cli/tests/cdc_mysql_sqlserver.rs::sqlserver_changes_are_replicated_in_commit_order`
+  - `crates/connectors/src/change_rows.rs::transactions_stay_whole_and_stop_once_enough_is_read`

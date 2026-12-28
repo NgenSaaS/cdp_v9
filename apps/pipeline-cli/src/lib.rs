@@ -528,7 +528,14 @@ impl Default for RunOptions {
 /// committed cursor.
 pub(crate) fn resume(pipeline: &mut Pipeline, previous: Option<&state::store::StoredCheckpoint>) {
     let position = previous.and_then(|c| c.position.clone());
-    if ["postgresql_cdc", "nats", "kafka"].contains(&pipeline.spec.source.connector.as_str())
+    if [
+        "postgresql_cdc",
+        "mysql_cdc",
+        "sqlserver_cdc",
+        "nats",
+        "kafka",
+    ]
+    .contains(&pipeline.spec.source.connector.as_str())
         && let (Some(position), Some(config)) =
             (&position, pipeline.spec.source.config.as_object_mut())
     {
@@ -876,6 +883,20 @@ pub(crate) fn with_storage_secrets(
 
 /// A Delta Lake table as a source (E19-1): the log names the files, the Parquet reader reads
 /// them. A table in object storage has its data files downloaded for the run.
+/// Opens a change-data-capture source: `PostgreSQL` (E11-2), `MySQL` or SQL Server (E38-2).
+fn open_change_log(source: &pipeline_model::Endpoint) -> Result<SourceReader, Diagnostic> {
+    let url = config_string(source, "url")?;
+    let config = &source.config;
+    match source.connector.as_str() {
+        "mysql_cdc" => connectors::mysql_cdc::MySqlCdcReader::open(&url, config)
+            .map(|reader| SourceReader::MySqlCdc(Box::new(reader))),
+        "sqlserver_cdc" => connectors::sqlserver_cdc::SqlServerCdcReader::open(&url, config)
+            .map(|reader| SourceReader::SqlServerCdc(Box::new(reader))),
+        _ => connectors::pg::cdc::CdcReader::open(&url, config)
+            .map(|reader| SourceReader::Cdc(Box::new(reader))),
+    }
+}
+
 /// Reads an Iceberg table, at a snapshot or a time when asked (E38-1).
 #[cfg(feature = "iceberg")]
 fn open_iceberg(
@@ -996,6 +1017,8 @@ pub enum SourceReader {
     Iceberg(Box<connectors::formats::ParquetReader>),
     Postgres(Box<connectors::pg::PostgresReader>),
     Cdc(Box<connectors::pg::cdc::CdcReader>),
+    MySqlCdc(Box<connectors::mysql_cdc::MySqlCdcReader>),
+    SqlServerCdc(Box<connectors::sqlserver_cdc::SqlServerCdcReader>),
     #[cfg(feature = "nats")]
     Nats(Box<connectors::nats_io::NatsReader>),
     #[cfg(feature = "kafka")]
@@ -1023,10 +1046,7 @@ impl SourceReader {
                 connectors::pg::PostgresReader::open(config_string(source, "url")?, config)
                     .map(|reader| Self::Postgres(Box::new(reader)))
             }
-            "postgresql_cdc" => {
-                connectors::pg::cdc::CdcReader::open(&config_string(source, "url")?, config)
-                    .map(|reader| Self::Cdc(Box::new(reader)))
-            }
+            "postgresql_cdc" | "mysql_cdc" | "sqlserver_cdc" => open_change_log(source),
             "nats" => {
                 #[cfg(feature = "nats")]
                 {
@@ -1127,6 +1147,8 @@ impl SourceReader {
             Self::Odbc(reader) => reader.cursor(),
             Self::Api(feed) => feed.staged.cursor.clone(),
             Self::Cdc(reader) => reader.cursor(),
+            Self::MySqlCdc(reader) => reader.cursor(),
+            Self::SqlServerCdc(reader) => reader.cursor(),
             #[cfg(feature = "nats")]
             Self::Nats(reader) => reader.cursor(),
             #[cfg(feature = "kafka")]
@@ -1209,6 +1231,14 @@ impl SourceReader {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
             },
+            Self::MySqlCdc(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
+            Self::SqlServerCdc(reader) => ReadStats {
+                records_read: reader.rows_read(),
+                ..ReadStats::default()
+            },
             #[cfg(feature = "nats")]
             Self::Nats(reader) => ReadStats {
                 records_read: reader.rows_read(),
@@ -1249,6 +1279,8 @@ impl Iterator for SourceReader {
             Self::Api(api) => api.feed.next(),
             Self::Postgres(reader) => reader.next(),
             Self::Cdc(reader) => reader.next(),
+            Self::MySqlCdc(reader) => reader.next(),
+            Self::SqlServerCdc(reader) => reader.next(),
             #[cfg(feature = "nats")]
             Self::Nats(reader) => reader.next(),
             #[cfg(feature = "kafka")]
