@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 270] = [
+pub const ROUTES: [Route; 273] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -137,6 +137,10 @@ pub const ROUTES: [Route; 270] = [
     ),
     // Customer accounts (E36-1): platform level, admin only.
     route("get", "/v1/accounts", Permission::Accounts, None),
+    // Usage metering per client (E38-4).
+    route("get", "/v1/usage", Permission::Read, None),
+    route("get", "/v1/usage/clients", Permission::Accounts, None),
+    route("get", "/v1/usage/export", Permission::Accounts, None),
     // The machines that run every client's pipelines, and the installation's settings (E36-27).
     route("get", "/v1/fleet", Permission::Accounts, None),
     route("get", "/v1/platform/settings", Permission::Accounts, None),
@@ -1774,6 +1778,9 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/secrets", get(list_secrets))
         .route("/v1/secrets/{name}", put(put_secret).delete(delete_secret))
         .route("/v1/accounts", get(list_accounts).post(create_account))
+        .route("/v1/usage", get(usage))
+        .route("/v1/usage/clients", get(usage_clients))
+        .route("/v1/usage/export", get(usage_export))
         .route("/v1/fleet", get(fleet))
         .route("/v1/platform/settings", get(platform_settings))
         .route("/v1/convert", post(convert_files))
@@ -3605,6 +3612,80 @@ async fn delete_client_identity(State(state): State<Shared>, Path(id): Path<Stri
         ok(json!({ "removed": removed })),
         format!("{id}: own sign-in removed"),
     ))
+}
+
+#[derive(serde::Deserialize)]
+struct UsageParams {
+    workspace: Option<String>,
+    /// First day, `YYYY-MM-DD` (default: 29 days before `to`).
+    from: Option<String>,
+    /// Last day (default: today, UTC).
+    to: Option<String>,
+}
+
+/// The days asked for, as dates.
+fn usage_range(params: &UsageParams) -> Result<(chrono::NaiveDate, chrono::NaiveDate), Diagnostic> {
+    let parse = |text: &str| {
+        chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| {
+            Diagnostic::invalid("range", format!("{text} is not a day like 2026-12-01"))
+                .with_code("PLAT-USAGE-001")
+        })
+    };
+    let to = params
+        .to
+        .as_deref()
+        .map_or_else(|| Ok(chrono::Utc::now().date_naive()), parse)?;
+    let from = params
+        .from
+        .as_deref()
+        .map_or_else(|| Ok(to - chrono::Duration::days(29)), parse)?;
+    Ok((from, to))
+}
+
+/// One client's usage by day (E38-4): its own workspace for a client's people.
+async fn usage(State(state): State<Shared>, Query(params): Query<UsageParams>) -> ApiResult {
+    let (from, to) = usage_range(&params)?;
+    let ws = workspace(params.workspace);
+    let days = with_control(&state, move |c| c.usage(Some(&ws), from, to)).await?;
+    Ok(ok(json!({
+        "from": from.to_string(),
+        "to": to.to_string(),
+        "days": days.iter().map(control::usage::Day::view).collect::<Vec<_>>(),
+    })))
+}
+
+/// Every client's usage by day (platform administrators).
+async fn usage_clients(
+    State(state): State<Shared>,
+    Query(params): Query<UsageParams>,
+) -> ApiResult {
+    let (from, to) = usage_range(&params)?;
+    let days = with_control(&state, move |c| c.usage(None, from, to)).await?;
+    Ok(ok(json!({
+        "from": from.to_string(),
+        "to": to.to_string(),
+        "days": days.iter().map(control::usage::Day::view).collect::<Vec<_>>(),
+    })))
+}
+
+/// The billing export: every client's usage by day as CSV (platform administrators).
+async fn usage_export(
+    State(state): State<Shared>,
+    Query(params): Query<UsageParams>,
+) -> Result<Response, ApiError> {
+    let (from, to) = usage_range(&params)?;
+    let days = with_control(&state, move |c| c.usage(None, from, to)).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"usage-{from}-{to}.csv\""),
+            ),
+        ],
+        control::usage::csv(&days),
+    )
+        .into_response())
 }
 
 async fn suspend_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {

@@ -353,7 +353,7 @@ const CLIENT_NAV = [
   ['CONNECT', [['connections', 'Connections and secrets', 'viewer']]],
   ['BUILD', [['pipelines', 'Pipelines', 'viewer'], ['jobs', 'Jobs', 'viewer'], ['builder', 'Pipeline builder', 'engineer'], ['migration', 'Move many tables', 'engineer']]],
   ['OPERATE', [['runs', 'Runs', 'viewer'], ['runtime', 'Where it runs', 'viewer'], ['quality', 'Data quality', 'viewer']]],
-  ['GOVERN', [['governance', 'Approvals and requests', 'viewer'], ['access', 'Team and API keys', 'viewer'], ['appearance', 'Appearance', 'viewer']]],
+  ['GOVERN', [['governance', 'Approvals and requests', 'viewer'], ['access', 'Team and API keys', 'viewer'], ['usage', 'Usage', 'viewer'], ['appearance', 'Appearance', 'viewer']]],
 ];
 const ADMIN_NAV = [['PLATFORM', [['clients', 'Clients', 'admin'], ['fleet', 'Workers and agents', 'admin'], ['platform', 'Platform settings', 'admin'], ['look', 'Appearance', 'admin']]]];
 const LABELS = Object.fromEntries(CLIENT_NAV.concat(ADMIN_NAV).flatMap(([, items]) => items.map(([r, l]) => [r, l])));
@@ -1547,6 +1547,22 @@ async function datasetScreen(id) {
 // PLATFORM ADMIN
 // ================================================================================================
 
+// What the client's runs did each day (E38-4), from the platform's daily usage records.
+async function usageScreen() {
+  const u = await get(ws('/v1/usage'));
+  const days = u.days || [];
+  const sum = (k) => days.reduce((a, d) => a + (d[k] || 0), 0);
+  const most = Math.max(1, ...days.map((d) => d.rows_written || 0));
+  const bar = (d) => h('div', { title: n(d.rows_written) + ' rows written', style: 'height:8px;min-width:1px;background:var(--brand);width:' + Math.round(100 * (d.rows_written || 0) / most) + '%' });
+  const hours = (s) => (s / 3600).toFixed(s >= 36000 ? 0 : 1) + ' h';
+  view.replaceChildren(
+    page('Usage', 'What your runs did each day, ' + u.from + ' to ' + u.to + ' (UTC). A run counts on the day it finished; today fills in as runs finish.'),
+    h('div', { class: 'g4' }, kpi('Runs', n(sum('runs')), sum('failed') ? sum('failed') + ' failed' : 'none failed', sum('failed') ? 'warn' : 'ok'),
+      kpi('Rows read', n(sum('rows_read'))), kpi('Rows written', n(sum('rows_written'))), kpi('Run time', hours(sum('run_seconds')))),
+    card('By day', days.length ? table(['Day', 'Runs', 'Failed', 'Rows read', 'Rows written', 'Run time', ''],
+      days.slice().reverse().map((d) => [d.day, n(d.runs), n(d.failed), n(d.rows_read), n(d.rows_written), hours(d.run_seconds), bar(d)])) : note('No runs finished in these days.')));
+}
+
 // A client's own company sign-in (E37-4, E37-11): its provider, audience, groups and the claim that
 // names a person. Saving reaches the provider first, so a wrong issuer is refused at once.
 async function signInSetup(a, box) {
@@ -1602,6 +1618,7 @@ async function clientsScreen() {
   };
   view.replaceChildren(
     page('Clients', 'Each client has its own workspace, connections, secrets, keys and limits. Nothing is shared between them.',
+      button('Export usage (CSV)', async () => { const r = await call('GET', '/v1/usage/export', null, true); download('usage.csv', await r.text()); }, { out }),
       button('Create client', async () => { createBox.replaceChildren(card('New client', h('div', { class: 'row' }, field('Id', id, 'lower-case letters, digits, - or _'), field('Name', name), h('div', { style: 'flex:0 0 auto' }, create)))); id.focus(); }, { primary: true })),
     createBox, out,
     h('div', { class: 'g4' }, kpi('Active clients', n(active.length)), kpi('Pipelines (all)', n(sum('pipelines'))), kpi('Runs, last 24 h (all)', n(sum('runs_24h')), sum('failed_24h') ? sum('failed_24h') + ' failed' : 'none failed', sum('failed_24h') ? 'warn' : 'ok'),
@@ -1810,6 +1827,7 @@ async function route() {
     else if (top === 'platform') await platformScreen();
     else if (top === 'look') await appearanceScreen('default');
     else if (top === 'appearance') await appearanceScreen(WORKSPACE);
+    else if (top === 'usage') await usageScreen();
     else view.replaceChildren(page('Not found'), note('There is no page at this address.'), h('a', { href: '#/overview' }, 'Go to the Overview'));
     window.scrollTo(0, 0);
   } catch (error) {

@@ -140,6 +140,9 @@ GET /v1/subject-requests
 GET /v1/tracking-plan
 GET /v1/traits
 GET /v1/traits/{name}
+GET /v1/usage
+GET /v1/usage/clients
+GET /v1/usage/export
 GET /v1/vector-writer
 GET /v1/write-keys
 POST /console/oidc/token

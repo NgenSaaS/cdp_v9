@@ -409,6 +409,28 @@ pub(crate) fn evidence_artifacts(directory: &std::path::Path) -> Vec<Artifact> {
     .collect()
 }
 
+/// Records today's and yesterday's usage per client (E38-4), at most once a minute: a day is
+/// complete once the next has begun, and recording it again changes nothing.
+fn meter_usage(control: &mut control::Control) {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let due = LAST.lock().is_ok_and(|mut last| {
+        let due = last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+        if due {
+            *last = Some(std::time::Instant::now());
+        }
+        due
+    });
+    if !due {
+        return;
+    }
+    let today = Utc::now().date_naive();
+    for day in [today.pred_opt().unwrap_or(today), today] {
+        if let Err(error) = control.meter_usage(day) {
+            eprintln!("warning: could not record usage for {day}: {error}");
+        }
+    }
+}
+
 /// Sends the activity digests that are due (E17-7). A digest counts as delivered only when the
 /// channel took it, so a failed send is tried again on the next pass.
 fn deliver_activity(control: &mut control::Control) {
@@ -675,6 +697,7 @@ pub fn run_scheduler(db: &ControlDb, interval: Duration, once: bool) -> Result<u
         if let Err(error) = control.prune_rate_buckets() {
             eprintln!("warning: could not prune rate buckets: {error}");
         }
+        meter_usage(&mut control);
         run_privacy_jobs(&mut control);
         deliver_activity(&mut control);
         match control.recover_exports() {
