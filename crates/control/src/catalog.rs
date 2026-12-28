@@ -67,6 +67,9 @@ pub struct DatasetFacts {
     /// Outputs: column lineage, when the steps allow it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<Vec<ColumnFacts>>,
+    /// Outputs: nulls written per column, for anomaly detection (E38-5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nulls: Option<BTreeMap<String, u64>>,
 }
 
 impl DatasetFacts {
@@ -321,12 +324,16 @@ pub(crate) fn record(
             let id = upsert(tx, s, facts)?;
             ids.insert(facts.id(), id);
             let rows = facts.rows.map(|r| i64::try_from(r).unwrap_or(i64::MAX));
+            let nulls = facts
+                .nulls
+                .as_ref()
+                .and_then(|n| serde_json::to_value(n).ok());
             tx.execute(
                 &format!(
-                    "INSERT INTO {s}.dataset_runs (dataset_id, job_id, pipeline, role, rows)
-                     VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING"
+                    "INSERT INTO {s}.dataset_runs (dataset_id, job_id, pipeline, role, rows, nulls)
+                     VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING"
                 ),
-                &[&id, &job, &pipeline, &role, &rows],
+                &[&id, &job, &pipeline, &role, &rows, &nulls],
             )
             .map_err(|e| db_error("catalog", &e))?;
         }

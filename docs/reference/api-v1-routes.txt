@@ -99,6 +99,7 @@ GET /v1/pipelines/{name}/portable
 GET /v1/pipelines/{name}/versions/{version}
 GET /v1/platform/settings
 GET /v1/privacy-report
+GET /v1/quality/anomalies
 GET /v1/quality/custom-rules
 GET /v1/quality/failed
 GET /v1/quality/profile
@@ -209,6 +210,7 @@ POST /v1/pipelines/{name}/resume
 POST /v1/pipelines/{name}/runs
 POST /v1/pipelines/{name}/sealed
 POST /v1/plan
+POST /v1/quality/anomalies/{id}/ack
 POST /v1/quality/failed/reprocess
 POST /v1/quality/failed/{id}/dismiss
 POST /v1/quality/profile/snapshot

@@ -409,6 +409,8 @@ impl Control {
                     }
                     if let Some(lineage) = lineage {
                         crate::catalog::record(&mut tx, &s, job.id, &job.pipeline, lineage)?;
+                        // What the run wrote, against each dataset's history (E38-5).
+                        crate::anomalies::check_job(&mut tx, &s, job.id, &job.pipeline)?;
                     }
                 }
                 changed

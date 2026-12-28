@@ -31,6 +31,7 @@ pub mod accounts;
 pub mod activity;
 pub mod activity_delivery;
 pub mod agents;
+pub mod anomalies;
 pub mod appearance;
 pub mod archive;
 pub mod audience_delivery;
@@ -1822,6 +1823,28 @@ CREATE TABLE {s}.usage_daily (
     metered_at timestamptz NOT NULL,
     PRIMARY KEY (workspace, day)
 );
+",
+    // Data-quality anomalies (E38-5): nulls per column with each dataset run, and what was unusual.
+    "
+ALTER TABLE {s}.dataset_runs ADD COLUMN nulls jsonb;
+CREATE TABLE {s}.anomalies (
+    id bigserial PRIMARY KEY,
+    workspace text NOT NULL,
+    dataset_id bigint NOT NULL REFERENCES {s}.datasets (id) ON DELETE CASCADE,
+    job_id bigint,
+    pipeline text NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('volume', 'nulls', 'late')),
+    column_name text,
+    value double precision NOT NULL,
+    expected_low double precision NOT NULL,
+    expected_high double precision NOT NULL,
+    message text NOT NULL,
+    found_at timestamptz NOT NULL DEFAULT now(),
+    acknowledged_by text,
+    acknowledged_at timestamptz
+);
+CREATE INDEX anomalies_recent ON {s}.anomalies (workspace, found_at DESC);
+CREATE UNIQUE INDEX anomalies_once ON {s}.anomalies (dataset_id, kind, coalesce(column_name, ''), coalesce(job_id, 0));
 ",
 ];
 

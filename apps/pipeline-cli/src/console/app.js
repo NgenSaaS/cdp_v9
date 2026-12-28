@@ -1397,7 +1397,10 @@ function machineForm(out) {
 // --- Data quality ----------------------------------------------------------------------------------
 
 async function qualityScreen() {
-  const [results, failed, changes] = await Promise.all([get(ws('/v1/quality/results?limit=50')), get(ws('/v1/quality/failed?status=open&limit=200')), settle(get(ws('/v1/schema-changes')))]);
+  const [results, failed, changes, unusual] = await Promise.all([get(ws('/v1/quality/results?limit=50')), get(ws('/v1/quality/failed?status=open&limit=200')), settle(get(ws('/v1/schema-changes'))), settle(get(ws('/v1/quality/anomalies?open=true&limit=50')))]);
+  // Learned from each dataset's own runs (E38-5): no rule to write.
+  const KIND = { volume: 'Rows written', nulls: 'Nulls', late: 'Late' };
+  const anomalies = (unusual && unusual.anomalies) || [];
   const done = results.runs.filter((r) => r.state === 'succeeded');
   // The latest run of each pipeline says how clean it is now.
   const latest = {};
@@ -1442,6 +1445,10 @@ async function qualityScreen() {
       card('Source changes', changes && changes.length ? table(['Change', 'Affects', 'Status', ''], changes.map((c) => [c.kind.replace(/_/g, ' ') + ' · ' + c.column + ((c.from || c.to) ? ' (' + (c.from || '') + (c.from && c.to ? ' → ' : '') + (c.to || '') + ')' : ''), c.dataset, pill(c.kind.includes('removed') || c.kind.includes('type') ? 'bad' : 'warn', 'Seen ' + ago(c.seen_at)),
         engineer ? button('Reviewed', async () => { await post('/v1/schema-changes/' + c.id + '/dismiss', ''); route(); }, { small: true, out }) : ''])) : empty('No column changes since the last review.'))),
     samples,
+    card('Unusual runs', anomalies.length ? table(['What', 'Dataset', 'Seen', 'Expected', 'When', ''], anomalies.map((x) => [pill(x.kind === 'late' ? 'warn' : 'bad', KIND[x.kind] || x.kind), x.dataset + (x.column ? ' · ' + x.column : ''),
+      x.kind === 'nulls' ? (Math.round(x.value * 1000) / 10) + '%' : x.kind === 'late' ? (Math.round(x.value * 10) / 10) + ' h' : n(x.value),
+      x.kind === 'nulls' ? 'at most ' + (Math.round(x.expected[1] * 1000) / 10) + '%' : x.kind === 'late' ? 'within ' + (Math.round(x.expected[1] * 10) / 10) + ' h' : n(Math.round(x.expected[0])) + ' to ' + n(Math.round(x.expected[1])),
+      ago(x.found_at), can('operator') ? button('Seen', async () => { await post(ws('/v1/quality/anomalies/' + x.id + '/ack'), ''); route(); }, { small: true, out }) : ''])) : empty('Nothing unusual. Each dataset is compared with its own last runs once it has five.')),
     card('Rules by pipeline', results.rules.length ? table(['Pipeline', 'Rule', 'Passed, latest run', 'Trend', 'Runs'], results.rules.map((x) => [h('b', {}, x.pipeline), x.rule, x.latest == null ? '–' : h('div', { class: 'bar' }, h('span', { class: 'tr' }, h('i', { style: 'width:' + Math.round(x.latest * 100) + '%' })), Math.round(x.latest * 1000) / 10 + '%'),
       pill(x.direction === 'worsening' ? 'bad' : x.direction === 'improving' ? 'ok' : 'mut', x.direction), n(x.runs)]))
       : empty('No pipeline has quality rules yet. ', can('engineer') ? h('a', { href: '#/builder' }, 'Add a quality gate in the builder.') : null)),

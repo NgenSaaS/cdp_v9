@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 273] = [
+pub const ROUTES: [Route; 275] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -1043,6 +1043,14 @@ pub const ROUTES: [Route; 273] = [
         Some("export.download"),
     ),
     route("get", "/v1/quality/results", Permission::Read, None),
+    // Anomalies learned from each dataset's history (E38-5).
+    route("get", "/v1/quality/anomalies", Permission::Read, None),
+    route(
+        "post",
+        "/v1/quality/anomalies/{id}/ack",
+        Permission::Operate,
+        Some("anomaly.ack"),
+    ),
     route("get", "/v1/quality/failed", Permission::Read, None),
     route("get", "/v1/quality/warnings", Permission::Read, None),
     route(
@@ -1338,7 +1346,8 @@ pub fn status_for(diagnostics: &[Diagnostic]) -> StatusCode {
     let first = diagnostics.iter().find(|d| d.is_error());
     match first.map(|d| d.code.as_str()) {
         Some(
-            "PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404" | "PLAT-JOB-404" | "PLAT-MACH-404",
+            "PLAT-CTL-003" | "PLAT-CTL-005" | "PLAT-API-404" | "PLAT-JOB-404" | "PLAT-MACH-404"
+            | "PLAT-ANOM-404",
         ) => StatusCode::NOT_FOUND,
         Some(
             "PLAT-CTL-004" | "PLAT-ACCT-003" | "PLAT-JOB-002" | "PLAT-MACH-002" | "PLAT-IDP-002",
@@ -1779,6 +1788,8 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/secrets/{name}", put(put_secret).delete(delete_secret))
         .route("/v1/accounts", get(list_accounts).post(create_account))
         .route("/v1/usage", get(usage))
+        .route("/v1/quality/anomalies", get(list_anomalies))
+        .route("/v1/quality/anomalies/{id}/ack", post(ack_anomaly))
         .route("/v1/usage/clients", get(usage_clients))
         .route("/v1/usage/export", get(usage_export))
         .route("/v1/fleet", get(fleet))
@@ -3686,6 +3697,43 @@ async fn usage_export(
         control::usage::csv(&days),
     )
         .into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct AnomalyParams {
+    workspace: Option<String>,
+    /// `true`: only those not yet acknowledged.
+    open: Option<bool>,
+    limit: Option<i64>,
+}
+
+/// A client's anomalies, newest first (E38-5).
+async fn list_anomalies(
+    State(state): State<Shared>,
+    Query(params): Query<AnomalyParams>,
+) -> ApiResult {
+    let ws = workspace(params.workspace);
+    let (open, limit) = (params.open.unwrap_or(false), params.limit.unwrap_or(100));
+    let found = with_control(&state, move |c| c.anomalies(&ws, open, limit)).await?;
+    Ok(ok(json!({
+        "anomalies": found.iter().map(control::anomalies::Anomaly::view).collect::<Vec<_>>(),
+    })))
+}
+
+/// Marks an anomaly as seen.
+async fn ack_anomaly(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let ws = workspace(scope.workspace);
+    let by = principal.subject;
+    with_control(&state, move |c| c.acknowledge_anomaly(&ws, id, &by)).await?;
+    Ok(with_detail(
+        ok(json!({ "acknowledged": id })),
+        format!("anomaly {id}"),
+    ))
 }
 
 async fn suspend_account(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult {

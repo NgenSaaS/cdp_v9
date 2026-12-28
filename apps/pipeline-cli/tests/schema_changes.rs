@@ -29,6 +29,7 @@ fn lineage(schema: Vec<Field>) -> RunLineage {
             schema: Some(schema),
             rows: Some(1),
             columns: None,
+            nulls: None,
         }],
     }
 }
