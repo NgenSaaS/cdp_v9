@@ -83,6 +83,38 @@ pub enum TlsUse {
 /// `PLAT-TLS-001` for remote plaintext, `PLAT-TLS-002` for an unreadable CA
 /// file, `PLAT-PG-001` when the server cannot be reached or rejects TLS.
 pub fn connect(url: &str, config: &Value) -> Result<(Client, TlsUse), Diagnostic> {
+    let (pg_config, connector, tls_use) = tls_setup(url, config)?;
+    let client = pg_config.connect(connector).map_err(|e| {
+        db_error(
+            "PLAT-PG-001",
+            &e,
+            "verify the host is reachable, the credentials, and that its certificate is trusted",
+        )
+        .with_path("config.url")
+    })?;
+    Ok((client, tls_use))
+}
+
+/// Asks the server to cancel what a connection is running (E37-7), over a new connection made
+/// under the same TLS policy. Best effort: a query that already finished is not affected.
+pub(crate) fn cancel(token: &postgres::CancelToken, url: &str, config: &Value) {
+    if let Ok((_, connector, _)) = tls_setup(url, config) {
+        let _ = token.cancel_query(connector);
+    }
+}
+
+/// The parsed URL and the TLS connector of the policy below.
+fn tls_setup(
+    url: &str,
+    config: &Value,
+) -> Result<
+    (
+        postgres::Config,
+        postgres_native_tls::MakeTlsConnector,
+        TlsUse,
+    ),
+    Diagnostic,
+> {
     // libpq's verify modes are what `require` means here: always verified.
     let normalized = url
         .replace("sslmode=verify-full", "sslmode=require")
@@ -151,13 +183,11 @@ pub fn connect(url: &str, config: &Value) -> Result<(Client, TlsUse), Diagnostic
             "check the TLS configuration",
         )
     })?;
-    let client = pg_config
-        .connect(postgres_native_tls::MakeTlsConnector::new(connector))
-        .map_err(|e| {
-            db_error("PLAT-PG-001", &e, "verify the host is reachable, the credentials, and that its certificate is trusted")
-                .with_path("config.url")
-        })?;
-    Ok((client, tls_use))
+    Ok((
+        pg_config,
+        postgres_native_tls::MakeTlsConnector::new(connector),
+        tls_use,
+    ))
 }
 
 /// A table resolved through `regclass`, with its SQL-quoted name.

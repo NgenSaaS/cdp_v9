@@ -486,6 +486,11 @@ fn log_outcome(
 pub fn run_yaml_with(input: &str, options: &RunOptions) -> Result<RunReport, Vec<Diagnostic>> {
     // Every secret this run resolves on this thread is held to its customer (E37-3).
     let _scope = crate::secret_scope::enter(options.workspace.as_deref());
+    // A source still waiting for its first rows stops too when the run does (E37-7).
+    let _cancel = options
+        .stop
+        .as_ref()
+        .map(|stop| platform_core::cancel::enter(stop.flag()));
     let run_id = run_id();
     let start_ns = crate::telemetry::now_ns();
     let mut evidence = Evidence {

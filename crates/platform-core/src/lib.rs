@@ -1,4 +1,6 @@
 //! Stable, vendor-neutral primitives shared by every platform boundary.
+pub mod cancel;
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;

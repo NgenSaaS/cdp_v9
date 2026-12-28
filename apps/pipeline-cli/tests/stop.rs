@@ -252,3 +252,162 @@ fn workers_stop_runs_that_are_cancelled_or_too_long() {
     drop_schema(&url, &schema);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A run stopped while its source query has not yet returned a row stops at once, and the query
+/// is cancelled on the server (E37-7).
+#[test]
+fn a_stop_cancels_a_source_query_that_is_still_working() {
+    let Some(url) = database() else {
+        return;
+    };
+    let dir = scratch("waiting");
+    let tag = format!("cdp_stop_probe_{}", std::process::id());
+    let yaml = format!(
+        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: waiting }}\nspec:\n  lifecycle: scheduled\n  schedule: {{ cron: '0 2 * * *' }}\n  source: {{ connector: postgresql, config: {{ url: 'secret://env/CDP_IT_PG_URL', query: \"SELECT 1 AS id, '{tag}' AS tag FROM pg_sleep(60)\" }} }}\n  sink: {{ connector: csv, config: {{ path: '{}' }} }}\n",
+        dir.join("waiting.out.csv").display()
+    );
+    let stop = StopSignal::default();
+    let stopper = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            stop.stop(STOPPED, "cancelled in a test");
+        })
+    };
+    let started = Instant::now();
+    let errors = run_yaml_with(
+        &yaml,
+        &RunOptions {
+            stop: Some(stop),
+            ..options(&dir)
+        },
+    )
+    .expect_err("a stopped run fails");
+    stopper.join().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "stopped while the query slept: {:?}",
+        started.elapsed()
+    );
+    assert!(errors.iter().any(|e| e.code == STOPPED), "{errors:?}");
+    assert!(!dir.join("waiting.out.csv").exists());
+    // The server no longer runs the query.
+    let mut client = connectors::pg::connect(&url, &serde_json::Value::Null)
+        .unwrap()
+        .0;
+    let waited = Instant::now();
+    loop {
+        let running: i64 = client
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()",
+                &[&format!("%{tag}%")],
+            )
+            .unwrap()
+            .get(0);
+        if running == 0 {
+            break;
+        }
+        assert!(
+            waited.elapsed() < Duration::from_secs(10),
+            "the query still runs on the server"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A service from `docker compose --profile it`, or `None` (an error under `CDP_IT_REQUIRE_ALL`).
+fn service(name: &str) -> Option<String> {
+    let url = std::env::var(name).ok().filter(|u| !u.is_empty());
+    if url.is_none() {
+        assert!(
+            std::env::var("CDP_IT_REQUIRE_ALL").as_deref() != Ok("1"),
+            "{name} is required"
+        );
+        eprintln!("skipping: {name} is not set");
+    }
+    url
+}
+
+/// Runs `source` with a stop after two seconds; returns how long the run took.
+fn stopped_while_reading(dir: &Path, source: &str) -> Duration {
+    let yaml = format!(
+        "apiVersion: platform/v2\nkind: Pipeline\nmetadata: {{ name: waiting }}\nspec:\n  lifecycle: scheduled\n  schedule: {{ cron: '0 2 * * *' }}\n  source: {source}\n  sink: {{ connector: csv, config: {{ path: '{}' }} }}\n",
+        dir.join("waiting.out.csv").display()
+    );
+    let stop = StopSignal::default();
+    let stopper = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            stop.stop(STOPPED, "cancelled in a test");
+        })
+    };
+    let started = Instant::now();
+    let errors = run_yaml_with(
+        &yaml,
+        &RunOptions {
+            stop: Some(stop),
+            ..options(dir)
+        },
+    )
+    .expect_err("a stopped run fails");
+    stopper.join().unwrap();
+    assert!(errors.iter().any(|e| e.code == STOPPED), "{errors:?}");
+    assert!(!dir.join("waiting.out.csv").exists());
+    started.elapsed()
+}
+
+/// `MySQL`: the reader stops, and `KILL QUERY` ends the sleeping query on the server (E37-7).
+#[test]
+fn a_stop_kills_a_mysql_query_that_is_still_working() {
+    use mysql::prelude::Queryable;
+    let Some(url) = service("CDP_IT_MYSQL_URL") else {
+        return;
+    };
+    let dir = scratch("waiting-mysql");
+    let tag = format!("cdp_stop_probe_{}", std::process::id());
+    let took = stopped_while_reading(
+        &dir,
+        &format!(
+            "{{ connector: mysql, config: {{ url: 'secret://env/CDP_IT_MYSQL_URL', query: \"SELECT 1 AS id, '{tag}' AS tag FROM (SELECT SLEEP(60) AS s) AS w\" }} }}"
+        ),
+    );
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    let mut admin = connectors::mysql_io::connect(&url, &serde_json::Value::Null).unwrap();
+    let waited = Instant::now();
+    loop {
+        let running: Vec<u64> = admin
+            .exec(
+                "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE ? AND ID <> CONNECTION_ID()",
+                (format!("%{tag}%"),),
+            )
+            .unwrap();
+        if running.is_empty() {
+            break;
+        }
+        assert!(
+            waited.elapsed() < Duration::from_secs(10),
+            "the query still runs on the server"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// SQL Server: the reader stops and drops its query and its connection (E37-7).
+#[test]
+fn a_stop_ends_a_sql_server_read_that_is_still_working() {
+    if service("CDP_IT_MSSQL_URL").is_none() {
+        return;
+    }
+    let dir = scratch("waiting-mssql");
+    // Counts a four-way cross join of the catalog (about 10^13 rows): no row comes back for a
+    // long time. CI found a three-way one counted in under two seconds.
+    let took = stopped_while_reading(
+        &dir,
+        "{ connector: sqlserver, config: { url: 'secret://env/CDP_IT_MSSQL_URL', query: \"SELECT COUNT_BIG(*) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c CROSS JOIN sys.all_objects d\" } }",
+    );
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

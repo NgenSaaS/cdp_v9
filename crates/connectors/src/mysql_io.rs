@@ -492,6 +492,11 @@ pub struct MySqlReader {
     receiver: Receiver<Result<RecordBatch, Diagnostic>>,
     worker: Option<std::thread::JoinHandle<()>>,
     shared: Arc<Mutex<Shared>>,
+    /// To stop the query on the server when the run stops (E37-7): `KILL QUERY` from another
+    /// connection made the same way.
+    url: String,
+    config: Value,
+    connection_id: u32,
 }
 
 fn invalid(path: &str, message: impl Into<String>) -> Diagnostic {
@@ -685,6 +690,7 @@ impl MySqlReader {
         let cursor_column = incremental_clause(config, &mut sql, &mut params)?;
         let (sender, receiver) = sync_channel(crate::files::in_flight(config));
         let shared = Arc::new(Mutex::new(Shared::default()));
+        let connection_id = conn.connection_id();
         let worker = {
             let shared = shared.clone();
             std::thread::spawn(move || {
@@ -706,6 +712,9 @@ impl MySqlReader {
             receiver,
             worker: Some(worker),
             shared,
+            url: url.to_owned(),
+            config: config.clone(),
+            connection_id,
         })
     }
 
@@ -724,8 +733,17 @@ impl MySqlReader {
 impl Iterator for MySqlReader {
     type Item = Result<RecordBatch, Diagnostic>;
     fn next(&mut self) -> Option<Self::Item> {
-        if let Ok(item) = self.receiver.recv() {
-            return Some(item);
+        match platform_core::cancel::recv(&self.receiver) {
+            Ok(item) => return Some(item),
+            Err(platform_core::cancel::Waited::Stopped) => {
+                // The run stopped: stop the query on the server as well (E37-7). Best effort.
+                if let Ok(mut other) = connect(&self.url, &self.config) {
+                    let _ = other.query_drop(format!("KILL QUERY {}", self.connection_id));
+                }
+                self.worker = None;
+                return Some(Err(platform_core::cancel::stopped("mysql source")));
+            }
+            Err(platform_core::cancel::Waited::Done) => {}
         }
         let worker = self.worker.take()?;
         worker.join().err().map(|_| {

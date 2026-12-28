@@ -57,7 +57,7 @@ Runs already in progress finish writing their data. Their workers retry the comp
 - It ends `cancelled`, with who asked in its error and in `stop_requested_by`. It is not retried.
 - A queued run is cancelled at once, as before. A finished run cannot be cancelled (`PLAT-CTL-004`, 409).
 - Cancelling a job run stops the pipelines of it that are going in the same way.
-- A read still waiting for its first rows (a long source query) stops when it returns them. If that takes too long, stop the worker process: the lease lapses and the run is cancelled, not requeued.
+- A PostgreSQL, MySQL or SQL Server source still working on its first rows (a long query) stops within a second, and its query is cancelled on the server (E37-7). Other sources (ODBC, REST, files) stop at their next batch; if one hangs, stop the worker process: the lease lapses and the run is cancelled, not requeued.
 
 Every run also has a time limit: the pipeline's `spec.timeout` (`30m`, `6h`), else the worker's `CDP_MAX_RUN_SECONDS` (default 86400, a day; `0` sets no default). The worker's value is also the ceiling a pipeline cannot pass. A streaming pipeline without a `timeout` has no default limit. A run past its limit stops the same way, fails with `PLAT-CTL-007`, and follows the pipeline's retries like any other failure.
 
