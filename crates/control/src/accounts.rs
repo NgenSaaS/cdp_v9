@@ -58,7 +58,45 @@ pub struct Account {
     pub updated_at: DateTime<Utc>,
     /// The most runs the customer may have going at once; `None` is no limit (E36-8).
     pub max_concurrent_runs: Option<i32>,
+    /// The most runs it may have waiting; a run asked for beyond it is refused (E37-2).
+    pub max_queued_runs: Option<i32>,
+    /// The most rows its runs may write in 24 hours; beyond it, runs asked for are refused and
+    /// its queued runs wait (E37-2).
+    pub max_rows_per_day: Option<i64>,
 }
+
+/// A client's limits, as set by a platform administrator (E36-8, E37-2). `None` is no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub max_concurrent_runs: Option<i32>,
+    pub max_queued_runs: Option<i32>,
+    pub max_rows_per_day: Option<i64>,
+}
+
+impl Limits {
+    /// The limits a new client starts with: `CDP_CLIENT_MAX_CONCURRENT_RUNS`,
+    /// `CDP_CLIENT_MAX_QUEUED_RUNS` and `CDP_CLIENT_MAX_ROWS_PER_DAY`, each unset for no limit.
+    #[must_use]
+    pub fn defaults_from_env() -> Self {
+        let read = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|n| *n > 0)
+        };
+        Self {
+            max_concurrent_runs: read("CDP_CLIENT_MAX_CONCURRENT_RUNS")
+                .and_then(|n| i32::try_from(n).ok()),
+            max_queued_runs: read("CDP_CLIENT_MAX_QUEUED_RUNS").and_then(|n| i32::try_from(n).ok()),
+            max_rows_per_day: read("CDP_CLIENT_MAX_ROWS_PER_DAY"),
+        }
+    }
+}
+
+/// A run refused because its client has as many runs waiting as it may (E37-2).
+pub const QUEUE_FULL: &str = "PLAT-QUOTA-001";
+/// A run refused because its client wrote as many rows in the last 24 hours as it may (E37-2).
+pub const ROWS_SPENT: &str = "PLAT-QUOTA-002";
 
 impl Account {
     /// The API document.
@@ -73,6 +111,8 @@ impl Account {
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "max_concurrent_runs": self.max_concurrent_runs,
+            "max_queued_runs": self.max_queued_runs,
+            "max_rows_per_day": self.max_rows_per_day,
         })
     }
 }
@@ -81,7 +121,8 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
     Diagnostic::invalid("account", message).with_code("PLAT-ACCT-001")
 }
 
-const COLUMNS: &str = "id, name, status, created_by, created_at, updated_at, max_concurrent_runs";
+const COLUMNS: &str = "id, name, status, created_by, created_at, updated_at, max_concurrent_runs,
+    max_queued_runs, max_rows_per_day";
 
 fn row(r: &postgres::Row) -> Account {
     Account {
@@ -92,6 +133,8 @@ fn row(r: &postgres::Row) -> Account {
         created_at: r.get(4),
         updated_at: r.get(5),
         max_concurrent_runs: r.get(6),
+        max_queued_runs: r.get(7),
+        max_rows_per_day: r.get(8),
     }
 }
 
@@ -233,6 +276,92 @@ impl Control {
             created.push(workspace);
         }
         Ok((created, skipped))
+    }
+
+    /// Sets all of a client's limits at once (E37-2); `None` removes a limit.
+    ///
+    /// # Errors
+    /// `PLAT-ACCT-004` for an unknown account, `PLAT-ACCT-001` for a limit below one.
+    pub fn set_account_limits(&mut self, id: &str, limits: Limits) -> Result<Account, Diagnostic> {
+        if limits.max_concurrent_runs.is_some_and(|n| n < 1)
+            || limits.max_queued_runs.is_some_and(|n| n < 1)
+            || limits.max_rows_per_day.is_some_and(|n| n < 1)
+        {
+            return Err(invalid("each limit is at least 1, or null for no limit"));
+        }
+        let s = self.s().to_owned();
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "UPDATE {s}.customer_accounts SET max_concurrent_runs = $2, max_queued_runs = $3,
+                         max_rows_per_day = $4, updated_at = now()
+                     WHERE id = $1 RETURNING {COLUMNS}"
+                ),
+                &[
+                    &id,
+                    &limits.max_concurrent_runs,
+                    &limits.max_queued_runs,
+                    &limits.max_rows_per_day,
+                ],
+            )
+            .map_err(|e| db_error("change account", &e))?;
+        rows.first().map(row).ok_or_else(|| {
+            Diagnostic::invalid("account", format!("{id} does not exist"))
+                .with_code("PLAT-ACCT-004")
+        })
+    }
+
+    /// Refuses a new run for a client that has as many runs waiting as it may
+    /// ([`QUEUE_FULL`]) or wrote as many rows in the last 24 hours as it may ([`ROWS_SPENT`]).
+    /// A workspace with no account, or no limits, is never refused.
+    ///
+    /// # Errors
+    /// The quota that is spent, or a database diagnostic.
+    pub fn check_quota(&mut self, workspace: &str) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        let Some(r) = self
+            .client
+            .query_opt(
+                &format!(
+                    "SELECT a.max_queued_runs,
+                            CASE WHEN a.max_queued_runs IS NULL THEN 0 ELSE
+                              (SELECT count(*) FROM {s}.jobs j JOIN {s}.pipelines p ON p.name = j.pipeline
+                               WHERE p.workspace = a.id AND j.state = 'queued') END,
+                            a.max_rows_per_day,
+                            CASE WHEN a.max_rows_per_day IS NULL THEN 0 ELSE
+                              (SELECT coalesce(sum(j.rows_written), 0)::bigint FROM {s}.jobs j
+                               JOIN {s}.pipelines p ON p.name = j.pipeline
+                               WHERE p.workspace = a.id AND j.finished_at > now() - interval '24 hours') END
+                     FROM {s}.customer_accounts a WHERE a.id = $1"
+                ),
+                &[&workspace],
+            )
+            .map_err(|e| db_error("quota", &e))?
+        else {
+            return Ok(());
+        };
+        let (queued_limit, queued, rows_limit, rows): (Option<i32>, i64, Option<i64>, i64) =
+            (r.get(0), r.get(1), r.get(2), r.get(3));
+        if let Some(limit) = queued_limit
+            && queued >= i64::from(limit)
+        {
+            return Err(Diagnostic::invalid(
+                "run",
+                format!("{workspace} already has {queued} runs waiting, its limit; ask again when some have started"),
+            )
+            .with_code(QUEUE_FULL));
+        }
+        if let Some(limit) = rows_limit
+            && rows >= limit
+        {
+            return Err(Diagnostic::invalid(
+                "run",
+                format!("{workspace} wrote {rows} rows in the last 24 hours, its limit of {limit}; its queued runs wait until the window has room"),
+            )
+            .with_code(ROWS_SPENT));
+        }
+        Ok(())
     }
 
     /// Sets how many runs a customer may have going at once; `None` removes the limit. The

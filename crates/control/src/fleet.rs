@@ -19,6 +19,10 @@ pub struct Usage {
     pub running: i64,
     /// Agents that are not revoked.
     pub agents: i64,
+    /// Runs waiting (E37-2).
+    pub queued: i64,
+    /// Rows written by runs that ended in the last 24 hours (E37-2).
+    pub rows_24h: i64,
 }
 
 impl Control {
@@ -40,7 +44,11 @@ impl Control {
                               WHERE p.workspace = a.id AND j.state = 'failed' AND j.finished_at > now() - interval '24 hours'),
                             (SELECT count(*) FROM {s}.jobs j JOIN {s}.pipelines p ON p.name = j.pipeline
                               WHERE p.workspace = a.id AND j.state = 'running'),
-                            (SELECT count(*) FROM {s}.agents g WHERE g.workspace = a.id AND g.revoked_at IS NULL)
+                            (SELECT count(*) FROM {s}.agents g WHERE g.workspace = a.id AND g.revoked_at IS NULL),
+                            (SELECT count(*) FROM {s}.jobs j JOIN {s}.pipelines p ON p.name = j.pipeline
+                              WHERE p.workspace = a.id AND j.state = 'queued'),
+                            (SELECT coalesce(sum(j.rows_written), 0)::bigint FROM {s}.jobs j JOIN {s}.pipelines p ON p.name = j.pipeline
+                              WHERE p.workspace = a.id AND j.finished_at > now() - interval '24 hours')
                      FROM {s}.customer_accounts a"
                 ),
                 &[],
@@ -57,6 +65,8 @@ impl Control {
                         failed_24h: r.get(3),
                         running: r.get(4),
                         agents: r.get(5),
+                        queued: r.get(6),
+                        rows_24h: r.get(7),
                     },
                 )
             })
