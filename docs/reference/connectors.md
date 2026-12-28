@@ -92,7 +92,7 @@ Each connector names its conformance tests. Every database connector runs the sh
 
 | Capability | Supported | Parameters | Limitations |
 | --- | --- | --- | --- |
-| read | no | — | a sink only |
+| read | yes | — | time travel by snapshot_id or as_of; columns narrows the scan; built with --features iceberg; read through a local Parquet spool, as large as the scan |
 | write | yes | — | append only; a run's rows arrive in one snapshot; built with --features iceberg |
 | storage_format | yes | format=iceberg, version=2 | readable by PyIceberg, Spark, Trino and DuckDB |
 | x-schema-evolution | yes | — | new columns are added as optional; a retyped column stops the run |
