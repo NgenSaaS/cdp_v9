@@ -26,12 +26,13 @@
 //! | `cdp_control_connections` | gauge | | connections to the control database's database |
 //! | `cdp_control_connections_max` | gauge | | the database server's `max_connections` |
 //! | `cdp_control_database_bytes` | gauge | | size of the control database's database |
+//! | `cdp_audit_unshipped_age_seconds` | gauge | | age of the oldest audit entry not yet archived (only once archiving has run) |
 use control::metrics::{DURATION_BUCKETS, Snapshot};
 use std::fmt::Write;
 
 /// Every metric name this module writes; alert rules and dashboards may
 /// only use these (tested).
-pub const NAMES: [&str; 24] = [
+pub const NAMES: [&str; 25] = [
     "cdp_up",
     "cdp_runs_total",
     "cdp_rows_read_total",
@@ -56,6 +57,7 @@ pub const NAMES: [&str; 24] = [
     "cdp_control_connections",
     "cdp_control_connections_max",
     "cdp_control_database_bytes",
+    "cdp_audit_unshipped_age_seconds",
 ];
 
 /// Escapes a label value.
@@ -386,6 +388,15 @@ fn saturation(out: &mut String, snapshot: &Snapshot) {
         header(out, name, kind, help);
         let _ = writeln!(out, "{name} {value}");
     }
+    header(
+        out,
+        "cdp_audit_unshipped_age_seconds",
+        "gauge",
+        "Age of the oldest audit entry not yet in the archive; absent until archiving has run.",
+    );
+    if let Some(age) = snapshot.audit_unshipped_age {
+        let _ = writeln!(out, "cdp_audit_unshipped_age_seconds {}", number(age));
+    }
 }
 
 #[cfg(test)]
@@ -426,6 +437,7 @@ mod tests {
             connections: 40,
             connections_max: 100,
             database_bytes: 1024,
+            audit_unshipped_age: Some(90.0),
             ..Snapshot::default()
         };
         let text = render(Some(&snapshot), Some(&vec![("orders\"x".into(), 30.0)]));
@@ -448,6 +460,7 @@ mod tests {
             "cdp_lease_reaps_total 3",
             "cdp_control_connections_max 100",
             "cdp_control_database_bytes 1024",
+            "cdp_audit_unshipped_age_seconds 90",
         ] {
             assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
         }

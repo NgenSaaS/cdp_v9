@@ -112,6 +112,14 @@ groups:
           summary: At its growth of the last six hours, the control database doubles within a week.
           description: Free disk on the database host is not a platform metric; alert on it from the host (node_exporter) as well.
           runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-control-database-is-growing-fast
+      - alert: CdpAuditNotShipped
+        expr: cdp_audit_unshipped_age_seconds > 1800
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: An audit entry written {{ $value | humanizeDuration }} ago is not in the archive yet.
+          description: Shipping to CDP_AUDIT_ARCHIVE_URL is failing; the scheduler's log names the reason.
+          runbook_url: https://github.com/NgenSaaS/cdp_v9/blob/main/docs/runbooks/CONTROL_PLANE.md#the-audit-log-is-not-being-shipped
       - alert: CdpStreamLagging
         expr: cdp_stream_lag > 100000
         for: 15m

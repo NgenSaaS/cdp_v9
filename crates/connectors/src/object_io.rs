@@ -500,6 +500,63 @@ impl Bucket {
         })
     }
 
+    /// Writes a small object only if no object has the key yet (E39-2); `Ok(false)` when one
+    /// has.
+    ///
+    /// # Errors
+    /// Returns a transfer diagnostic.
+    pub fn put_new(&self, relative: &str, bytes: Vec<u8>) -> Result<bool, Diagnostic> {
+        let key = self.key(relative);
+        self.runtime.block_on(async {
+            let options = object_store::PutOptions {
+                mode: object_store::PutMode::Create,
+                ..object_store::PutOptions::default()
+            };
+            match self
+                .store
+                .put_opts(&key, bytes.clone().into(), options)
+                .await
+            {
+                Ok(_) => Ok(true),
+                Err(object_store::Error::AlreadyExists { .. }) => Ok(false),
+                // A store without conditional writes: look first, then write.
+                Err(
+                    object_store::Error::NotImplemented { .. }
+                    | object_store::Error::NotSupported { .. },
+                ) => match self.store.head(&key).await {
+                    Ok(_) => Ok(false),
+                    Err(object_store::Error::NotFound { .. }) => self
+                        .store
+                        .put(&key, bytes.into())
+                        .await
+                        .map(|_| true)
+                        .map_err(|e| store_error("writing", &e)),
+                    Err(e) => Err(store_error("reading", &e)),
+                },
+                Err(e) => Err(store_error("writing", &e)),
+            }
+        })
+    }
+
+    /// Reads a small object whole.
+    ///
+    /// # Errors
+    /// Returns a transfer diagnostic.
+    pub fn get(&self, relative: &str) -> Result<Vec<u8>, Diagnostic> {
+        let key = self.key(relative);
+        self.runtime.block_on(async {
+            let got = self
+                .store
+                .get(&key)
+                .await
+                .map_err(|e| store_error("reading", &e))?;
+            got.bytes()
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| store_error("reading", &e))
+        })
+    }
+
     /// Moves an object (a server-side copy, then a delete).
     ///
     /// # Errors

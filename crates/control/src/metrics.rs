@@ -55,6 +55,9 @@ pub struct Snapshot {
     pub connections_max: i64,
     /// Size of the control database's database on disk.
     pub database_bytes: i64,
+    /// Seconds since the oldest audit entry not yet in the archive was written (0 when all are
+    /// shipped); `None` when nothing was ever shipped (E39-2).
+    pub audit_unshipped_age: Option<f64>,
 }
 
 /// Collection totals for one workspace and channel.
@@ -164,6 +167,7 @@ impl Control {
             connections: load[3],
             connections_max: load[4],
             database_bytes: load[5],
+            audit_unshipped_age: self.audit_unshipped_age()?,
             ingest,
             stream_lags,
             pipelines,
@@ -173,6 +177,23 @@ impl Control {
             now: queue.get(3),
             denied,
         })
+    }
+
+    fn audit_unshipped_age(&mut self) -> Result<Option<f64>, Diagnostic> {
+        let s = self.s().to_owned();
+        let row = self
+            .client
+            .query_opt(
+                &format!(
+                    "SELECT coalesce(extract(epoch FROM now() - min(a.at)), 0)::float8
+                     FROM {s}.counters c LEFT JOIN {s}.audit_log a ON a.id > c.value
+                     WHERE c.name = 'audit_shipped'
+                     GROUP BY c.name"
+                ),
+                &[],
+            )
+            .map_err(|e| db_error("metrics", &e))?;
+        Ok(row.map(|r| r.get(0)))
     }
 
     /// Worker slots alive and busy, lease reaps, connections, their limit and the database

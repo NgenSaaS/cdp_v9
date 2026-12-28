@@ -118,3 +118,14 @@ Every run also has a time limit: the pipeline's `spec.timeout` (`30m`, `6h`), el
 ## Audit log integrity
 
 Run `pipeline-cli audit --verify` (admin) after an incident and as part of each drill. `PLAT-AUDIT-001` names the first entry that does not match the hash chain. The usual cause is that someone with database owner rights disabled the trigger and changed or removed rows. Treat it as a security incident, and keep a copy of the table before doing anything else.
+
+A superuser can also rewrite the whole table and recompute the chain, which `--verify` cannot see. With an archive set up (see [AUDIT_ARCHIVE.md](../operations/AUDIT_ARCHIVE.md)), run `pipeline-cli audit --check-copy <archive URL>` too: `PLAT-AUDIT-002` names the first entry removed, changed or added since it was shipped. The archive is the record; keep it, and the table, before anything else.
+
+## The audit log is not being shipped
+
+`CdpAuditNotShipped` fires when an audit entry has waited more than 30 minutes to reach the archive (`CDP_AUDIT_ARCHIVE_URL`, shipped by the scheduler every `CDP_AUDIT_ARCHIVE_SECONDS`).
+
+1. **Read the scheduler's log** for `could not ship the audit log`:
+   - `PLAT-AUDIT-003`: the archive cannot be reached or written (credentials, bucket policy, a full or read-only mount), or a file already exists because two shippers ran.
+   - `PLAT-AUDIT-002`: the table no longer follows what was shipped. Shipping stops on purpose. Treat it as a security incident: run `audit --check-copy` and keep both copies.
+2. **Ship by hand** once fixed: `pipeline-cli audit --ship-to <archive URL>`.
