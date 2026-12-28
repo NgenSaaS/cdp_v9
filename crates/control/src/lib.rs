@@ -90,6 +90,7 @@ pub mod suggestlog;
 pub mod tracking;
 pub mod traits;
 pub mod transforms;
+pub mod usage;
 pub mod writekeys;
 
 use platform_core::Diagnostic;
@@ -1805,6 +1806,21 @@ CREATE TABLE {s}.client_identity (
     updated_by text NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (issuer, audience)
+);
+",
+    // Usage metering per client (E38-4): what its runs did each day, kept after the runs.
+    "
+CREATE TABLE {s}.usage_daily (
+    workspace text NOT NULL,
+    day date NOT NULL,
+    runs bigint NOT NULL,
+    failed bigint NOT NULL,
+    rows_read bigint NOT NULL,
+    rows_written bigint NOT NULL,
+    bytes_written bigint NOT NULL,
+    run_seconds bigint NOT NULL,
+    metered_at timestamptz NOT NULL,
+    PRIMARY KEY (workspace, day)
 );
 ",
 ];

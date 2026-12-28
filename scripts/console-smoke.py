@@ -100,7 +100,7 @@ def main():
         open_page("overview", "Overview")
         menu = page.locator("#nav a").all_inner_texts()
         check(menu == ["Overview", "Connections and secrets", "Pipelines", "Jobs", "Pipeline builder", "Move many tables", "Runs",
-                       "Where it runs", "Data quality", "Approvals and requests", "Team and API keys", "Appearance"], f"client menu: {menu}")
+                       "Where it runs", "Data quality", "Approvals and requests", "Team and API keys", "Usage", "Appearance"], f"client menu: {menu}")
         check(page.locator("text=Customer 360").count() == 0, "no customer-profile pages in the console")
         for route, heading in [("connections", "Connections"), ("pipelines", "Pipelines"), ("runs", "Runs"), ("runtime", "Where it runs"),
                                ("quality", "Data quality"), ("governance", "Approvals and requests"), ("access", "Team and API keys"),
@@ -258,6 +258,9 @@ def main():
         check(page.locator("text=price_positive").count() == 0, "quality: another client does not see these rows")
         open_page("pipelines", "Pipelines")
         check(page.locator("text=smoke-orders").count() == 0, "pipelines: another client does not see these pipelines")
+        # Usage (E38-4): the page opens with its totals.
+        open_page("usage", "Usage")
+        check(page.locator(".kl:text-is('Rows written')").count() == 1, "usage: the totals are shown")
         # Appearance (E36-32): a client picks a theme; the whole page takes it and keeps it.
         open_page("appearance", "Appearance")
         page.click("button.theme:has-text('Polar')")

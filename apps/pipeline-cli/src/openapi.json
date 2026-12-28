@@ -7969,6 +7969,39 @@
         }
       }
     },
+    "/v1/usage": {
+      "get": {
+        "summary": "A client's usage by day (E38-4): runs, failed runs, rows read and written, bytes and run seconds; from and to are days (default the last 30)",
+        "responses": {
+          "200": {
+            "description": "Days, oldest first"
+          },
+          "422": {
+            "description": "Bad range"
+          }
+        }
+      }
+    },
+    "/v1/usage/clients": {
+      "get": {
+        "summary": "Every client's usage by day (platform administrators)",
+        "responses": {
+          "200": {
+            "description": "Days, oldest first"
+          }
+        }
+      }
+    },
+    "/v1/usage/export": {
+      "get": {
+        "summary": "The billing export: every client's usage by day as CSV (platform administrators)",
+        "responses": {
+          "200": {
+            "description": "text/csv"
+          }
+        }
+      }
+    },
     "/v1/accounts/{id}/suspend": {
       "post": {
         "summary": "Suspend an account: requests naming its workspace are refused until it is resumed",
