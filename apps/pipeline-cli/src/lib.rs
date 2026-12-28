@@ -876,6 +876,36 @@ pub(crate) fn with_storage_secrets(
 
 /// A Delta Lake table as a source (E19-1): the log names the files, the Parquet reader reads
 /// them. A table in object storage has its data files downloaded for the run.
+/// Reads an Iceberg table, at a snapshot or a time when asked (E38-1).
+#[cfg(feature = "iceberg")]
+fn open_iceberg(
+    source: &pipeline_model::Endpoint,
+    config: &Value,
+) -> Result<SourceReader, Diagnostic> {
+    let mut resolved = config.clone();
+    for key in ["url", "token"] {
+        if config.get(key).is_some() {
+            let value = config_string(source, key)?;
+            if let Some(object) = resolved.as_object_mut() {
+                object.insert(key.into(), Value::String(value));
+            }
+        }
+    }
+    connectors::iceberg_io::read(&resolved).map(|reader| SourceReader::Iceberg(Box::new(reader)))
+}
+
+#[cfg(not(feature = "iceberg"))]
+fn open_iceberg(
+    _source: &pipeline_model::Endpoint,
+    _config: &Value,
+) -> Result<SourceReader, Diagnostic> {
+    Err(
+        Diagnostic::invalid("spec.source.connector", "this build has no Iceberg support")
+            .with_code("PLAT-ICE-005")
+            .with_remediation("build pipeline-cli with --features iceberg"),
+    )
+}
+
 fn open_delta(
     source: &pipeline_model::Endpoint,
     config: &Value,
@@ -961,6 +991,9 @@ pub enum SourceReader {
     SqlServer(Box<connectors::sqlserver_io::SqlServerReader>),
     #[cfg(feature = "odbc")]
     Odbc(Box<connectors::odbc_io::OdbcSource>),
+    /// An Iceberg table scan, read back from its local Parquet spool (E38-1).
+    #[cfg(feature = "iceberg")]
+    Iceberg(Box<connectors::formats::ParquetReader>),
     Postgres(Box<connectors::pg::PostgresReader>),
     Cdc(Box<connectors::pg::cdc::CdcReader>),
     #[cfg(feature = "nats")]
@@ -1058,6 +1091,7 @@ impl SourceReader {
             "odbc" => Err(odbc_missing("spec.source.connector")),
             "sftp" => SftpFeed::open(source).map(|feed| Self::Sftp(Box::new(feed))),
             "delta" => open_delta(source, config),
+            "iceberg" => open_iceberg(source, config),
             "api" => ApiFeed::open(source).map(|feed| Self::Api(Box::new(feed))),
             connector if connectors::formats::is_object_url(&config_string(source, "path")?) => {
                 #[cfg(feature = "object-store")]
@@ -1100,6 +1134,8 @@ impl SourceReader {
             Self::Files(_) | Self::Sftp(_) => None,
             #[cfg(feature = "object-store")]
             Self::Objects(_) => None,
+            #[cfg(feature = "iceberg")]
+            Self::Iceberg(_) => None,
         }
     }
 
@@ -1196,6 +1232,8 @@ impl SourceReader {
                 records_read: reader.rows_read(),
                 ..ReadStats::default()
             },
+            #[cfg(feature = "iceberg")]
+            Self::Iceberg(reader) => reader.stats(),
         }
     }
 }
@@ -1219,6 +1257,8 @@ impl Iterator for SourceReader {
             Self::SqlServer(reader) => reader.next(),
             #[cfg(feature = "odbc")]
             Self::Odbc(reader) => reader.next(),
+            #[cfg(feature = "iceberg")]
+            Self::Iceberg(reader) => reader.next(),
         }
     }
 }

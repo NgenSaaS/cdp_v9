@@ -1,4 +1,4 @@
-//! Apache Iceberg connector descriptor; the sink is in `iceberg_io` (E12-2).
+//! Apache Iceberg connector descriptor; the sink (E12-2) and the source (E38-1) are in `iceberg_io`.
 use crate::api::{Capability, Connector, ConnectorContract, ConnectorDescriptor};
 use platform_core::Diagnostic;
 pub struct IcebergConnector;
@@ -10,10 +10,14 @@ impl Connector for IcebergConnector {
             capabilities: vec![
                 Capability {
                     name: "read".into(),
-                    supported: false,
+                    supported: true,
                     parameters: vec![],
-                    limitations: vec!["a sink only".into()],
-                    evidence: vec![],
+                    limitations: vec![
+                        "time travel by snapshot_id or as_of; columns narrows the scan".into(),
+                        "built with --features iceberg".into(),
+                        "read through a local Parquet spool, as large as the scan".into(),
+                    ],
+                    evidence: vec!["iceberg suite".into()],
                 },
                 Capability {
                     name: "write".into(),

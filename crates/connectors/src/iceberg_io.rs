@@ -15,6 +15,16 @@
 //!   is written (`PLAT-ICE-004`).
 //! - **Modes:** `append` only. Rewriting or merging is not supported.
 //!
+//! The source (E38-1) reads a table at its current snapshot, at `snapshot_id`, or as it was at
+//! `as_of` (time travel), optionally only `columns`. The scan is spooled to a local Parquet file
+//! and read from there, so memory stays bounded; the spool is removed as soon as it is open.
+//!
+//! Upkeep (E38-1): `expire: { older_than_days, retain_last }` on the sink expires old snapshots
+//! after each append, so the table's history does not grow without end. Expiring removes
+//! snapshots from the table's metadata; the data files only they used stay on storage until an
+//! engine's orphan-file cleanup removes them. Compaction is not offered: the `iceberg` crate has
+//! no commit that replaces data files yet.
+//!
 //! The `iceberg` crate is built on Arrow 58 and the rest of the platform on
 //! Arrow 60, so the spool file is the hand-over: this side writes it with
 //! one Parquet version and the Iceberg writer reads it with the other.
@@ -65,6 +75,8 @@ pub struct IcebergConfig {
     pub table: String,
     /// Extra catalog and storage properties (`token`, `s3.endpoint`, ...).
     pub properties: HashMap<String, String>,
+    /// Snapshot expiry after each append: (older than days, keep at least).
+    pub expire: Option<(Option<i64>, Option<usize>)>,
 }
 
 impl IcebergConfig {
@@ -126,6 +138,26 @@ impl IcebergConfig {
                 .map_err(|e| bad("spec.sink.config.table", &e.to_string()))?,
             table: name,
             properties,
+            expire: match config.get("expire") {
+                None | Some(Value::Null) => None,
+                Some(expire) => {
+                    let days = expire.get("older_than_days").and_then(Value::as_i64);
+                    let keep = expire
+                        .get("retain_last")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| usize::try_from(n).ok());
+                    if days.is_some_and(|d| d < 1)
+                        || keep == Some(0)
+                        || (days.is_none() && keep.is_none())
+                    {
+                        return Err(bad(
+                            "spec.sink.config.expire",
+                            "give older_than_days (at least 1) and/or retain_last (at least 1)",
+                        ));
+                    }
+                    Some((days, keep))
+                }
+            },
         })
     }
 }
@@ -195,7 +227,14 @@ impl IcebergSink {
                 .enable_all()
                 .build()
                 .map_err(|e| problem("PLAT-ICE-002", "sink", e.to_string()))?;
-            runtime.block_on(append(&self.config, &self.prefix, &self.spool))
+            runtime.block_on(async {
+                let (catalog, table) = append(&self.config, &self.prefix, &self.spool).await?;
+                // Upkeep: old snapshots go once the new one is in (E38-1).
+                match self.config.expire {
+                    Some((days, keep)) => expire(catalog.as_ref(), &table, days, keep).await,
+                    None => Ok(()),
+                }
+            })
         };
         let _ = std::fs::remove_file(&self.spool);
         result?;
@@ -266,7 +305,7 @@ async fn append(
     config: &IcebergConfig,
     prefix: &str,
     spool: &std::path::Path,
-) -> Result<(), Diagnostic> {
+) -> Result<(Arc<dyn Catalog>, iceberg::table::Table), Diagnostic> {
     let catalog = catalog(config).await?;
     let file = File::open(spool).map_err(|e| problem("PLAT-ICE-003", "sink", e.to_string()))?;
     let reader = ParquetRecordBatchReaderBuilder::try_new(file)
@@ -361,11 +400,177 @@ async fn append(
     }
     let files = writer.close().await.map_err(|e| ice(&e))?;
     let tx = Transaction::new(&table);
-    tx.fast_append()
+    let table = tx
+        .fast_append()
         .add_data_files(files)
         .apply(tx)
         .map_err(|e| ice(&e))?
         .commit(catalog.as_ref())
+        .await
+        .map_err(|e| ice(&e))?;
+    Ok((catalog, table))
+}
+
+/// Reads an Iceberg table into a local Parquet spool and returns it open (E38-1). The spool is
+/// removed at once: the open file stays readable until it is closed.
+///
+/// Config: the sink's `url`, `table`, `catalog` and `token`, plus `snapshot_id` or `as_of`
+/// (RFC 3339) and `columns`.
+///
+/// # Errors
+/// `PLAT-ICE-001` for a bad setting, `PLAT-ICE-006` for an unknown snapshot or a time before
+/// the table's first, `PLAT-ICE-002` for a catalog or storage failure.
+pub fn read(config: &Value) -> Result<crate::formats::ParquetReader, Diagnostic> {
+    static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let parsed = IcebergConfig::parse(config)?;
+    let snapshot = config.get("snapshot_id").and_then(Value::as_i64);
+    let as_of = match config.get("as_of").and_then(Value::as_str) {
+        Some(text) => Some(
+            chrono::DateTime::parse_from_rfc3339(text)
+                .map_err(|_| {
+                    problem(
+                        "PLAT-ICE-001",
+                        "spec.source.config.as_of",
+                        "as_of is a time like 2026-12-01T00:00:00Z",
+                    )
+                })?
+                .timestamp_millis(),
+        ),
+        None => None,
+    };
+    let columns: Option<Vec<String>> = config.get("columns").and_then(Value::as_array).map(|c| {
+        c.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    });
+    let spool = std::env::temp_dir().join(format!(
+        "cdp-iceberg-read-{}-{}.parquet",
+        std::process::id(),
+        READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| problem("PLAT-ICE-002", "source", e.to_string()))?;
+    let written = runtime.block_on(scan_to(&parsed, snapshot, as_of, columns, &spool));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&spool);
+        return Err(error);
+    }
+    // The reader takes the platform's own settings (batch size); the columns are chosen already.
+    let mut reader_config = config.clone();
+    if let Some(object) = reader_config.as_object_mut() {
+        object.remove("columns");
+    }
+    let reader = crate::formats::ParquetReader::open(&spool, &reader_config);
+    let _ = std::fs::remove_file(&spool);
+    reader
+}
+
+async fn scan_to(
+    config: &IcebergConfig,
+    snapshot: Option<i64>,
+    as_of: Option<i64>,
+    columns: Option<Vec<String>>,
+    spool: &std::path::Path,
+) -> Result<(), Diagnostic> {
+    use futures::TryStreamExt;
+    let catalog = catalog(config).await?;
+    let ident = TableIdent::new(config.namespace.clone(), config.table.clone());
+    let table = catalog.load_table(&ident).await.map_err(|e| ice(&e))?;
+    let chosen = match (snapshot, as_of) {
+        (Some(id), _) => {
+            if table.metadata().snapshot_by_id(id).is_none() {
+                return Err(problem(
+                    "PLAT-ICE-006",
+                    "spec.source.config.snapshot_id",
+                    format!("the table has no snapshot {id}"),
+                ));
+            }
+            Some(id)
+        }
+        (None, Some(at)) => Some(
+            table
+                .metadata()
+                .snapshots()
+                .filter(|s| s.timestamp_ms() <= at)
+                .max_by_key(|s| s.timestamp_ms())
+                .map(|s| s.snapshot_id())
+                .ok_or_else(|| {
+                    problem(
+                        "PLAT-ICE-006",
+                        "spec.source.config.as_of",
+                        "the table has no snapshot that old",
+                    )
+                })?,
+        ),
+        (None, None) => None,
+    };
+    let mut builder = table.scan();
+    if let Some(id) = chosen {
+        builder = builder.snapshot_id(id);
+    }
+    builder = match columns {
+        Some(columns) => builder.select(columns),
+        None => builder.select_all(),
+    };
+    let scan = builder.build().map_err(|e| ice(&e))?;
+    let mut stream = scan.to_arrow().await.map_err(|e| ice(&e))?;
+    let file = File::create(spool)
+        .map_err(|e| problem("PLAT-ICE-003", "source", format!("spool file: {e}")))?;
+    let mut writer: Option<parquet_58::arrow::ArrowWriter<File>> = None;
+    let mut file = Some(file);
+    while let Some(batch) = stream.try_next().await.map_err(|e| ice(&e))? {
+        if writer.is_none() {
+            let Some(file) = file.take() else { break };
+            writer = Some(
+                parquet_58::arrow::ArrowWriter::try_new(file, batch.schema(), None)
+                    .map_err(|e| problem("PLAT-ICE-003", "source", e.to_string()))?,
+            );
+        }
+        if let Some(writer) = writer.as_mut() {
+            writer
+                .write(&batch)
+                .map_err(|e| problem("PLAT-ICE-003", "source", e.to_string()))?;
+        }
+    }
+    if let Some(writer) = writer {
+        writer
+            .close()
+            .map_err(|e| problem("PLAT-ICE-003", "source", e.to_string()))?;
+        return Ok(());
+    }
+    // An empty table (or snapshot): a file with the table's columns and no rows.
+    let schema =
+        Arc::new(schema_to_arrow_schema(table.metadata().current_schema()).map_err(|e| ice(&e))?);
+    if let Some(file) = file.take() {
+        parquet_58::arrow::ArrowWriter::try_new(file, schema, None)
+            .and_then(parquet_58::arrow::ArrowWriter::close)
+            .map_err(|e| problem("PLAT-ICE-003", "source", e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Expires snapshots older than `days` (none: all but the newest), keeping at least `keep`
+/// (default 1).
+async fn expire(
+    catalog: &dyn Catalog,
+    table: &iceberg::table::Table,
+    days: Option<i64>,
+    keep: Option<usize>,
+) -> Result<(), Diagnostic> {
+    let tx = Transaction::new(table);
+    // retain_last alone keeps exactly the newest N; with older_than_days it is a floor.
+    let cutoff = chrono::Utc::now().timestamp_millis() - days.unwrap_or(0) * 86_400_000;
+    let action = tx
+        .expire_snapshots()
+        .expire_older_than_ms(cutoff)
+        .retain_last(keep.unwrap_or(1));
+    action
+        .apply(tx)
+        .map_err(|e| ice(&e))?
+        .commit(catalog)
         .await
         .map_err(|e| ice(&e))?;
     Ok(())
