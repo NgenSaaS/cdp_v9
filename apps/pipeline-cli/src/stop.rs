@@ -10,6 +10,7 @@
 //! (default a day; `0` sets no default). The worker's value is also the ceiling: a pipeline
 //! cannot ask for longer. A streaming pipeline without a `timeout` has no default limit.
 use platform_core::Diagnostic;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,12 +24,20 @@ pub const DEFAULT_MAX_RUN_SECONDS: u64 = 86_400;
 
 /// Asks a run to stop. Shared between the run and whoever watches it; the first reason wins.
 #[derive(Clone, Debug, Default)]
-pub struct StopSignal(Arc<OnceLock<(&'static str, String)>>);
+pub struct StopSignal(Arc<OnceLock<(&'static str, String)>>, Arc<AtomicBool>);
 
 impl StopSignal {
     /// Asks the run to stop, with the code and the reason its error will carry.
     pub fn stop(&self, code: &'static str, reason: impl Into<String>) {
         let _ = self.0.set((code, reason.into()));
+        self.1.store(true, Ordering::Relaxed);
+    }
+
+    /// A flag that is set when the run is asked to stop, for a source that waits on its reader
+    /// (`platform_core::cancel`, E37-7).
+    #[must_use]
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        self.1.clone()
     }
 
     /// Why the run was asked to stop, if it was.

@@ -27,6 +27,8 @@ impl<'a> FromSql<'a> for Raw<'a> {
 #[derive(Default)]
 struct Shared {
     rows: u64,
+    /// What each connection of the read is running, to cancel on the server when the run stops.
+    cancels: Vec<postgres::CancelToken>,
     /// The last cursor value each reader saw (reads are ordered by the cursor).
     cursors: Vec<ArrayRef>,
 }
@@ -44,6 +46,9 @@ struct Query {
 
 /// Streams a `PostgreSQL` table or query as record batches.
 pub struct PostgresReader {
+    /// Kept to cancel the read's queries on the server when the run stops (E37-7).
+    url: String,
+    config: Value,
     schema: SchemaRef,
     receiver: Receiver<Result<RecordBatch, Diagnostic>>,
     worker: Option<JoinHandle<()>>,
@@ -505,6 +510,10 @@ impl PostgresReader {
         });
         let (sender, receiver) = sync_channel(crate::files::in_flight(config) * partitions);
         let shared = Arc::new(Mutex::new(Shared::default()));
+        if let Ok(mut s) = shared.lock() {
+            s.cancels.push(client.cancel_token());
+        }
+        let reader_url = url.clone();
         let schema = query.schema.clone();
         let worker = {
             let shared = shared.clone();
@@ -529,6 +538,8 @@ impl PostgresReader {
             })
         };
         Ok(Self {
+            url: reader_url,
+            config: config.clone(),
             schema,
             receiver,
             worker: Some(worker),
@@ -630,6 +641,9 @@ fn read_partitions(
             );
             std::thread::spawn(move || {
                 let (mut client, _) = connect(&url, &config)?;
+                if let Ok(mut s) = shared.lock() {
+                    s.cancels.push(client.cancel_token());
+                }
                 read_range(
                     &mut client,
                     Some(&snapshot),
@@ -661,8 +675,22 @@ fn read_partitions(
 impl Iterator for PostgresReader {
     type Item = Result<RecordBatch, Diagnostic>;
     fn next(&mut self) -> Option<Self::Item> {
-        if let Ok(item) = self.receiver.recv() {
-            return Some(item);
+        match platform_core::cancel::recv(&self.receiver) {
+            Ok(item) => return Some(item),
+            Err(platform_core::cancel::Waited::Stopped) => {
+                // The run stopped: stop the work on the server as well (E37-7).
+                let tokens = self
+                    .shared
+                    .lock()
+                    .map(|s| s.cancels.clone())
+                    .unwrap_or_default();
+                for token in &tokens {
+                    super::cancel(token, &self.url, &self.config);
+                }
+                self.worker = None;
+                return Some(Err(platform_core::cancel::stopped("postgresql source")));
+            }
+            Err(platform_core::cancel::Waited::Done) => {}
         }
         let worker = self.worker.take()?;
         worker.join().err().map(|_| {

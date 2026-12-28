@@ -835,6 +835,9 @@ pub struct SqlServerReader {
     receiver: Receiver<Result<RecordBatch, Diagnostic>>,
     worker: Option<std::thread::JoinHandle<()>>,
     shared: Arc<Mutex<Shared>>,
+    /// Set when the run stops (E37-7): the reader drops its query and its connection, and the
+    /// server ends the request when the connection goes.
+    abort: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn invalid(path: &str, message: impl Into<String>) -> Diagnostic {
@@ -1077,24 +1080,13 @@ impl SqlServerReader {
         };
         let (sender, receiver) = sync_channel(crate::files::in_flight(config));
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let worker = {
-            let shared = shared.clone();
-            std::thread::spawn(move || {
-                let Connection {
-                    runtime,
-                    mut client,
-                    ..
-                } = conn;
-                let result = runtime.block_on(stream_rows(&mut client, plan, &sender, &shared));
-                if let Err(error) = result {
-                    let _ = sender.send(Err(error));
-                }
-            })
-        };
+        let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker = spawn_reader(conn, plan, sender, shared.clone(), abort.clone());
         Ok(Self {
             receiver,
             worker: Some(worker),
             shared,
+            abort,
         })
     }
 
@@ -1110,11 +1102,51 @@ impl SqlServerReader {
     }
 }
 
+/// Reads on its own thread until done, or until `abort` is set (E37-7): the query and its
+/// connection are then dropped, and the server ends the request when the connection goes.
+fn spawn_reader(
+    conn: Connection,
+    plan: Plan,
+    sender: std::sync::mpsc::SyncSender<Result<RecordBatch, Diagnostic>>,
+    shared: Arc<Mutex<Shared>>,
+    abort: Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let Connection {
+            runtime,
+            mut client,
+            ..
+        } = conn;
+        let result = runtime.block_on(async {
+            let read = std::pin::pin!(stream_rows(&mut client, plan, &sender, &shared));
+            let stopped = std::pin::pin!(async {
+                while !abort.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            });
+            match futures::future::select(read, stopped).await {
+                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Right(((), _)) => Ok(()),
+            }
+        });
+        drop(client);
+        if let Err(error) = result {
+            let _ = sender.send(Err(error));
+        }
+    })
+}
+
 impl Iterator for SqlServerReader {
     type Item = Result<RecordBatch, Diagnostic>;
     fn next(&mut self) -> Option<Self::Item> {
-        if let Ok(item) = self.receiver.recv() {
-            return Some(item);
+        match platform_core::cancel::recv(&self.receiver) {
+            Ok(item) => return Some(item),
+            Err(platform_core::cancel::Waited::Stopped) => {
+                self.abort.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.worker = None;
+                return Some(Err(platform_core::cancel::stopped("sqlserver source")));
+            }
+            Err(platform_core::cancel::Waited::Done) => {}
         }
         let worker = self.worker.take()?;
         worker.join().err().map(|_| {
