@@ -45,7 +45,25 @@ A statement still running when the first answer comes back is asked about until 
 
 ## Tested
 
-Against a local server that speaks each API's request and answer shapes and keeps tables in memory (`apps/pipeline-cli/tests/warehouse_connectors.rs`): reading over three pages with types, append, upsert with a repeated key, values never inside statement text, a failed run leaving the table unchanged with no staging table left, and a refused token. This does not prove behaviour against the live services; run a pipeline against a test account before relying on it.
+Against a local server that speaks each API's request and answer shapes and keeps tables in memory (`apps/pipeline-cli/tests/warehouse_connectors.rs`): reading over three pages with types, append, upsert with a repeated key, values never inside statement text, a failed run leaving the table unchanged with no staging table left, and a refused token. This does not prove behaviour against the live services: run the live check below with a test account before relying on them.
+
+## Checking against your own accounts (E39-4)
+
+CI has no warehouse accounts, so the live check runs where you have them. For each warehouse you want checked, set its variables (the list is at the top of `apps/pipeline-cli/tests/warehouse_live.rs`): an address, a token, a schema the token may create tables in, and the warehouse's own setting (Snowflake `WAREHOUSE`, Databricks `WAREHOUSE_ID`, BigQuery `PROJECT`). Then run:
+
+```sh
+cargo test -p pipeline-cli --test warehouse_live -- --nocapture
+```
+
+For each configured warehouse the check:
+
+1. creates a table with a unique name;
+2. appends two rows through a pipeline and reads them back through a source query;
+3. upserts with a repeated key and checks that the last row wins;
+4. runs a pipeline with a column the table lacks, and checks the table is unchanged;
+5. drops the table.
+
+It prints `passed` or the failure for each warehouse, and `skipped` for any warehouse whose variables are not all set. Use a test account or schema: the check creates and drops tables there. The token is passed to the pipelines as `secret://env/...` and never written to a file.
 
 ## Not done
 
