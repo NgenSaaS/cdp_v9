@@ -5,6 +5,7 @@
 #![cfg(feature = "it")]
 use chrono::{Duration, Utc};
 use control::Control;
+use control::anomalies::Anomaly;
 use control::catalog::{DatasetFacts, RunLineage};
 use control::queue::Outcome;
 use std::collections::BTreeMap;
@@ -76,7 +77,10 @@ fn unusual_runs_are_found_from_the_datasets_own_history() {
     for (hour, rows) in [(0, 1000), (1, 1020), (2, 980), (3, 1010), (4, 990)] {
         run(&mut c, &key, start + Duration::hours(hour), rows, 2);
     }
-    assert!(c.anomalies("acme", false, 50).unwrap().is_empty());
+    assert_eq!(
+        c.anomalies("acme", false, 50).unwrap(),
+        Vec::<Anomaly>::new()
+    );
 
     // An ordinary sixth run is fine; then one that wrote 40 rows, with half the emails empty.
     run(&mut c, &key, start + Duration::hours(5), 1005, 3);
@@ -131,7 +135,10 @@ fn unusual_runs_are_found_from_the_datasets_own_history() {
     let open = c.anomalies("acme", true, 50).unwrap();
     assert!(open.iter().all(|a| a.id != first));
     assert_eq!(open.len(), 2, "{open:?}");
-    assert!(c.anomalies("globex", false, 50).unwrap().is_empty());
+    assert_eq!(
+        c.anomalies("globex", false, 50).unwrap(),
+        Vec::<Anomaly>::new()
+    );
 
     drop(c);
     admin
