@@ -21,12 +21,17 @@
 //! | `cdp_ingest_invalid_batches_total` | counter | workspace, channel | batches collection refused as invalid |
 //! | `cdp_ingest_rate_limited_total` | counter | workspace, channel | batches collection refused for rate |
 //! | `cdp_stream_lag` | gauge | workspace, stream | messages the broker holds beyond an event stream's checkpoint |
+//! | `cdp_worker_slots` | gauge | state | worker slots alive (`total`) and running a job (`busy`) |
+//! | `cdp_lease_reaps_total` | counter | | jobs reclaimed because their worker's lease ran out |
+//! | `cdp_control_connections` | gauge | | connections to the control database's database |
+//! | `cdp_control_connections_max` | gauge | | the database server's `max_connections` |
+//! | `cdp_control_database_bytes` | gauge | | size of the control database's database |
 use control::metrics::{DURATION_BUCKETS, Snapshot};
 use std::fmt::Write;
 
 /// Every metric name this module writes; alert rules and dashboards may
 /// only use these (tested).
-pub const NAMES: [&str; 19] = [
+pub const NAMES: [&str; 24] = [
     "cdp_up",
     "cdp_runs_total",
     "cdp_rows_read_total",
@@ -46,6 +51,11 @@ pub const NAMES: [&str; 19] = [
     "cdp_ingest_invalid_batches_total",
     "cdp_ingest_rate_limited_total",
     "cdp_stream_lag",
+    "cdp_worker_slots",
+    "cdp_lease_reaps_total",
+    "cdp_control_connections",
+    "cdp_control_connections_max",
+    "cdp_control_database_bytes",
 ];
 
 /// Escapes a label value.
@@ -325,7 +335,57 @@ pub fn render(snapshot: Option<&Snapshot>, checkpoints: Option<&CheckpointAges>)
             label(stream)
         );
     }
+    saturation(&mut out, snapshot);
     out
+}
+
+/// Worker slots, lease reaps and the control database's connections and size (E39-1).
+fn saturation(out: &mut String, snapshot: &Snapshot) {
+    header(
+        out,
+        "cdp_worker_slots",
+        "gauge",
+        "Worker slots alive (polled in the last two minutes or holding a lease) and busy.",
+    );
+    let _ = writeln!(
+        out,
+        "cdp_worker_slots{{state=\"total\"}} {}",
+        snapshot.slots_total
+    );
+    let _ = writeln!(
+        out,
+        "cdp_worker_slots{{state=\"busy\"}} {}",
+        snapshot.slots_busy
+    );
+    for (name, kind, help, value) in [
+        (
+            "cdp_lease_reaps_total",
+            "counter",
+            "Jobs reclaimed because their worker stopped renewing its lease.",
+            snapshot.lease_reaps,
+        ),
+        (
+            "cdp_control_connections",
+            "gauge",
+            "Connections to the control database's database.",
+            snapshot.connections,
+        ),
+        (
+            "cdp_control_connections_max",
+            "gauge",
+            "The database server's max_connections.",
+            snapshot.connections_max,
+        ),
+        (
+            "cdp_control_database_bytes",
+            "gauge",
+            "Size of the control database's database on disk.",
+            snapshot.database_bytes,
+        ),
+    ] {
+        header(out, name, kind, help);
+        let _ = writeln!(out, "{name} {value}");
+    }
 }
 
 #[cfg(test)]
@@ -360,6 +420,12 @@ mod tests {
                 ..control::metrics::IngestTotals::default()
             }],
             stream_lags: vec![("acme".into(), "web".into(), 42)],
+            slots_total: 8,
+            slots_busy: 6,
+            lease_reaps: 3,
+            connections: 40,
+            connections_max: 100,
+            database_bytes: 1024,
             ..Snapshot::default()
         };
         let text = render(Some(&snapshot), Some(&vec![("orders\"x".into(), 30.0)]));
@@ -377,6 +443,11 @@ mod tests {
             "cdp_ingest_accepted_total{workspace=\"acme\",channel=\"http\"} 9",
             "cdp_ingest_rate_limited_total{workspace=\"acme\",channel=\"http\"} 2",
             "cdp_stream_lag{workspace=\"acme\",stream=\"web\"} 42",
+            "cdp_worker_slots{state=\"total\"} 8",
+            "cdp_worker_slots{state=\"busy\"} 6",
+            "cdp_lease_reaps_total 3",
+            "cdp_control_connections_max 100",
+            "cdp_control_database_bytes 1024",
         ] {
             assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
         }

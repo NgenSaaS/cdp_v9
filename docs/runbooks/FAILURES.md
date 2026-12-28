@@ -27,6 +27,14 @@ The exit code of `pipeline-cli run` and the job's `exit_code` follow the code.
 | `PLAT-EVID-001` | 1 | The evidence bundle could not be written. | The data **was** committed. Fix `CDP_EVIDENCE_DIR` (disk, permissions), and keep the job's error as the record. |
 | `PLAT-MEM-001` (warning) | 0 | Peak memory went over the profile's limit. | Lower `batch_size` or `in_flight`, or raise `CDP_MEMORY_LIMIT_MB`. |
 
+## Many runs of one client fail
+
+`CdpClientRunsFailing` fires when more than one run in five of one client failed in the last hour (at least five runs). The client is the part of the pipeline's name before `/`; the platform's own pipelines have none.
+
+1. **Look for one cause.** On the client's Runs page, group the failures by code: a source that is down or refusing (`PLAT-SRC-*`, `PLAT-TLS-*`, or the connector's own code such as `PLAT-MY-*`), a rotated or missing secret (`PLAT-SECRET-*`), a quota (`PLAT-QUOTA-*`).
+2. **Tell the client** when the cause is theirs (their source, their credentials); the status page and notifications reach them.
+3. **One pipeline failing every few minutes** can trip this alone; pause its schedule while it is fixed.
+
 ## Data is stale
 
 `CdpDataStale` fires when a pipeline has not succeeded for longer than its limit, which is 26 hours by default.

@@ -455,21 +455,54 @@ impl Control {
     /// Returns a database diagnostic.
     pub fn reap(&mut self) -> Result<u64, Diagnostic> {
         let s = self.s().to_owned();
-        self.client
-            .execute(
+        // Each job reclaimed adds to the lease_reaps counter (E39-1), in the same statement.
+        let row = self
+            .client
+            .query_one(
                 &format!(
-                    "UPDATE {s}.jobs SET
+                    "WITH reaped AS (UPDATE {s}.jobs SET
                          state = CASE WHEN stop_requested_at IS NOT NULL THEN 'cancelled'
                                       WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
                          finished_at = CASE WHEN stop_requested_at IS NULL AND attempts < max_attempts
                                             THEN NULL ELSE now() END,
                          error = 'the worker stopped responding (lease ' || lease_owner || ' expired)',
                          lease_owner = NULL, lease_until = NULL, run_after = now()
-                     WHERE state = 'running' AND lease_until < now()"
+                     WHERE state = 'running' AND lease_until < now()
+                     RETURNING 1),
+                     n AS (SELECT count(*) AS c FROM reaped),
+                     bump AS (INSERT INTO {s}.counters (name, value)
+                              SELECT 'lease_reaps', c FROM n WHERE c > 0
+                              ON CONFLICT (name) DO UPDATE SET value = {s}.counters.value + EXCLUDED.value)
+                     SELECT c FROM n"
                 ),
                 &[],
             )
-            .map_err(|e| db_error("reap", &e))
+            .map_err(|e| db_error("reap", &e))?;
+        Ok(u64::try_from(row.get::<_, i64>(0)).unwrap_or(0))
+    }
+
+    /// Records that a worker slot is alive and polling for work (E39-1). The metrics count a
+    /// slot seen in the last two minutes, or one holding a running job's lease.
+    ///
+    /// # Errors
+    /// Returns a database diagnostic.
+    pub fn worker_seen(&mut self, slot: &str) -> Result<(), Diagnostic> {
+        let s = self.s().to_owned();
+        self.client
+            .batch_execute(&format!(
+                "DELETE FROM {s}.worker_slots WHERE seen_at < now() - interval '1 day'"
+            ))
+            .map_err(|e| db_error("worker_seen", &e))?;
+        self.client
+            .execute(
+                &format!(
+                    "INSERT INTO {s}.worker_slots (slot) VALUES ($1)
+                     ON CONFLICT (slot) DO UPDATE SET seen_at = now()"
+                ),
+                &[&slot],
+            )
+            .map_err(|e| db_error("worker_seen", &e))?;
+        Ok(())
     }
 
     /// Cancels a queued job at once, or asks a running one to stop (E37-1). A running job stops

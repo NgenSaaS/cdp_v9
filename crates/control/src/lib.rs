@@ -1846,6 +1846,17 @@ CREATE TABLE {s}.anomalies (
 CREATE INDEX anomalies_recent ON {s}.anomalies (workspace, found_at DESC);
 CREATE UNIQUE INDEX anomalies_once ON {s}.anomalies (dataset_id, kind, coalesce(column_name, ''), coalesce(job_id, 0));
 ",
+    // Saturation metrics (E39-1): worker slots that polled lately, and running counters.
+    "
+CREATE TABLE {s}.worker_slots (
+    slot text PRIMARY KEY,
+    seen_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE {s}.counters (
+    name text PRIMARY KEY,
+    value bigint NOT NULL DEFAULT 0
+);
+",
 ];
 
 impl Control {
