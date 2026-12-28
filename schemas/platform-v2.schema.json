@@ -171,6 +171,94 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "bigquery"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "catalog": {
+                        "description": "Databricks default catalog.",
+                        "type": "string"
+                      },
+                      "keys": {
+                        "description": "Key columns for upsert.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "location": {
+                        "description": "BigQuery location.",
+                        "type": "string"
+                      },
+                      "mode": {
+                        "description": "Append rows, or merge them on keys.",
+                        "enum": [
+                          "append",
+                          "upsert"
+                        ]
+                      },
+                      "project": {
+                        "description": "BigQuery project (required for BigQuery).",
+                        "type": "string"
+                      },
+                      "role": {
+                        "description": "Snowflake role.",
+                        "type": "string"
+                      },
+                      "rows_per_statement": {
+                        "description": "Rows per INSERT into the staging table (default 500).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "schema": {
+                        "description": "Snowflake or Databricks default schema.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table: up to three names joined with dots.",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Bearer token. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "token_type": {
+                        "description": "Snowflake: PROGRAMMATIC_ACCESS_TOKEN (default), KEYPAIR_JWT or OAUTH.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The account or workspace address, https://... Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "warehouse": {
+                        "description": "Snowflake warehouse.",
+                        "type": "string"
+                      },
+                      "warehouse_id": {
+                        "description": "Databricks SQL warehouse id (required for Databricks).",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "token"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "csv"
                   }
                 },
@@ -197,6 +285,94 @@
                     },
                     "required": [
                       "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "databricks"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "catalog": {
+                        "description": "Databricks default catalog.",
+                        "type": "string"
+                      },
+                      "keys": {
+                        "description": "Key columns for upsert.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "location": {
+                        "description": "BigQuery location.",
+                        "type": "string"
+                      },
+                      "mode": {
+                        "description": "Append rows, or merge them on keys.",
+                        "enum": [
+                          "append",
+                          "upsert"
+                        ]
+                      },
+                      "project": {
+                        "description": "BigQuery project (required for BigQuery).",
+                        "type": "string"
+                      },
+                      "role": {
+                        "description": "Snowflake role.",
+                        "type": "string"
+                      },
+                      "rows_per_statement": {
+                        "description": "Rows per INSERT into the staging table (default 500).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "schema": {
+                        "description": "Snowflake or Databricks default schema.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table: up to three names joined with dots.",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Bearer token. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "token_type": {
+                        "description": "Snowflake: PROGRAMMATIC_ACCESS_TOKEN (default), KEYPAIR_JWT or OAUTH.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The account or workspace address, https://... Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "warehouse": {
+                        "description": "Snowflake warehouse.",
+                        "type": "string"
+                      },
+                      "warehouse_id": {
+                        "description": "Databricks SQL warehouse id (required for Databricks).",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "token"
                     ],
                     "type": "object"
                   }
@@ -808,6 +984,94 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "snowflake"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "catalog": {
+                        "description": "Databricks default catalog.",
+                        "type": "string"
+                      },
+                      "keys": {
+                        "description": "Key columns for upsert.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "location": {
+                        "description": "BigQuery location.",
+                        "type": "string"
+                      },
+                      "mode": {
+                        "description": "Append rows, or merge them on keys.",
+                        "enum": [
+                          "append",
+                          "upsert"
+                        ]
+                      },
+                      "project": {
+                        "description": "BigQuery project (required for BigQuery).",
+                        "type": "string"
+                      },
+                      "role": {
+                        "description": "Snowflake role.",
+                        "type": "string"
+                      },
+                      "rows_per_statement": {
+                        "description": "Rows per INSERT into the staging table (default 500).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "schema": {
+                        "description": "Snowflake or Databricks default schema.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table: up to three names joined with dots.",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Bearer token. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "token_type": {
+                        "description": "Snowflake: PROGRAMMATIC_ACCESS_TOKEN (default), KEYPAIR_JWT or OAUTH.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The account or workspace address, https://... Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "warehouse": {
+                        "description": "Snowflake warehouse.",
+                        "type": "string"
+                      },
+                      "warehouse_id": {
+                        "description": "Databricks SQL warehouse id (required for Databricks).",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "token"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "sqlserver"
                   }
                 },
@@ -911,7 +1175,9 @@
             "connector": {
               "description": "sink connector.",
               "enum": [
+                "bigquery",
                 "csv",
+                "databricks",
                 "iceberg",
                 "kafka",
                 "mysql",
@@ -920,6 +1186,7 @@
                 "parquet",
                 "postgresql",
                 "sftp",
+                "snowflake",
                 "sqlserver"
               ]
             },
@@ -1166,6 +1433,89 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "bigquery"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Rows per batch (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "catalog": {
+                        "description": "Databricks default catalog.",
+                        "type": "string"
+                      },
+                      "location": {
+                        "description": "BigQuery location.",
+                        "type": "string"
+                      },
+                      "page_size": {
+                        "description": "BigQuery rows per page (default 10,000).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "project": {
+                        "description": "BigQuery project (required for BigQuery).",
+                        "type": "string"
+                      },
+                      "query": {
+                        "description": "One SQL statement to read; or give table.",
+                        "type": "string"
+                      },
+                      "role": {
+                        "description": "Snowflake role.",
+                        "type": "string"
+                      },
+                      "schema": {
+                        "description": "Snowflake or Databricks default schema.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table: up to three names joined with dots.",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Bearer token. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "token_type": {
+                        "description": "Snowflake: PROGRAMMATIC_ACCESS_TOKEN (default), KEYPAIR_JWT or OAUTH.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The account or workspace address, https://... Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "warehouse": {
+                        "description": "Snowflake warehouse.",
+                        "type": "string"
+                      },
+                      "warehouse_id": {
+                        "description": "Databricks SQL warehouse id (required for Databricks).",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "token"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "csv"
                   }
                 },
@@ -1237,6 +1587,89 @@
                     },
                     "required": [
                       "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "databricks"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Rows per batch (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "catalog": {
+                        "description": "Databricks default catalog.",
+                        "type": "string"
+                      },
+                      "location": {
+                        "description": "BigQuery location.",
+                        "type": "string"
+                      },
+                      "page_size": {
+                        "description": "BigQuery rows per page (default 10,000).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "project": {
+                        "description": "BigQuery project (required for BigQuery).",
+                        "type": "string"
+                      },
+                      "query": {
+                        "description": "One SQL statement to read; or give table.",
+                        "type": "string"
+                      },
+                      "role": {
+                        "description": "Snowflake role.",
+                        "type": "string"
+                      },
+                      "schema": {
+                        "description": "Snowflake or Databricks default schema.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table: up to three names joined with dots.",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Bearer token. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "token_type": {
+                        "description": "Snowflake: PROGRAMMATIC_ACCESS_TOKEN (default), KEYPAIR_JWT or OAUTH.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The account or workspace address, https://... Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "warehouse": {
+                        "description": "Snowflake warehouse.",
+                        "type": "string"
+                      },
+                      "warehouse_id": {
+                        "description": "Databricks SQL warehouse id (required for Databricks).",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "token"
                     ],
                     "type": "object"
                   }
@@ -1472,6 +1905,67 @@
                     },
                     "required": [
                       "path"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
+                    "const": "iceberg"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "as_of": {
+                        "description": "Read the table as it was at this time (RFC 3339).",
+                        "type": "string"
+                      },
+                      "batch_size": {
+                        "description": "Rows per batch (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "catalog": {
+                        "description": "type (rest or sql), name, warehouse, properties.",
+                        "type": "object"
+                      },
+                      "columns": {
+                        "description": "Only these columns.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "snapshot_id": {
+                        "description": "Read this snapshot.",
+                        "type": "integer"
+                      },
+                      "table": {
+                        "description": "namespace.table",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Bearer token for a REST catalog. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Catalog URI: an HTTP(S) REST endpoint, or postgres://... for a sql catalog. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "table"
                     ],
                     "type": "object"
                   }
@@ -2282,6 +2776,89 @@
               "if": {
                 "properties": {
                   "connector": {
+                    "const": "snowflake"
+                  }
+                },
+                "required": [
+                  "connector"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "config": {
+                    "properties": {
+                      "batch_size": {
+                        "description": "Rows per batch (default 8192).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "catalog": {
+                        "description": "Databricks default catalog.",
+                        "type": "string"
+                      },
+                      "location": {
+                        "description": "BigQuery location.",
+                        "type": "string"
+                      },
+                      "page_size": {
+                        "description": "BigQuery rows per page (default 10,000).",
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "project": {
+                        "description": "BigQuery project (required for BigQuery).",
+                        "type": "string"
+                      },
+                      "query": {
+                        "description": "One SQL statement to read; or give table.",
+                        "type": "string"
+                      },
+                      "role": {
+                        "description": "Snowflake role.",
+                        "type": "string"
+                      },
+                      "schema": {
+                        "description": "Snowflake or Databricks default schema.",
+                        "type": "string"
+                      },
+                      "table": {
+                        "description": "Table: up to three names joined with dots.",
+                        "type": "string"
+                      },
+                      "token": {
+                        "description": "Bearer token. Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "token_type": {
+                        "description": "Snowflake: PROGRAMMATIC_ACCESS_TOKEN (default), KEYPAIR_JWT or OAUTH.",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The account or workspace address, https://... Use a secret:// reference; inline credentials are refused.",
+                        "type": "string"
+                      },
+                      "warehouse": {
+                        "description": "Snowflake warehouse.",
+                        "type": "string"
+                      },
+                      "warehouse_id": {
+                        "description": "Databricks SQL warehouse id (required for Databricks).",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "url",
+                      "token"
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "connector": {
                     "const": "sqlserver"
                   }
                 },
@@ -2466,10 +3043,13 @@
               "description": "source connector.",
               "enum": [
                 "api",
+                "bigquery",
                 "csv",
+                "databricks",
                 "delta",
                 "excel",
                 "fixed_width",
+                "iceberg",
                 "json",
                 "kafka",
                 "mysql",
@@ -2480,6 +3060,7 @@
                 "postgresql",
                 "postgresql_cdc",
                 "sftp",
+                "snowflake",
                 "sqlserver",
                 "sqlserver_cdc"
               ]

@@ -45,6 +45,8 @@ pub mod sftp_io;
 pub mod sqlserver;
 pub mod sqlserver_cdc;
 pub mod sqlserver_io;
+pub mod warehouse;
+pub mod warehouse_io;
 
 use platform_core::Diagnostic;
 use std::sync::Arc;
@@ -61,6 +63,9 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(postgres_cdc::PostgresCdcConnector))?;
     registry.register(Arc::new(mysql_cdc::MySqlCdcConnector))?;
     registry.register(Arc::new(sqlserver_cdc::SqlServerCdcConnector))?;
+    for warehouse in warehouse::WAREHOUSES {
+        registry.register(Arc::new(warehouse))?;
+    }
     registry.register(Arc::new(mysql::MySqlConnector))?;
     registry.register(Arc::new(sqlserver::SqlServerConnector))?;
     registry.register(Arc::new(iceberg::IcebergConnector))?;

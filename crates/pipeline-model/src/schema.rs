@@ -262,6 +262,74 @@ fn sqlserver_cdc_source() -> Value {
     ]), "required": ["url", "table"] })
 }
 
+/// Snowflake, Databricks and `BigQuery` (E38-3): the same settings as a source and a sink.
+fn warehouse(sink: bool) -> Value {
+    let mut fields = vec![
+        (
+            "url",
+            secret("The account or workspace address, https://..."),
+        ),
+        ("token", secret("Bearer token.")),
+        ("table", text("Table: up to three names joined with dots.")),
+        (
+            "token_type",
+            text("Snowflake: PROGRAMMATIC_ACCESS_TOKEN (default), KEYPAIR_JWT or OAUTH."),
+        ),
+        ("warehouse", text("Snowflake warehouse.")),
+        ("role", text("Snowflake role.")),
+        (
+            "warehouse_id",
+            text("Databricks SQL warehouse id (required for Databricks)."),
+        ),
+        ("catalog", text("Databricks default catalog.")),
+        ("schema", text("Snowflake or Databricks default schema.")),
+        ("project", text("BigQuery project (required for BigQuery).")),
+        ("location", text("BigQuery location.")),
+    ];
+    if sink {
+        fields.push((
+            "mode",
+            choice(&["append", "upsert"], "Append rows, or merge them on keys."),
+        ));
+        fields.push(("keys", names("Key columns for upsert.")));
+        fields.push((
+            "rows_per_statement",
+            number("Rows per INSERT into the staging table (default 500)."),
+        ));
+    } else {
+        fields.push(("query", text("One SQL statement to read; or give table.")));
+        fields.push((
+            "page_size",
+            number("BigQuery rows per page (default 10,000)."),
+        ));
+        fields.push(("batch_size", number("Rows per batch (default 8192).")));
+    }
+    json!({ "type": "object", "properties": props(&fields), "required": ["url", "token"] })
+}
+
+/// Sources added with E38: change logs of `MySQL` and SQL Server, Iceberg tables, warehouses.
+fn later_sources(out: &mut Map<String, Value>) {
+    out.insert("mysql_cdc".into(), mysql_cdc_source());
+    out.insert("sqlserver_cdc".into(), sqlserver_cdc_source());
+    out.insert("iceberg".into(), iceberg_source());
+    for name in ["snowflake", "databricks", "bigquery"] {
+        out.insert(name.into(), warehouse(false));
+    }
+}
+
+fn iceberg_source() -> Value {
+    json!({ "type": "object", "properties": props(&[
+        ("url", secret("Catalog URI: an HTTP(S) REST endpoint, or postgres://... for a sql catalog.")),
+        ("token", secret("Bearer token for a REST catalog.")),
+        ("table", text("namespace.table")),
+        ("catalog", json!({ "type": "object", "description": "type (rest or sql), name, warehouse, properties." })),
+        ("snapshot_id", json!({ "type": "integer", "description": "Read this snapshot." })),
+        ("as_of", text("Read the table as it was at this time (RFC 3339).")),
+        ("columns", names("Only these columns.")),
+        ("batch_size", number("Rows per batch (default 8192).")),
+    ]), "required": ["url", "table"] })
+}
+
 fn sources() -> Map<String, Value> {
     let [on_malformed, quarantine] = malformed();
     let csv = file_source(&[
@@ -358,8 +426,7 @@ fn sources() -> Map<String, Value> {
     out.insert("sftp".into(), sftp);
     out.insert("api".into(), api_source());
     out.insert("postgresql_cdc".into(), cdc_source());
-    out.insert("mysql_cdc".into(), mysql_cdc_source());
-    out.insert("sqlserver_cdc".into(), sqlserver_cdc_source());
+    later_sources(&mut out);
     out.insert("nats".into(), nats_source());
     out.insert("kafka".into(), kafka_source());
     out
@@ -522,6 +589,9 @@ fn sinks() -> Map<String, Value> {
             ("format", choice(&["json"], "One JSON object per row.")),
         ]), "required": ["url", "subject", "stream"] }),
     );
+    for name in ["snowflake", "databricks", "bigquery"] {
+        out.insert(name.into(), warehouse(true));
+    }
     out
 }
 
