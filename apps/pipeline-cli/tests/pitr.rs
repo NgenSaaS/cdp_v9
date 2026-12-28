@@ -3,8 +3,8 @@
 //! two registrations: the restored control schema holds the first and not the second, and its
 //! audit chain verifies.
 //!
-//! Needs the `PostgreSQL` server programs (initdb, pg_ctl, pg_basebackup), found in `PG_BIN` or the
-//! newest `/usr/lib/postgresql/<n>/bin`; initdb refuses to run as root.
+//! Needs the `PostgreSQL` server programs (`initdb`, `pg_ctl`, `pg_basebackup`), found in `PG_BIN` or the
+//! newest `/usr/lib/postgresql/<n>/bin`; `initdb` refuses to run as root.
 #![cfg(feature = "it")]
 use serde_json::Value;
 use std::path::{Path, PathBuf};
