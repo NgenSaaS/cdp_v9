@@ -2,6 +2,7 @@
 pub mod api;
 pub mod api_io;
 pub mod api_source;
+pub mod change_rows;
 pub mod cloud_secrets;
 pub mod csv;
 pub mod csv_sink;
@@ -21,6 +22,7 @@ pub mod kafka;
 #[cfg(feature = "kafka")]
 pub mod kafka_io;
 pub mod mysql;
+pub mod mysql_cdc;
 pub mod mysql_io;
 pub mod nats;
 #[cfg(feature = "nats")]
@@ -41,6 +43,7 @@ pub mod secrets;
 pub mod sftp;
 pub mod sftp_io;
 pub mod sqlserver;
+pub mod sqlserver_cdc;
 pub mod sqlserver_io;
 
 use platform_core::Diagnostic;
@@ -56,6 +59,8 @@ pub fn builtin_registry() -> Result<registry::ConnectorRegistry, Diagnostic> {
     registry.register(Arc::new(json::JsonConnector))?;
     registry.register(Arc::new(postgres::PostgresConnector))?;
     registry.register(Arc::new(postgres_cdc::PostgresCdcConnector))?;
+    registry.register(Arc::new(mysql_cdc::MySqlCdcConnector))?;
+    registry.register(Arc::new(sqlserver_cdc::SqlServerCdcConnector))?;
     registry.register(Arc::new(mysql::MySqlConnector))?;
     registry.register(Arc::new(sqlserver::SqlServerConnector))?;
     registry.register(Arc::new(iceberg::IcebergConnector))?;

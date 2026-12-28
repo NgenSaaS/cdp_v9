@@ -594,7 +594,9 @@ const CONNECT_KINDS = [
   { id: 'kafka', label: 'Kafka topic', key: 'topic', target: 'Topic', placeholder: 'orders' },
   { id: 'nats', label: 'NATS JetStream', key: 'stream', target: 'Stream', placeholder: 'ORDERS' },
   { id: 'postgresql_cdc', label: 'PostgreSQL changes (CDC)', key: 'table', target: 'Table', placeholder: 'public.orders', cdc: true, untested: true },
-  { id: 'iceberg', label: 'Apache Iceberg (target only)', key: 'table', target: 'Table', placeholder: 'analytics.orders', iceberg: true, untested: true },
+  { id: 'mysql_cdc', label: 'MySQL changes (binary log)', key: 'table', target: 'Table', placeholder: 'shop.orders', logNote: 'Needs binlog_format=ROW and binlog_row_metadata=FULL, and an account with REPLICATION SLAVE and REPLICATION CLIENT. Starts at the end of the log: copy the table first.', untested: true },
+  { id: 'sqlserver_cdc', label: 'SQL Server changes (CDC)', key: 'table', target: 'Table', placeholder: 'dbo.orders', logNote: 'Uses SQL Server change data capture, run by SQL Server Agent. Capture is enabled for the table when it is off (needs sysadmin and db_owner).', untested: true },
+  { id: 'iceberg', label: 'Apache Iceberg', key: 'table', target: 'Table', placeholder: 'analytics.orders', iceberg: true, untested: true },
   { id: 'odbc', label: 'ODBC database', key: 'table', target: 'Default table', placeholder: 'dbo.orders', untested: true },
   { id: 'api', label: 'REST API (JSON)', key: null, api: true, noSecret: true, untested: true },
 ];
@@ -635,6 +637,7 @@ async function newConnectionScreen() {
       k.format ? field('File format', f.objFormat) : null,
       k.cdc ? h('div', { class: 'row' }, field('Replication slot', f.slot), field('Publication', f.publication)) : null,
       k.cdc ? note('Needs wal_level=logical and a role with REPLICATION. An unread slot holds back WAL on the source.') : null,
+      k.logNote ? note(k.logNote) : null,
       k.iceberg ? h('div', { class: 'row' }, field('Catalog', f.catalogType), field('Warehouse', f.warehouse)) : null,
       k.api ? [field('Endpoint', f.apiUrl), field('Records', f.records), field('Authentication', f.auth), authRows] : null,
       field('Extra settings (JSON, optional)', f.extra, 'Settings this form has no field for. Secrets must be references.'));

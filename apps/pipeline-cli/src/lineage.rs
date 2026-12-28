@@ -21,7 +21,15 @@ use pipeline_model::{CatalogInfo, Pipeline};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const DATABASES: [&str; 5] = ["postgresql", "postgresql_cdc", "mysql", "sqlserver", "odbc"];
+const DATABASES: [&str; 7] = [
+    "postgresql",
+    "postgresql_cdc",
+    "mysql",
+    "mysql_cdc",
+    "sqlserver",
+    "sqlserver_cdc",
+    "odbc",
+];
 
 fn text<'a>(config: &'a Value, key: &str) -> Option<&'a str> {
     config
@@ -87,6 +95,9 @@ fn from_connection_string(text: &str, scheme: &str) -> Option<(String, Option<St
 fn database_id(connector: &str, config: &Value) -> (String, String) {
     let scheme = match connector {
         "postgresql" => "postgres",
+        // A table followed through its change log is the same dataset as the table.
+        "mysql_cdc" => "mysql",
+        "sqlserver_cdc" => "sqlserver",
         other => other,
     };
     let url = text(config, "url").unwrap_or_default();
