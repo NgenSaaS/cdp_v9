@@ -10584,12 +10584,16 @@ async fn sign_in_provider(state: &Shared, client: Option<&str>) -> Option<Arc<Oi
 
 async fn console_oidc(State(state): State<Shared>, Query(params): Query<SignInFor>) -> ApiResult {
     let provider = sign_in_provider(&state, params.client.as_deref()).await;
+    let device = provider.as_ref().and_then(|o| o.device_start());
     Ok(ok(match provider.as_ref().and_then(|o| o.login_start()) {
         Some((authorization_endpoint, client_id, scope)) => serde_json::json!({
             "enabled": true,
             "authorization_endpoint": authorization_endpoint,
             "client_id": client_id,
             "scope": scope,
+            // For `pipeline-cli remote login` (E39-7), when the provider has a device flow.
+            "device_authorization_endpoint": device.as_ref().map(|d| d.0.clone()),
+            "token_endpoint": device.as_ref().map(|d| d.1.clone()),
         }),
         None => serde_json::json!({ "enabled": false }),
     }))

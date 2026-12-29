@@ -3,8 +3,8 @@
 //! request that the API authorises like any other, so a key sees and changes only its client's
 //! connections, pipelines, jobs and runs.
 //!
-//! The address comes from `--server` or `CDP_URL`; the key from `--key-file` (first line), or
-//! `CDP_API_KEY`. Plain `http` is refused except to this machine, so a key never crosses the
+//! The address comes from `--server` or `CDP_URL`; the key from `--key-file` (first line),
+//! `CDP_API_KEY`, or a person's sign-in saved by `remote login` (E39-7). Plain `http` is refused except to this machine, so a key never crosses the
 //! network in the clear.
 use platform_core::Diagnostic;
 use serde_json::{Value, json};
@@ -82,11 +82,17 @@ impl Remote {
         crate::agent::check_server(&server).map_err(|e| bad(e.message))?;
         let key = match key_file {
             Some(path) => crate::agent::read_token(path).map_err(|e| bad(e.message))?,
-            None => std::env::var("CDP_API_KEY")
+            None => match std::env::var("CDP_API_KEY")
                 .ok()
                 .map(|k| k.trim().to_owned())
                 .filter(|k| !k.is_empty())
-                .ok_or_else(|| bad("give a key with --key-file or CDP_API_KEY"))?,
+            {
+                Some(key) => key,
+                // A person's saved sign-in for this server (E39-7).
+                None => crate::login::token_for(&server)?.ok_or_else(|| {
+                    bad("give a key with --key-file or CDP_API_KEY, or sign in with pipeline-cli remote login")
+                })?,
+            },
         };
         Ok(Self {
             agent: ureq::AgentBuilder::new()

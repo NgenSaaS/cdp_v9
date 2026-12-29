@@ -164,6 +164,7 @@ pub mod exit;
 pub mod explain;
 pub mod kettle;
 pub mod lineage;
+pub mod login;
 pub mod mapping;
 pub mod metrics;
 pub mod migration;
