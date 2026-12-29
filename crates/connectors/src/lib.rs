@@ -14,6 +14,7 @@ pub mod extensions;
 pub mod file_connectors;
 pub mod files;
 pub mod formats;
+pub mod http;
 pub mod iceberg;
 #[cfg(feature = "iceberg")]
 pub mod iceberg_io;

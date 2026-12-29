@@ -38,13 +38,7 @@ fn env(name: &str) -> Option<String> {
 /// every `https://` call would fail.
 #[must_use]
 pub fn agent(timeout: Duration) -> ureq::Agent {
-    let builder = ureq::AgentBuilder::new().timeout(timeout);
-    match ureq::native_tls::TlsConnector::new() {
-        Ok(tls) => builder.tls_connector(std::sync::Arc::new(tls)),
-        // No usable trust store: HTTPS calls then fail with a clear transport error.
-        Err(_) => builder,
-    }
-    .build()
+    crate::http::builder().timeout(timeout).build()
 }
 
 fn check_https(url: &str) -> Result<(), Diagnostic> {

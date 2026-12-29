@@ -239,7 +239,7 @@ mod tests {
             url: String::new(),
             namespace: "prod".into(),
             api_key: None,
-            agent: ureq::agent(),
+            agent: connectors::http::builder().build(),
         };
         let source = DatasetId {
             namespace: "file".into(),

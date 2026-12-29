@@ -45,11 +45,11 @@ pub fn path() -> Result<PathBuf, Diagnostic> {
     Ok(base.join("cdp").join("login.json"))
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(30))
+/// An HTTP agent for `url`, through the client's proxy if one is set (E39-9).
+fn agent(url: &str) -> Result<ureq::Agent, Diagnostic> {
+    Ok(crate::net::agent(url, Duration::from_secs(30))?
         .redirects(0)
-        .build()
+        .build())
 }
 
 /// An address the token may travel to: https, or http on this machine.
@@ -57,12 +57,8 @@ fn check(url: &str) -> Result<(), Diagnostic> {
     crate::agent::check_server(url).map_err(|e| bad(format!("{url}: {}", e.message)))
 }
 
-fn form(
-    agent: &ureq::Agent,
-    url: &str,
-    fields: &[(&str, &str)],
-) -> Result<(u16, Value), Diagnostic> {
-    let response = match agent.post(url).send_form(fields) {
+fn form(url: &str, fields: &[(&str, &str)]) -> Result<(u16, Value), Diagnostic> {
+    let response = match agent(url)?.post(url).send_form(fields) {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
         Err(e) => {
             return Err(bad(format!(
@@ -140,13 +136,12 @@ pub fn login(
 ) -> Result<(Saved, PathBuf), Diagnostic> {
     check(server)?;
     let server = server.trim_end_matches('/');
-    let agent = agent();
     let mut url = format!("{server}/console/oidc");
     if let Some(client) = client {
         url.push_str("?client=");
         url.push_str(client);
     }
-    let config: Value = agent
+    let config: Value = agent(&url)?
         .get(&url)
         .call()
         .map_err(|e| bad(format!("cannot ask {server} how to sign in: {}", e.kind())))?
@@ -173,11 +168,7 @@ pub fn login(
     } else {
         format!("{scope} offline_access")
     };
-    let (status, started) = form(
-        &agent,
-        device,
-        &[("client_id", client_id), ("scope", &scope)],
-    )?;
+    let (status, started) = form(device, &[("client_id", client_id), ("scope", &scope)])?;
     if status != 200 {
         return Err(bad(format!(
             "the identity provider would not start a sign-in ({status}){}",
@@ -200,7 +191,7 @@ pub fn login(
     tell(&format!(
         "To sign in, open {address}\nand check that it shows the code {user_code}"
     ));
-    let found = poll(&agent, token, client_id, code, &started)?;
+    let found = poll(token, client_id, code, &started)?;
     let saved = Saved {
         server: server.to_owned(),
         client: client.map(str::to_owned),
@@ -217,7 +208,6 @@ pub fn login(
 /// Polls the token endpoint until the person approves: the access token, the refresh token
 /// and when the access token expires.
 fn poll(
-    agent: &ureq::Agent,
     token: &str,
     client_id: &str,
     code: &str,
@@ -234,7 +224,6 @@ fn poll(
             ));
         }
         let (status, body) = form(
-            agent,
             token,
             &[
                 ("grant_type", DEVICE_GRANT),
@@ -303,7 +292,6 @@ pub fn token_for(server: &str) -> Result<Option<String>, Diagnostic> {
     };
     check(&saved.token_endpoint)?;
     let (status, body) = form(
-        &agent(),
         &saved.token_endpoint,
         &[
             ("grant_type", "refresh_token"),

@@ -130,14 +130,13 @@ struct Client {
 }
 
 impl Client {
-    fn new(options: &AgentOptions, token: &Arc<Mutex<String>>) -> Self {
-        Self {
-            agent: ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(60))
-                .build(),
+    /// Through the client's proxy, if the environment names one (E39-9).
+    fn new(options: &AgentOptions, token: &Arc<Mutex<String>>) -> Result<Self, Diagnostic> {
+        Ok(Self {
+            agent: crate::net::agent(&options.server, Duration::from_secs(60))?.build(),
             server: options.server.clone(),
             token: token.clone(),
-        }
+        })
     }
 
     fn token(&self) -> String {
@@ -198,7 +197,7 @@ pub fn run_agent(options: &AgentOptions) -> Result<AgentReport, Diagnostic> {
     let token = Arc::new(Mutex::new(options.token.clone()));
     let started = chrono::Utc::now().to_rfc3339();
     // Say who this is before asking for work, so a first look at the console shows it.
-    let hello = Client::new(options, &token);
+    let hello = Client::new(options, &token)?;
     let _ = hello.post("/v1/agent/ping", &facts(options, &started));
     let done = Arc::new(AtomicBool::new(false));
     let background = if options.once {
@@ -213,7 +212,10 @@ pub fn run_agent(options: &AgentOptions) -> Result<AgentReport, Diagnostic> {
                 done.clone(),
             );
             threads.push(std::thread::spawn(move || {
-                let client = Client::new(&options, &token);
+                // Made once already above, with the same settings.
+                let Ok(client) = Client::new(&options, &token) else {
+                    return;
+                };
                 while !sleep_unless(&options, &done, Duration::from_secs(30)) {
                     let _ = client.post("/v1/agent/ping", &facts(&options, &started));
                 }
@@ -314,7 +316,7 @@ fn write_token_file(path: &std::path::Path, token: &str) -> Result<(), Diagnosti
 }
 
 fn rotate_with(options: &AgentOptions, token: &Arc<Mutex<String>>) -> Result<String, Diagnostic> {
-    let client = Client::new(options, token);
+    let client = Client::new(options, token)?;
     let answer = client
         .post("/v1/agent/rotate", &json!({ "grace_minutes": 10 }))
         .map_err(bad)?;
@@ -369,9 +371,7 @@ pub fn enrol(
         )));
     }
     let probe = AgentOptions::new(server, "");
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(60))
-        .build();
+    let agent = crate::net::agent(server, Duration::from_secs(60))?.build();
     let answer = post_with(
         &agent,
         server,
@@ -408,7 +408,7 @@ fn wait(options: &AgentOptions) {
 }
 
 fn run_slot(options: &AgentOptions, token: &Arc<Mutex<String>>) -> Result<AgentReport, Diagnostic> {
-    let client = Client::new(options, token);
+    let client = Client::new(options, token)?;
     let mut report = AgentReport::default();
     flush_spool(&client, options);
     loop {
@@ -843,7 +843,7 @@ mod tests {
         let (server, handle) = scripted(vec![(503, "{}")]);
         let mut options = AgentOptions::new(server, "t");
         options.spool_dir = Some(dir.clone());
-        let client = Client::new(&options, &Arc::new(Mutex::new("t".into())));
+        let client = Client::new(&options, &Arc::new(Mutex::new("t".into()))).unwrap();
         assert_eq!(flush_spool(&client, &options), 0);
         assert_eq!(
             handle.join().unwrap().len(),
@@ -860,7 +860,7 @@ mod tests {
             (200, r#"{"accepted":true}"#),
         ]);
         options.server = server;
-        let client = Client::new(&options, &Arc::new(Mutex::new("t".into())));
+        let client = Client::new(&options, &Arc::new(Mutex::new("t".into()))).unwrap();
         assert_eq!(flush_spool(&client, &options), 2);
         let paths = handle.join().unwrap();
         assert!(paths[0].contains("/v1/agent/jobs/11/complete"), "{paths:?}");
@@ -874,7 +874,7 @@ mod tests {
         spool_write(&dir, 15, &json!({ "state": "failed" })).unwrap();
         let (server, handle) = scripted(vec![(401, "{}")]);
         options.server = server;
-        let client = Client::new(&options, &Arc::new(Mutex::new("t".into())));
+        let client = Client::new(&options, &Arc::new(Mutex::new("t".into()))).unwrap();
         assert_eq!(flush_spool(&client, &options), 0);
         handle.join().unwrap();
         assert!(dir.join("15.json").exists());

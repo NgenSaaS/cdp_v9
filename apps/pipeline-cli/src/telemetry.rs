@@ -320,7 +320,7 @@ mod tests {
             url: String::new(),
             headers: vec![],
             resource: vec![("service.name".into(), "cdp-pipeline".into())],
-            agent: ureq::agent(),
+            agent: connectors::http::builder().build(),
         };
         let evidence = Evidence {
             run_id: "r1".into(),

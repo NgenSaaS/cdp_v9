@@ -247,7 +247,9 @@ pub fn request_seal(body: &serde_json::Value) -> Result<serde_json::Value, Vec<D
                 .with_code("PLAT-SEAL-502"),
         ]
     };
-    let response = ureq::post(&format!("{}/v1/seal", url.trim_end_matches('/')))
+    let response = connectors::http::builder()
+        .build()
+        .post(&format!("{}/v1/seal", url.trim_end_matches('/')))
         .set("Authorization", &format!("Bearer {token}"))
         .set("Content-Type", "application/json")
         .timeout(std::time::Duration::from_secs(60))

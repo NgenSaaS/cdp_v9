@@ -95,9 +95,7 @@ impl Remote {
             },
         };
         Ok(Self {
-            agent: ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(120))
-                .build(),
+            agent: crate::net::agent(&server, Duration::from_secs(120))?.build(),
             server: server.trim_end_matches('/').to_owned(),
             key,
             workspace: workspace.map(str::to_owned),

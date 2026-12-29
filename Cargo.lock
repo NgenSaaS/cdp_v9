@@ -5737,6 +5737,7 @@ dependencies = [
  "kettle",
  "lettre",
  "mysql",
+ "native-tls",
  "pipeline-model",
  "planner",
  "platform-core",

@@ -378,7 +378,7 @@ pub fn start_with_token(
 /// Asks the platform who the token belongs to, again and again; a failure marks the platform down
 /// and the next success marks it up. Nothing here ends the process.
 fn poll_loop(base: &str, token: &str, every: Duration, status: &Status, stop: &AtomicBool) {
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::http_builder()
         .timeout(Duration::from_secs(5))
         .redirects(0)
         .build();
@@ -642,5 +642,16 @@ fn sync_thread(config: &Config, token: &str, status: &Status, stop: &AtomicBool)
             }
         }
         nap(every);
+    }
+}
+
+/// An agent builder whose `https://` calls verify TLS against the system's trust store. ureq
+/// never uses native-tls unless given a connector: without one every `https://` call fails.
+#[must_use]
+pub fn http_builder() -> ureq::AgentBuilder {
+    let builder = ureq::AgentBuilder::new();
+    match native_tls::TlsConnector::new() {
+        Ok(tls) => builder.tls_connector(std::sync::Arc::new(tls)),
+        Err(_) => builder,
     }
 }

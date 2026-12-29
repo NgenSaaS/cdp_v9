@@ -1,0 +1,66 @@
+name: windows
+
+# The client agent and the command line on Windows (E39-9): a client's machine is often Windows.
+# The build is long, so it runs when the code a client's machine uses changes, weekly, and on
+# demand.
+on:
+  pull_request:
+    paths:
+      - apps/pipeline-cli/src/agent.rs
+      - apps/pipeline-cli/src/net.rs
+      - apps/pipeline-cli/src/remote.rs
+      - apps/pipeline-cli/src/login.rs
+      - apps/pipeline-cli/src/report.rs
+      - apps/pipeline-cli/src/sealed.rs
+      - apps/pipeline-cli/tests/agent.rs
+      - crates/connectors/src/http.rs
+      - Cargo.lock
+      - .github/workflows/windows.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/pipeline-cli/src/agent.rs
+      - apps/pipeline-cli/src/net.rs
+      - crates/connectors/src/http.rs
+      - Cargo.lock
+      - .github/workflows/windows.yml
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  agent:
+    name: Agent and command line on Windows
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+      # The runner image has PostgreSQL installed and stopped (PGBIN, PGDATA, PGUSER, PGPASSWORD).
+      - name: Start the runner's PostgreSQL
+        shell: pwsh
+        run: |
+          & "$env:PGBIN\pg_ctl" start -D "$env:PGDATA" -w
+          & "$env:PGBIN\psql" -c "CREATE ROLE smoke LOGIN SUPERUSER PASSWORD 'smoke'"
+          & "$env:PGBIN\psql" -c "CREATE DATABASE platform_test OWNER smoke"
+      - name: Build the command line and the agent tests
+        run: cargo test -p pipeline-cli --features it --locked --test agent --no-run
+      - name: The command line starts
+        run: cargo run -q -p pipeline-cli --features it --locked -- --version
+      - name: Unit tests for the agent, the proxy choice and the client side
+        run: "cargo test -p pipeline-cli --features it --locked --lib -- agent:: net:: login:: report::"
+      - name: An agent takes, runs and reports jobs, and is enrolled, rotated and watched
+        env:
+          CDP_IT_PG_URL: postgres://smoke:smoke@localhost:5432/platform_test
+          CDP_IT_REQUIRE_ALL: "1"
+        run: cargo test -p pipeline-cli --features it --locked --test agent -- --test-threads=1

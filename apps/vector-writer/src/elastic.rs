@@ -140,7 +140,7 @@ impl Elastic {
             )),
             _ => None,
         };
-        let mut builder = ureq::AgentBuilder::new()
+        let mut builder = crate::http_builder()
             .timeout(Duration::from_secs(60))
             .redirects(0);
         if let Some(path) = &c.tls_ca_file {

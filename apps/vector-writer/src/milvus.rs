@@ -119,7 +119,7 @@ impl Milvus {
             distance: c.distance,
             metric: c.metric(),
             token,
-            agent: ureq::AgentBuilder::new()
+            agent: crate::http_builder()
                 .timeout(Duration::from_secs(60))
                 .redirects(0)
                 .build(),

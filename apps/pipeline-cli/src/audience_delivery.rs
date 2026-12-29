@@ -565,7 +565,7 @@ impl RestOutput {
             })
             .unwrap_or_default();
         Ok(Self {
-            agent: ureq::AgentBuilder::new()
+            agent: connectors::http::builder()
                 .timeout(Duration::from_secs(30))
                 .redirects(0)
                 .build(),

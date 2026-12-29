@@ -786,7 +786,7 @@ mod tests {
                 role_map,
             },
             jwks_uri: String::new(),
-            agent: ureq::agent(),
+            agent: connectors::http::builder().build(),
             keys: RwLock::new((Instant::now(), JwkSet { keys: vec![] })),
             refresh_every: REFRESH_AT_MOST_EVERY,
         }

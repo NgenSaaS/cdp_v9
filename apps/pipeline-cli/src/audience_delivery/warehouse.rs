@@ -217,7 +217,7 @@ impl WarehouseOutput {
         }
         Ok(Self {
             kind,
-            agent: ureq::AgentBuilder::new()
+            agent: connectors::http::builder()
                 .timeout(Duration::from_secs(60))
                 .redirects(0)
                 .build(),

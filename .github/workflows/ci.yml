@@ -36,6 +36,8 @@ jobs:
           if grep -rn "NoTls" --include=*.rs crates apps; then
             echo "use connectors::pg::connect, which enforces the TLS policy"; exit 1
           fi
+      - name: Outgoing HTTP clients set TLS (E39-9)
+        run: python3 scripts/check-http-clients.py
       - name: ODBC driver manager (the odbc feature links unixODBC)
         run: sudo apt-get update -q && sudo apt-get install -y -q unixodbc-dev
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings

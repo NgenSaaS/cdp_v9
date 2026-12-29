@@ -299,7 +299,7 @@ impl Embedder {
             EmbedConfig::Cohere { api_key, .. } => Some(resolve(api_key)?),
         };
         let secs = config.common().timeout_seconds;
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::http_builder()
             .timeout(Duration::from_secs(secs))
             .redirects(0)
             .build();
