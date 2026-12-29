@@ -77,7 +77,13 @@ pipeline-cli run orders.yaml
 
 A downloaded job is one file holding its stages and every pipeline. `pipeline-cli run nightly-load.job.yaml` runs the stages in order (the pipelines of a stage one after another), stops at the first failure, and says how to start again from that stage with `--from-stage N`.
 
-A run on your own machine reports nothing to the platform: no run history, logs, set-aside rows or lineage appear in the console, and a schedule is yours to set (cron, Task Scheduler, an orchestrator). For runs in your own network that do report back, use an agent (console, Where it runs). The console's pipeline and job pages have the same **Download portable** button.
+By default a run on your own machine reports nothing to the platform, and a schedule is yours to set (cron, Task Scheduler, an orchestrator). Add `--report` to tell the platform how the run went:
+
+```sh
+CDP_URL=https://cdp.example.com CDP_API_KEY_FILE=~/.cdp-key pipeline-cli run orders.yaml --report
+```
+
+The run then appears in the pipeline's run history as **Own machine · <host>** (reason `external`), with its row counts, its `evidence.json`, its lineage in the catalog, and in usage and anomaly checks; a failed run is recorded as failed with its error. A job file reports each pipeline as it finishes. It uses the same address and key, or saved sign-in, as `remote`, and needs the operator role. The host name is `CDP_HOST_NAME`, else `HOSTNAME` or `COMPUTERNAME`. Only the outcome is sent, never the file or its secrets; logs and set-aside rows stay on your machine. If the report cannot be sent, the run's own result is unchanged and a warning is printed. The API is `POST /v1/pipelines/{name}/reports`. For runs in your own network that the platform schedules and watches, use an agent (console, Where it runs). The console's pipeline and job pages have the same **Download portable** button.
 
 ## Sealed: the secrets inside, for one machine
 

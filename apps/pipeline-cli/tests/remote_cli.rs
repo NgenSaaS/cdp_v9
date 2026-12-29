@@ -284,6 +284,80 @@ fn a_client_works_from_a_terminal_with_its_own_key() {
         "{}",
         says(&o)
     );
+
+    // With --report the run on this machine tells the platform how it went (E39-8): it shows in
+    // the client's run history as run on its own machine, with its evidence; so does a failure.
+    let reporting = |args: &[&str]| -> Output {
+        Command::new(CLI)
+            .args(args)
+            .current_dir(&dir)
+            .env("CDP_IT_PG_URL", &url)
+            .env("CDP_STATE_DIR", dir.join("state"))
+            .env("CDP_EVIDENCE_DIR", dir.join("evidence"))
+            .env("CDP_URL", format!("http://{a}"))
+            .env("CDP_API_KEY_FILE", &key_file)
+            .env("CDP_HOST_NAME", "edge-1")
+            .env_remove("CDP_CONTROL_URL")
+            .output()
+            .unwrap()
+    };
+    let run_number = |o: &Output| -> i64 {
+        says(o)
+            .split("reported to the platform as run ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no report: {}", says(o)))
+    };
+    let o = reporting(&["run", "copy.yaml", "--report"]);
+    assert!(o.status.success(), "{}", says(&o));
+    let reported = run_number(&o);
+    let (s, run) = call(&a, &key, "GET", &format!("/v1/runs/{reported}"), "");
+    assert_eq!(s, 200, "{run}");
+    assert_eq!(
+        (
+            run["reason"].as_str(),
+            run["ran_on"].as_str(),
+            run["state"].as_str(),
+            run["rows_written"].as_i64()
+        ),
+        (
+            Some("external"),
+            Some("own:edge-1"),
+            Some("succeeded"),
+            Some(7)
+        ),
+        "{run}"
+    );
+    assert!(
+        run["artifacts"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x["name"] == "evidence.json")),
+        "{run}"
+    );
+    std::fs::write(dir.join("copy-bad.yaml"), saved.replace(".src", ".missing")).unwrap();
+    let o = reporting(&["run", "copy-bad.yaml", "--report"]);
+    assert!(!o.status.success(), "{}", says(&o));
+    let failed = run_number(&o);
+    let (_, run) = call(&a, &key, "GET", &format!("/v1/runs/{failed}"), "");
+    assert_eq!(
+        (run["state"].as_str(), run["reason"].as_str()),
+        (Some("failed"), Some("external")),
+        "{run}"
+    );
+    assert!(
+        run["error"].as_str().is_some_and(|e| e.contains("missing")),
+        "{run}"
+    );
+    // Another client's run cannot be reported with acme's key.
+    let (s, refused) = call(
+        &a,
+        &key,
+        "POST",
+        "/v1/pipelines/theirs/reports",
+        &json!({"outcome": "succeeded", "run_id": "r1", "rows_read": 1, "rows_written": 1, "started_at": chrono::Utc::now().to_rfc3339(), "host": "x"}).to_string(),
+    );
+    assert_eq!(s, 404, "acme's key sees only acme's pipelines: {refused}");
     let broken_doc = document
         .replace("name: copy", "name: broken")
         .replace(".src }", ".missing }");

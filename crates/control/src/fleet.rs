@@ -94,7 +94,7 @@ impl Control {
                             count(*) FILTER (WHERE state = 'failed' AND finished_at > now() - interval '24 hours'),
                             max(heartbeat_at) FILTER (WHERE state = 'running')
                      FROM {s}.jobs
-                     WHERE ran_on IS NOT NULL AND ran_on NOT LIKE 'agent:%'
+                     WHERE ran_on IS NOT NULL AND ran_on NOT LIKE 'agent:%' AND ran_on NOT LIKE 'own:%'
                        AND started_at > now() - interval '7 days'
                      GROUP BY ran_on ORDER BY max(started_at) DESC"
                 ),

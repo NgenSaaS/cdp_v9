@@ -711,6 +711,144 @@
         }
       }
     },
+    "/v1/pipelines/{name}/reports": {
+      "post": {
+        "operationId": "report_run",
+        "summary": "Record a run made on a machine of your own (`pipeline-cli run --report`): it shows in run history, usage and lineage, as run on `own:<host>`",
+        "responses": {
+          "404": {
+            "description": "Not registered, no such version, or this run was reported already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No valid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The control database or the identity provider is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role is below operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The report is not well formed: started_at, outcome, version or lineage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "tags": [
+          "runs"
+        ],
+        "x-required-role": "operator",
+        "description": "Requires the operator role.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "started_at",
+                  "outcome"
+                ],
+                "properties": {
+                  "started_at": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "integer"
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "succeeded",
+                      "failed"
+                    ]
+                  },
+                  "run_id": {
+                    "type": "string"
+                  },
+                  "rows_read": {
+                    "type": "integer"
+                  },
+                  "rows_written": {
+                    "type": "integer"
+                  },
+                  "bytes_written": {
+                    "type": "integer"
+                  },
+                  "lineage": {
+                    "type": "object"
+                  },
+                  "evidence": {
+                    "type": "string",
+                    "description": "The run's evidence.json, at most 4 MiB."
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/pipelines/{name}/pause": {
       "post": {
         "operationId": "pause",

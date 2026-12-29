@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 291] = [
+pub const ROUTES: [Route; 292] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -401,6 +401,12 @@ pub const ROUTES: [Route; 291] = [
         "/v1/pipelines/{name}/runs",
         Permission::Operate,
         Some("run.trigger"),
+    ),
+    route(
+        "post",
+        "/v1/pipelines/{name}/reports",
+        Permission::Operate,
+        Some("run.report"),
     ),
     route(
         "post",
@@ -1554,6 +1560,7 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
         .route("/v1/pipelines/{name}", get(pipeline))
         .route("/v1/pipelines/{name}/versions/{version}", get(version))
         .route("/v1/pipelines/{name}/runs", post(trigger))
+        .route("/v1/pipelines/{name}/reports", post(report_run))
         .route("/v1/pipelines/{name}/pause", post(pause))
         .route("/v1/pipelines/{name}/resume", post(resume))
         .route("/v1/runs", get(runs))
@@ -10412,6 +10419,98 @@ async fn trigger(
     Ok(with_detail(
         (StatusCode::ACCEPTED, axum::Json(views::job(&job, None))).into_response(),
         format!("job {} v{}", job.id, job.version),
+    ))
+}
+
+/// A run on a machine of the client's own, reported afterwards (E39-8): `pipeline-cli run
+/// <file> --report`. Body: `outcome` (`succeeded` or `failed`), `started_at`, `host`,
+/// `version` (optional), and for a success `run_id`, `rows_read`, `rows_written`,
+/// `bytes_written`, `lineage`, `evidence` (the evidence.json text); for a failure `error`.
+async fn report_run(
+    State(state): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(name): Path<String>,
+    text: String,
+) -> ApiResult {
+    let bad = |m: &str| ApiError::from(Diagnostic::invalid("report", m).with_code("PLAT-API-422"));
+    let body: Value = serde_json::from_str(&text).map_err(|_| bad("the report is not JSON"))?;
+    let started_at = body["started_at"]
+        .as_str()
+        .and_then(|t| t.parse::<chrono::DateTime<chrono::Utc>>().ok())
+        .filter(|t| *t <= chrono::Utc::now() + chrono::Duration::minutes(5))
+        .ok_or_else(|| bad("started_at: the time the run started (RFC 3339, not in the future)"))?;
+    let host: String = body["host"]
+        .as_str()
+        .unwrap_or("unknown")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
+        .take(100)
+        .collect();
+    let host = if host.is_empty() {
+        "unknown".to_owned()
+    } else {
+        host
+    };
+    let version = match &body["version"] {
+        Value::Null => None,
+        v => Some(
+            v.as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(|| bad("version: a number"))?,
+        ),
+    };
+    let count = |key: &str| body[key].as_u64().unwrap_or(0);
+    let outcome = match body["outcome"].as_str() {
+        Some("succeeded") => {
+            let lineage = match &body["lineage"] {
+                Value::Null => None,
+                l => Some(
+                    serde_json::from_value::<control::catalog::RunLineage>(l.clone())
+                        .map_err(|_| bad("lineage: the run's inputs and outputs"))?,
+                ),
+            };
+            let evidence = body["evidence"].as_str().filter(|e| e.len() <= 4 << 20);
+            control::queue::Outcome::Succeeded {
+                run_id: body["run_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(100)
+                    .collect(),
+                rows_read: count("rows_read"),
+                rows_written: count("rows_written"),
+                bytes_written: count("bytes_written"),
+                artifacts: evidence
+                    .map(|content| control::queue::Artifact {
+                        name: "evidence.json".into(),
+                        media_type: "application/json".into(),
+                        content: content.to_owned(),
+                    })
+                    .into_iter()
+                    .collect(),
+                lineage,
+            }
+        }
+        Some("failed") => control::queue::Outcome::Failed {
+            error: body["error"]
+                .as_str()
+                .unwrap_or("the run failed")
+                .chars()
+                .take(4000)
+                .collect(),
+        },
+        _ => return Err(bad("outcome: succeeded or failed")),
+    };
+    let key = control::pipeline_key(&workspace(scope.workspace), &name);
+    let detail = format!("{key} on own:{host}");
+    let job = with_control(&state, move |c| {
+        let id = c.record_external_run(&key, version, started_at, &host, &outcome)?;
+        c.job(id)
+    })
+    .await?;
+    Ok(with_detail(
+        (StatusCode::CREATED, axum::Json(views::job(&job, None))).into_response(),
+        detail,
     ))
 }
 
