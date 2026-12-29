@@ -246,6 +246,7 @@ EPICS = [
   ('E39-7', 'Signing in to the command line as a person, through the provider (OAuth device flow)', 5, 'M5', 'pipeline-cli login stores a token for the person; commands act and are audited under their name'),
   ('E39-8', 'Portable and sealed runs report back to the platform', 3, 'M5', 'pipeline-cli run --report records the run in run history, usage and lineage as run on the client\'s own machine'),
   ('E39-9', 'The agent behind a proxy and on Windows, tested in CI; https works for every outgoing call', 5, 'M5', 'an agent behind an authenticating proxy takes and runs its job over TLS; the agent tests pass on a Windows runner'),
+  ('E39-10', 'Benchmark numbers from CI, with the machine recorded beside them', 3, 'M5', 'docs/BENCHMARKS.md shows CSV to PostgreSQL at 1M and 10M rows for this platform and Sling from a named CI run'),
   ('E39-4', 'A live check of the Snowflake, Databricks and BigQuery connectors against real accounts, run by the operator with their own test credentials', 3, 'M5', 'One command reads, appends and upserts on a test table in each configured warehouse and reports what passed'),
  ]),
 ]

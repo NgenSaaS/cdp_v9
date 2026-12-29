@@ -1,0 +1,70 @@
+name: benchmarks
+
+# CSV to PostgreSQL at 1M and 10M rows, this platform and Sling, on a release build (E39-10).
+# GitHub's hosted runners are shared machines whose CPU can differ from run to run, so every run
+# records the machine it ran on beside its numbers, and each load runs three times. The numbers
+# in docs/BENCHMARKS.md name the run they came from.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 1 * *"
+  pull_request:
+    paths:
+      - benchmarks/run.sh
+      - .github/workflows/benchmarks.yml
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Sling's release, pinned so runs compare.
+  SLING_VERSION: v1.6.10
+
+jobs:
+  csv-to-postgresql:
+    name: CSV to PostgreSQL, 1M and 10M rows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - run: cargo build --release -p pipeline-cli --locked
+      - run: pip install --quiet psycopg2-binary
+      - name: Sling, from its GitHub release
+        run: |
+          curl -fsSL -o /tmp/sling.tgz "https://github.com/slingdata-io/sling-cli/releases/download/${SLING_VERSION}/sling_linux_amd64.tar.gz"
+          sudo tar -xzf /tmp/sling.tgz -C /usr/local/bin sling
+          sling --version
+      - run: docker compose up -d --wait postgres
+      - name: Run (three loads of each size, each tool)
+        env:
+          BENCH_PG_URL: postgres://platform:platform@localhost:55432/platform_test
+          BENCH_SLING: "1"
+          BENCH_REPEAT: "3"
+        run: benchmarks/run.sh 1000000 10000000 | tee /tmp/bench.txt
+      - name: Summary
+        run: |
+          {
+            echo '## CSV to PostgreSQL'
+            echo '```'
+            cat /tmp/bench.txt
+            echo '```'
+            echo '### Machine'
+            echo '```json'
+            cat benchmarks/results/*.machine.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ github.run_id }}
+          path: |
+            benchmarks/results/*.json
+            /tmp/bench.txt
+      - run: docker compose down -v
+        if: always()

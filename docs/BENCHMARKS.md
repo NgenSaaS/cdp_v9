@@ -8,6 +8,19 @@
 
 The faucet-stream command line is deliberately not guessed: `run.sh` prints a notice where it belongs, and the vendor's documented invocation has to be added there.
 
+## In CI (E39-10)
+
+The `benchmarks` workflow (`.github/workflows/benchmarks.yml`) runs this on a release build, three
+loads of each size per tool, with Sling pinned to a release (`SLING_VERSION`). It runs monthly, on
+demand, and when the script or the workflow changes. Each run uploads the per-load results and
+`<timestamp>.machine.json`: the CPU model and count, memory, PostgreSQL version and settings, each
+tool's version and the commit. The numbers are in the run's summary.
+
+GitHub's hosted runners are shared virtual machines and the CPU model can differ between runs, so a
+result belongs to the machine its run recorded. Compare tools within one run, not across runs on
+different machines. A dedicated, unshared machine would need a self-hosted runner, which this
+repository does not have.
+
 ## How to run
 
 ```bash
@@ -18,7 +31,7 @@ benchmarks/run.sh                 # 1M and 10M rows
 BENCH_SLING=1 benchmarks/run.sh   # also Sling, when installed
 ```
 
-Results go to `benchmarks/results/<timestamp>.json`. When you publish a run, record beside the numbers: the machine (CPU, memory, disk), PostgreSQL version and settings, each tool's version, and the exact command.
+Results go to `benchmarks/results/<timestamp>.json`, and the machine to `<timestamp>.machine.json` (`BENCH_REPEAT=3` loads each size three times). When you publish a run, record beside the numbers: the machine (CPU, memory, disk), PostgreSQL version and settings, each tool's version, and the exact command.
 
 ## What is measured, and what is not
 
