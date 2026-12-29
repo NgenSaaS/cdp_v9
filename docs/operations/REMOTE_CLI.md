@@ -17,10 +17,32 @@ export CDP_API_KEY_FILE=~/.zorvek/key
 
 The program refuses a plain `http` address unless it is this machine, so a key never crosses the network in the clear.
 
+## Signing in as yourself (E39-7)
+
+Instead of a shared key, a person can sign in through the identity provider: the platform's, or their own company's with `--client`.
+
+```
+pipeline-cli remote --server https://zorvek.example.com login --client acme
+To sign in, open https://login.acme.example/activate?user_code=WDJB-MJHT
+and check that it shows the code WDJB-MJHT
+signed in to https://zorvek.example.com as a person of acme; kept in /home/ada/.config/cdp/login.json
+```
+
+Approve in a browser, on any device. From then on `remote` commands act as you, with the role your groups give, and the audit log names you.
+
+- **The token is kept** in `CDP_LOGIN_FILE`, or in `login.json` in your configuration folder (`$XDG_CONFIG_HOME/cdp`, `~/.config/cdp`, or `%APPDATA%\cdp` on Windows). On Unix the file is readable by you only.
+- **Renewal.** When the token expires it is renewed with the provider's refresh token, if the provider gave one; otherwise run `login` again.
+- **Signing out.** `remote logout` forgets the sign-in.
+- **A key still wins.** `--key-file` or `CDP_API_KEY` takes precedence over a saved sign-in, which is used only for the server it was made for.
+
+**What the provider needs.** It must offer the OAuth device flow: a `device_authorization_endpoint` in its discovery document. Okta, Entra ID, Auth0 and Keycloak do, but the app must allow the device code grant. The client id is the console's sign-in client (`client_id` in the client's sign-in setting, or `CDP_OIDC_CLIENT_ID` for the platform), so allow the device code grant for that app, and the refresh token grant if tokens should renew. Without a device flow, `login` says so and a key is the way.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
+| `remote login [--client <client>]` | Sign in as yourself through the provider (above) |
+| `remote logout` | Forget the saved sign-in |
 | `remote whoami` | Who the key signs in as, its role and client |
 | `remote connections` | The client's connections and whether their last test passed |
 | `remote pipelines` | The client's pipelines: what each reads and writes, its mode, version and last run |

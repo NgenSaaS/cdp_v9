@@ -288,6 +288,8 @@ pub struct Oidc {
     login: Option<LoginClient>,
     authorization_endpoint: Option<String>,
     token_endpoint: Option<String>,
+    /// For signing in from a terminal (RFC 8628), when the provider offers it (E39-7).
+    device_authorization_endpoint: Option<String>,
     jwks_uri: String,
     agent: ureq::Agent,
     keys: RwLock<(Instant, JwkSet)>,
@@ -388,7 +390,12 @@ impl Oidc {
             endpoint("authorization_endpoint"),
             endpoint("token_endpoint"),
         );
-        for url in authorization_endpoint.iter().chain(&token_endpoint) {
+        let device_authorization_endpoint = endpoint("device_authorization_endpoint");
+        for url in authorization_endpoint
+            .iter()
+            .chain(&token_endpoint)
+            .chain(&device_authorization_endpoint)
+        {
             check_url(url)?;
         }
         let keys = Self::fetch_keys(&agent, &jwks_uri)?;
@@ -397,6 +404,7 @@ impl Oidc {
             login: None,
             authorization_endpoint,
             token_endpoint,
+            device_authorization_endpoint,
             jwks_uri,
             agent,
             keys: RwLock::new((Instant::now(), keys)),
@@ -430,6 +438,19 @@ impl Oidc {
             self.authorization_endpoint.clone()?,
             login.client_id.clone(),
             login.scope.clone(),
+        ))
+    }
+
+    /// What a terminal needs to sign in with the device flow (E39-7): the device authorization
+    /// endpoint, the token endpoint and the client id. `None` when sign-in is not configured
+    /// or the provider has no device flow.
+    #[must_use]
+    pub fn device_start(&self) -> Option<(String, String, String)> {
+        let login = self.login.as_ref()?;
+        Some((
+            self.device_authorization_endpoint.clone()?,
+            self.token_endpoint.clone()?,
+            login.client_id.clone(),
         ))
     }
 
@@ -757,6 +778,7 @@ mod tests {
             login: None,
             authorization_endpoint: None,
             token_endpoint: None,
+            device_authorization_endpoint: None,
             config: OidcConfig {
                 issuer: "https://idp".into(),
                 audience: "cdp".into(),

@@ -10,6 +10,15 @@ struct Cli {
 /// What `pipeline-cli remote` does.
 #[derive(Subcommand)]
 enum RemoteCommand {
+    /// Signs in as yourself through the identity provider (the platform's, or your client's
+    /// with --client): shows a code to approve in a browser, then keeps the token (E39-7).
+    Login {
+        /// Sign in through this client's own provider.
+        #[arg(long)]
+        client: Option<String>,
+    },
+    /// Forgets the saved sign-in.
+    Logout,
     /// Who the key signs in as, its role and client.
     Whoami,
     /// The client's connections.
@@ -709,6 +718,55 @@ fn remote_dispatch(command: Command) {
     }
 }
 
+/// `remote login` and `remote logout` (E39-7): no key needed.
+fn remote_login(server: Option<&str>, what: &RemoteCommand, json: bool) {
+    use pipeline_cli::login;
+    match what {
+        RemoteCommand::Login { client } => {
+            let server = server
+                .map(str::to_owned)
+                .or_else(|| std::env::var("CDP_URL").ok())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    fail(
+                        vec![
+                            platform_core::Diagnostic::invalid(
+                                "remote",
+                                "give the platform's address with --server or CDP_URL",
+                            )
+                            .with_code("PLAT-REMOTE-001"),
+                        ],
+                        json,
+                    )
+                });
+            // The code goes to stderr, so --json output stays one document.
+            let mut tell = |message: &str| eprintln!("{message}");
+            match login::login(&server, client.as_deref(), &mut tell) {
+                Ok((saved, file)) if json => print_json(&login::summary(&saved, &file)),
+                Ok((saved, file)) => println!(
+                    "signed in to {}{}; kept in {}",
+                    saved.server,
+                    saved
+                        .client
+                        .as_deref()
+                        .map(|c| format!(" as a person of {c}"))
+                        .unwrap_or_default(),
+                    file.display()
+                ),
+                Err(error) => fail(vec![error], json),
+            }
+        }
+        _ => match login::logout() {
+            Ok(had) if json => print_json(
+                &serde_json::json!({ "status": if had { "signed_out" } else { "not_signed_in" } }),
+            ),
+            Ok(true) => println!("signed out"),
+            Ok(false) => println!("not signed in"),
+            Err(error) => fail(vec![error], json),
+        },
+    }
+}
+
 /// `pipeline-cli remote …`: every command is one API request (or a few, to follow a run).
 #[allow(clippy::too_many_lines)] // one match over the subcommands
 fn remote_command(
@@ -720,6 +778,10 @@ fn remote_command(
 ) {
     use pipeline_cli::remote::{Remote, enc, lines, run_body, text, wait_run};
     use serde_json::Value;
+    if matches!(what, RemoteCommand::Login { .. } | RemoteCommand::Logout) {
+        remote_login(server, &what, json);
+        return;
+    }
     let remote = Remote::new(server, key_file, workspace).unwrap_or_else(|e| fail(vec![e], json));
     let done =
         |r: Result<Value, Vec<platform_core::Diagnostic>>| r.unwrap_or_else(|d| fail(d, json));
@@ -735,6 +797,8 @@ fn remote_command(
     };
     let read = |file: &std::path::Path| read_input(file);
     match what {
+        // Handled above, before a key is needed.
+        RemoteCommand::Login { .. } | RemoteCommand::Logout => {}
         RemoteCommand::Whoami => {
             let me = done(remote.json("GET", "/v1/me", None));
             let plain = format!(
