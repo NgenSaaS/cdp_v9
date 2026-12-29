@@ -2579,7 +2579,27 @@ fn secret_policy(workspace: &str, mount: &str) {
     print!("{}", connectors::secrets::client_policy(mount, workspace));
 }
 
+/// The command line runs on a thread of its own with a large stack: parsing its arguments and
+/// dispatching a command need more than the 1 MiB that Windows gives a process's main thread,
+/// which overflowed at start (found by the Windows CI job, E39-9). Linux gives 8 MiB.
 fn main() {
+    const STACK: usize = 32 << 20;
+    match std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(STACK)
+        .spawn(run_cli)
+    {
+        Ok(cli) => {
+            if cli.join().is_err() {
+                // The panic has been reported; exit as a panicking main would.
+                std::process::exit(101);
+            }
+        }
+        Err(_) => run_cli(),
+    }
+}
+
+fn run_cli() {
     let cli = Cli::parse();
     pipeline_cli::telemetry::init_logging(matches!(
         cli.command,
