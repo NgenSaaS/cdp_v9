@@ -8814,6 +8814,38 @@
         }
       }
     },
+    "/v1/accounts/{id}/scim": {
+      "get": {
+        "summary": "Whether the client's people come from SCIM, and how many people and groups its directory has",
+        "responses": {
+          "200": {
+            "description": "The state"
+          }
+        }
+      },
+      "post": {
+        "summary": "Make (or replace) the client's SCIM token, shown once; from then on only provisioned, active people sign in",
+        "responses": {
+          "201": {
+            "description": "The token, once"
+          },
+          "404": {
+            "description": "No such client"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Turn SCIM off for the client: sign-in works from its provider's tokens alone",
+        "responses": {
+          "204": {
+            "description": "Off"
+          },
+          "404": {
+            "description": "SCIM was not on"
+          }
+        }
+      }
+    },
     "/v1/accounts/{id}/keys/{key_id}": {
       "delete": {
         "summary": "Revoke a customer API key",
@@ -9413,6 +9445,153 @@
           },
           "422": {
             "description": "An unknown setting or value (PLAT-LOOK-001), or an accent that cannot be read on the theme (PLAT-LOOK-002)"
+          }
+        }
+      }
+    },
+    "/scim/v2/{client}/ServiceProviderConfig": {
+      "get": {
+        "summary": "SCIM: what this SCIM service supports (the client's SCIM token)",
+        "responses": {
+          "200": {
+            "description": "The configuration"
+          }
+        }
+      }
+    },
+    "/scim/v2/{client}/Users": {
+      "get": {
+        "summary": "SCIM: list people, with filter=userName or externalId eq \"...\", startIndex and count",
+        "responses": {
+          "200": {
+            "description": "A ListResponse"
+          },
+          "400": {
+            "description": "An unsupported filter"
+          }
+        }
+      },
+      "post": {
+        "summary": "SCIM: provision a person",
+        "responses": {
+          "201": {
+            "description": "The User"
+          },
+          "409": {
+            "description": "The userName is taken"
+          }
+        }
+      }
+    },
+    "/scim/v2/{client}/Users/{id}": {
+      "get": {
+        "summary": "SCIM: one person",
+        "responses": {
+          "200": {
+            "description": "The User"
+          },
+          "404": {
+            "description": "No such User"
+          }
+        }
+      },
+      "put": {
+        "summary": "SCIM: replace a person",
+        "responses": {
+          "200": {
+            "description": "The User"
+          },
+          "404": {
+            "description": "No such User"
+          }
+        }
+      },
+      "patch": {
+        "summary": "SCIM: change a person (replace active, displayName, userName, externalId, emails)",
+        "responses": {
+          "200": {
+            "description": "The User"
+          },
+          "404": {
+            "description": "No such User"
+          }
+        }
+      },
+      "delete": {
+        "summary": "SCIM: remove a person and their memberships",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "404": {
+            "description": "No such User"
+          }
+        }
+      }
+    },
+    "/scim/v2/{client}/Groups": {
+      "get": {
+        "summary": "SCIM: list groups, with filter=displayName or externalId eq \"...\"",
+        "responses": {
+          "200": {
+            "description": "A ListResponse"
+          }
+        }
+      },
+      "post": {
+        "summary": "SCIM: make a group with members",
+        "responses": {
+          "201": {
+            "description": "The Group"
+          },
+          "409": {
+            "description": "The displayName is taken"
+          }
+        }
+      }
+    },
+    "/scim/v2/{client}/Groups/{id}": {
+      "get": {
+        "summary": "SCIM: one group with its members",
+        "responses": {
+          "200": {
+            "description": "The Group"
+          },
+          "404": {
+            "description": "No such Group"
+          }
+        }
+      },
+      "put": {
+        "summary": "SCIM: replace a group and its members",
+        "responses": {
+          "200": {
+            "description": "The Group"
+          },
+          "404": {
+            "description": "No such Group"
+          }
+        }
+      },
+      "patch": {
+        "summary": "SCIM: add, remove or replace members, or rename a group",
+        "responses": {
+          "200": {
+            "description": "The Group"
+          },
+          "404": {
+            "description": "No such Group"
+          }
+        }
+      },
+      "delete": {
+        "summary": "SCIM: remove a group",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "404": {
+            "description": "No such Group"
           }
         }
       }

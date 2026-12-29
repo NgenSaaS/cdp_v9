@@ -80,6 +80,7 @@ pub mod rule_expr;
 pub mod rules;
 pub mod runs;
 pub mod schedule;
+pub mod scim;
 pub mod searches;
 pub mod segments;
 pub mod segsnap;
@@ -1855,6 +1856,46 @@ CREATE TABLE {s}.worker_slots (
 CREATE TABLE {s}.counters (
     name text PRIMARY KEY,
     value bigint NOT NULL DEFAULT 0
+);
+",
+    // A client's people and groups from its identity provider over SCIM (E39-6).
+    "
+CREATE TABLE {s}.scim_tokens (
+    workspace text PRIMARY KEY REFERENCES {s}.customer_accounts (id) ON DELETE CASCADE,
+    token_hash text NOT NULL UNIQUE,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE {s}.scim_users (
+    workspace text NOT NULL REFERENCES {s}.customer_accounts (id) ON DELETE CASCADE,
+    id text NOT NULL,
+    user_name text NOT NULL,
+    external_id text,
+    display_name text,
+    active boolean NOT NULL DEFAULT true,
+    emails jsonb NOT NULL DEFAULT '[]',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, id)
+);
+CREATE UNIQUE INDEX scim_users_name ON {s}.scim_users (workspace, lower(user_name));
+CREATE TABLE {s}.scim_groups (
+    workspace text NOT NULL REFERENCES {s}.customer_accounts (id) ON DELETE CASCADE,
+    id text NOT NULL,
+    display_name text NOT NULL,
+    external_id text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace, id),
+    UNIQUE (workspace, display_name)
+);
+CREATE TABLE {s}.scim_members (
+    workspace text NOT NULL,
+    group_id text NOT NULL,
+    user_id text NOT NULL,
+    PRIMARY KEY (workspace, group_id, user_id),
+    FOREIGN KEY (workspace, group_id) REFERENCES {s}.scim_groups (workspace, id) ON DELETE CASCADE,
+    FOREIGN KEY (workspace, user_id) REFERENCES {s}.scim_users (workspace, id) ON DELETE CASCADE
 );
 ",
 ];
