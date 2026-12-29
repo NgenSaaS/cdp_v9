@@ -1,6 +1,9 @@
 # Every v1 route. A line is never removed or renamed (docs/reference/API_COMPATIBILITY.md).
+DELETE /scim/v2/{client}/Groups/{id}
+DELETE /scim/v2/{client}/Users/{id}
 DELETE /v1/accounts/{id}/identity
 DELETE /v1/accounts/{id}/keys/{key_id}
+DELETE /v1/accounts/{id}/scim
 DELETE /v1/agents/enrolments/{id}
 DELETE /v1/agents/{name}
 DELETE /v1/customers/model/attributes/{name}
@@ -19,10 +22,16 @@ GET /console/oidc
 GET /healthz
 GET /metrics
 GET /readyz
+GET /scim/v2/{client}/Groups
+GET /scim/v2/{client}/Groups/{id}
+GET /scim/v2/{client}/ServiceProviderConfig
+GET /scim/v2/{client}/Users
+GET /scim/v2/{client}/Users/{id}
 GET /v1/accounts
 GET /v1/accounts/{id}
 GET /v1/accounts/{id}/identity
 GET /v1/accounts/{id}/keys
+GET /v1/accounts/{id}/scim
 GET /v1/activity
 GET /v1/agents
 GET /v1/agents/enrolments
@@ -146,12 +155,17 @@ GET /v1/usage/clients
 GET /v1/usage/export
 GET /v1/vector-writer
 GET /v1/write-keys
+PATCH /scim/v2/{client}/Groups/{id}
+PATCH /scim/v2/{client}/Users/{id}
 POST /console/oidc/token
+POST /scim/v2/{client}/Groups
+POST /scim/v2/{client}/Users
 POST /v1/accounts
 POST /v1/accounts/adopt
 POST /v1/accounts/{id}/archive
 POST /v1/accounts/{id}/keys
 POST /v1/accounts/{id}/resume
+POST /v1/accounts/{id}/scim
 POST /v1/accounts/{id}/suspend
 POST /v1/activity/seen
 POST /v1/agent/claim
@@ -243,6 +257,8 @@ POST /v1/traits/{name}/compute
 POST /v1/traits/{name}/preview
 POST /v1/validate
 POST /v1/write-keys
+PUT /scim/v2/{client}/Groups/{id}
+PUT /scim/v2/{client}/Users/{id}
 PUT /v1/accounts/{id}/identity
 PUT /v1/accounts/{id}/limits
 PUT /v1/appearance

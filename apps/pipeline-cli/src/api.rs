@@ -59,7 +59,7 @@ const fn route(
 }
 
 /// Every route; the `OpenAPI` document lists exactly these.
-pub const ROUTES: [Route; 275] = [
+pub const ROUTES: [Route; 291] = [
     // Client agents (E36-24): a program in the customer's network that takes that customer's jobs.
     route("get", "/v1/agents", Permission::Read, None),
     route(
@@ -272,6 +272,77 @@ pub const ROUTES: [Route; 275] = [
         Some("account.limits"),
     ),
     route("get", "/v1/accounts/{id}/keys", Permission::Accounts, None),
+    route(
+        "get",
+        "/scim/v2/{client}/ServiceProviderConfig",
+        Permission::Public,
+        None,
+    ),
+    route("get", "/scim/v2/{client}/Users", Permission::Public, None),
+    route("post", "/scim/v2/{client}/Users", Permission::Public, None),
+    route(
+        "get",
+        "/scim/v2/{client}/Users/{id}",
+        Permission::Public,
+        None,
+    ),
+    route(
+        "put",
+        "/scim/v2/{client}/Users/{id}",
+        Permission::Public,
+        None,
+    ),
+    route(
+        "patch",
+        "/scim/v2/{client}/Users/{id}",
+        Permission::Public,
+        None,
+    ),
+    route(
+        "delete",
+        "/scim/v2/{client}/Users/{id}",
+        Permission::Public,
+        None,
+    ),
+    route("get", "/scim/v2/{client}/Groups", Permission::Public, None),
+    route("post", "/scim/v2/{client}/Groups", Permission::Public, None),
+    route(
+        "get",
+        "/scim/v2/{client}/Groups/{id}",
+        Permission::Public,
+        None,
+    ),
+    route(
+        "put",
+        "/scim/v2/{client}/Groups/{id}",
+        Permission::Public,
+        None,
+    ),
+    route(
+        "patch",
+        "/scim/v2/{client}/Groups/{id}",
+        Permission::Public,
+        None,
+    ),
+    route(
+        "delete",
+        "/scim/v2/{client}/Groups/{id}",
+        Permission::Public,
+        None,
+    ),
+    route("get", "/v1/accounts/{id}/scim", Permission::Accounts, None),
+    route(
+        "post",
+        "/v1/accounts/{id}/scim",
+        Permission::Accounts,
+        Some("account.scim.token"),
+    ),
+    route(
+        "delete",
+        "/v1/accounts/{id}/scim",
+        Permission::Accounts,
+        Some("account.scim.off"),
+    ),
     route(
         "get",
         "/v1/accounts/{id}/identity",
@@ -1835,6 +1906,38 @@ pub fn router_with_accounts(options: &ApiOptions, docs: bool, require_accounts: 
             "/v1/accounts/{id}/keys/{key_id}",
             axum::routing::delete(revoke_customer_key),
         )
+        .route(
+            "/v1/accounts/{id}/scim",
+            get(scim_status)
+                .post(create_scim_token)
+                .delete(delete_scim_token),
+        )
+        .route(
+            "/scim/v2/{client}/ServiceProviderConfig",
+            get(scim::service_provider_config),
+        )
+        .route(
+            "/scim/v2/{client}/Users",
+            get(scim::list_users).post(scim::create_user),
+        )
+        .route(
+            "/scim/v2/{client}/Users/{id}",
+            get(scim::get_user)
+                .put(scim::replace_user)
+                .patch(scim::patch_user)
+                .delete(scim::delete_user),
+        )
+        .route(
+            "/scim/v2/{client}/Groups",
+            get(scim::list_groups).post(scim::create_group),
+        )
+        .route(
+            "/scim/v2/{client}/Groups/{id}",
+            get(scim::get_group)
+                .put(scim::replace_group)
+                .patch(scim::patch_group)
+                .delete(scim::delete_group),
+        )
         .route("/v1/customer-model", get(customer_model))
         .route("/v1/customers", get(customers))
         .route("/v1/customers/{id}", get(customer).put(put_customer))
@@ -2064,31 +2167,108 @@ async fn principal(state: &Shared, headers: &HeaderMap) -> Result<Principal, Dia
     // A token from a client's own provider (E37-4). A client's issuer is never the platform's,
     // so a token the platform's provider refused stays refused.
     if let Some(issuer) = claimed.filter(|i| state.oidc.as_ref().is_none_or(|o| o.issuer() != i)) {
-        // When the clients' providers cannot be read, the token is simply not one we know.
-        let idps = client_idps(state, &issuer).await.unwrap_or_else(|error| {
-            eprintln!("warning: clients' identity providers cannot be read: {error}");
-            Vec::new()
-        });
-        for idp in idps {
-            let token = presented.clone();
-            let (oidc, identity) = (idp.oidc.clone(), idp.identity.clone());
-            let checked = blocking(move || {
-                Ok(oidc.verify_for_client(&token, &identity.workspace, &identity.name_claim))
+        return client_token(state, &presented, &issuer, refusal).await;
+    }
+    Err(refusal)
+}
+
+/// A token from a client's own provider (E37-4), checked against its directory (E39-6).
+async fn client_token(
+    state: &Shared,
+    presented: &str,
+    issuer: &str,
+    mut refusal: Diagnostic,
+) -> Result<Principal, Diagnostic> {
+    // When the clients' providers cannot be read, the token is simply not one we know.
+    let idps = client_idps(state, issuer).await.unwrap_or_else(|error| {
+        eprintln!("warning: clients' identity providers cannot be read: {error}");
+        Vec::new()
+    });
+    for idp in idps {
+        let token = presented.to_owned();
+        let (oidc, identity) = (idp.oidc.clone(), idp.identity.clone());
+        let checked = blocking(move || {
+            Ok(oidc
+                .verify_person(&token, &identity.name_claim)
+                .map(|(name, role)| (name, role, oidc.roles_claim().to_owned())))
+        })
+        .await
+        .map_err(|e| {
+            e.0.into_iter().next().unwrap_or_else(|| {
+                Diagnostic::invalid("authorization", "the token could not be checked")
+                    .with_code("PLAT-API-503")
             })
-            .await
-            .map_err(|e| {
-                e.0.into_iter().next().unwrap_or_else(|| {
-                    Diagnostic::invalid("authorization", "the token could not be checked")
-                        .with_code("PLAT-API-503")
-                })
-            })?;
-            match checked {
-                Ok(principal) => return Ok(principal),
-                Err(error) => refusal = error,
+        })?;
+        match checked {
+            Ok((name, role, claim)) => {
+                return directory_check(state, &idp.identity, &name, role, &claim).await;
             }
+            Err(error) => refusal = error,
         }
     }
     Err(refusal)
+}
+
+/// With SCIM on for the client (E39-6), its directory decides: the person must be provisioned
+/// and active, and their SCIM groups, mapped through the client's role map, give the role
+/// (engineer at most). A person in no SCIM group keeps the role their token's claim gives.
+async fn directory_check(
+    state: &Shared,
+    identity: &control::client_identity::ClientIdentity,
+    name: &str,
+    token_role: Option<crate::auth::Role>,
+    roles_claim: &str,
+) -> Result<Principal, Diagnostic> {
+    let workspace = identity.workspace.clone();
+    let (ws, person) = (workspace.clone(), name.to_owned());
+    let standing = with_control(state, move |c| c.scim_standing(&ws, &person))
+        .await
+        .map_err(|e| {
+            e.0.into_iter().next().unwrap_or_else(|| {
+                Diagnostic::invalid("authorization", "the token could not be checked")
+                    .with_code("PLAT-API-503")
+            })
+        })?;
+    let by_token = || crate::auth::client_principal(&workspace, name, token_role, roles_claim);
+    match standing {
+        None => by_token(),
+        Some(control::scim::Standing::NotProvisioned) => Err(Diagnostic::invalid(
+            "authorization",
+            format!("{name} is not provisioned for {workspace}"),
+        )
+        .with_code("PLAT-API-401")),
+        Some(control::scim::Standing::Inactive) => Err(Diagnostic::invalid(
+            "authorization",
+            format!("{name} is deactivated in {workspace}'s directory"),
+        )
+        .with_code("PLAT-API-401")),
+        Some(control::scim::Standing::Active { groups }) if groups.is_empty() => by_token(),
+        Some(control::scim::Standing::Active { groups }) => {
+            let role = groups
+                .iter()
+                .filter_map(|g| {
+                    if identity.role_map.is_empty() {
+                        crate::auth::Role::parse(g)
+                    } else {
+                        identity
+                            .role_map
+                            .iter()
+                            .find(|(from, _)| from == g)
+                            .and_then(|(_, role)| crate::auth::Role::parse(role))
+                    }
+                })
+                .max()
+                .map(|r| r.min(crate::auth::Role::Engineer))
+                .ok_or_else(|| {
+                    Diagnostic::invalid(
+                        "authorization",
+                        format!("{name} is in no group that has a role in {workspace}"),
+                    )
+                    .with_code("PLAT-API-403")
+                })?;
+            crate::auth::client_principal(&workspace, name, Some(role), roles_claim)
+        }
+    }
 }
 
 /// The providers of the active clients whose tokens name `issuer`, discovered on first use and
@@ -2163,6 +2343,9 @@ async fn client_idps(state: &Shared, issuer: &str) -> Result<Vec<ClientIdp>, Dia
     }
     Ok(ready)
 }
+
+#[path = "scim_api.rs"]
+mod scim;
 
 const WRITE_KEY_PREFIX: &str = "cdpw_";
 /// Customer API keys (E36-18): a role inside one customer's workspace.
@@ -3815,6 +3998,76 @@ async fn create_customer_key(
         )
             .into_response(),
         detail,
+    ))
+}
+
+/// Whether the client's people come from SCIM, and how many there are (E39-6).
+async fn scim_status(State(state): State<Shared>, Path(customer): Path<String>) -> ApiResult {
+    let ws = customer.clone();
+    let (on, people, groups) = with_control(&state, move |c| {
+        let on = c.scim_standing(&ws, "")?.is_some();
+        let (people, _) = c.scim_users(&ws, None, 1, 0)?;
+        let (groups, _) = c.scim_groups(&ws, None, 1, 0)?;
+        Ok((on, people, groups))
+    })
+    .await?;
+    Ok(ok(json!({
+        "customer": customer,
+        "enabled": on,
+        "people": people,
+        "groups": groups,
+        "endpoint": format!("/scim/v2/{customer}"),
+    })))
+}
+
+/// Makes (or replaces) the client's SCIM token, shown once (E39-6). From then on the client's
+/// sign-in needs its person provisioned and active.
+async fn create_scim_token(
+    State(state): State<Shared>,
+    Extension(principal): Extension<Principal>,
+    Path(customer): Path<String>,
+) -> ApiResult {
+    let ws = customer.clone();
+    let exists = with_control(&state, move |c| c.account(&ws)).await?;
+    if exists.is_none() {
+        return Err(ApiError::from(
+            Diagnostic::invalid("customer", format!("no customer {customer}"))
+                .with_code("PLAT-ACCT-404"),
+        ));
+    }
+    let (_, token) = new_token(scim::SCIM_KEY_PREFIX, None)?;
+    let hash = hash_key(&token);
+    let by = principal.subject;
+    let ws = customer.clone();
+    with_control(&state, move |c| c.set_scim_token(&ws, &hash, &by)).await?;
+    Ok(with_detail(
+        (
+            StatusCode::CREATED,
+            axum::Json(json!({
+                "customer": customer,
+                "token": token,
+                "endpoint": format!("/scim/v2/{customer}"),
+                "note": "Keep this token now: it cannot be shown again. A new token replaces it.",
+            })),
+        )
+            .into_response(),
+        format!("{customer}: SCIM token made"),
+    ))
+}
+
+/// Turns SCIM off for the client: sign-in works from the provider's tokens alone again.
+async fn delete_scim_token(State(state): State<Shared>, Path(customer): Path<String>) -> ApiResult {
+    let ws = customer.clone();
+    let removed = with_control(&state, move |c| c.delete_scim_token(&ws)).await?;
+    if !removed {
+        return Err(ApiError::from(
+            Diagnostic::invalid("scim", format!("{customer} has no SCIM token"))
+                .with_code("PLAT-SCIM-404"),
+        ));
+    }
+    Ok(with_detail(
+        StatusCode::NO_CONTENT.into_response(),
+        format!("{customer}: SCIM off"),
     ))
 }
 

@@ -556,6 +556,20 @@ impl Oidc {
         workspace: &str,
         name_claim: &str,
     ) -> Result<Principal, Diagnostic> {
+        let (name, role) = self.verify_person(token, name_claim)?;
+        client_principal(workspace, &name, role, &self.config.roles_claim)
+    }
+
+    /// The person a client's token names, and the role its claim gives (engineer at most), if
+    /// any; the caller decides what a token without a role may do (E39-6: the directory).
+    ///
+    /// # Errors
+    /// `PLAT-API-401` for a token that does not verify.
+    pub fn verify_person(
+        &self,
+        token: &str,
+        name_claim: &str,
+    ) -> Result<(String, Option<Role>), Diagnostic> {
         let claims = self.verified_claims(token)?;
         let name = name_claim
             .split('.')
@@ -567,17 +581,35 @@ impl Oidc {
         let role = self
             .role(&claims)
             .map(|role| role.min(Role::Engineer))
-            .filter(|role| *role >= Role::Viewer)
-            .ok_or_else(|| {
-                Diagnostic::invalid(
-                    "authorization",
-                    format!(
-                        "{name} has no role for {workspace} in claim {}",
-                        self.config.roles_claim
-                    ),
-                )
-                .with_code("PLAT-API-403")
-            })?;
+            .filter(|role| *role >= Role::Viewer);
+        Ok((name, role))
+    }
+
+    /// The claim a client's provider puts roles or groups in.
+    #[must_use]
+    pub fn roles_claim(&self) -> &str {
+        &self.config.roles_claim
+    }
+}
+
+/// A client's person in their workspace with the role given, or 403 naming the claim.
+///
+/// # Errors
+/// `PLAT-API-403` without a role.
+pub fn client_principal(
+    workspace: &str,
+    name: &str,
+    role: Option<Role>,
+    roles_claim: &str,
+) -> Result<Principal, Diagnostic> {
+    {
+        let role = role.ok_or_else(|| {
+            Diagnostic::invalid(
+                "authorization",
+                format!("{name} has no role for {workspace} in claim {roles_claim}"),
+            )
+            .with_code("PLAT-API-403")
+        })?;
         Ok(Principal {
             subject: format!("{workspace}:{name}"),
             role,
@@ -586,7 +618,9 @@ impl Oidc {
             customers: Some(vec![workspace.to_owned()]),
         })
     }
+}
 
+impl Oidc {
     /// The issuer this provider checks tokens for.
     #[must_use]
     pub fn issuer(&self) -> &str {
