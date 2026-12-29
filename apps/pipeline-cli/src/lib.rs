@@ -173,6 +173,7 @@ pub mod openlineage;
 pub mod product;
 pub mod refs;
 pub mod remote;
+pub mod report;
 mod run;
 pub mod sealed;
 pub mod sealer;

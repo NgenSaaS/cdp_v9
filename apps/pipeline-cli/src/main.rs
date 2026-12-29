@@ -173,6 +173,17 @@ enum Command {
         /// Print the outcome as one JSON object on stdout, for orchestrators.
         #[arg(long)]
         json: bool,
+        /// Tell the platform how the run went, so it shows in run history (E39-8). Uses the
+        /// same address and key or sign-in as `remote`.
+        #[arg(long)]
+        report: bool,
+        /// The platform's address, for --report.
+        #[arg(long, env = "CDP_URL")]
+        server: Option<String>,
+        /// A file whose first line is the key, for --report (default: `CDP_API_KEY`, or a saved
+        /// sign-in).
+        #[arg(long, env = "CDP_API_KEY_FILE", value_name = "FILE")]
+        key_file: Option<std::path::PathBuf>,
         #[command(flatten)]
         params: ParamArgs,
     },
@@ -2241,8 +2252,25 @@ fn run_command(command: Command) {
             from_stage,
             machine_key,
             json,
+            report,
+            server,
+            key_file,
             params,
-        } => run_file(&file, from_stage, machine_key.as_deref(), json, &params),
+        } => {
+            let report = report.then_some(Reporting {
+                server,
+                key_file,
+                json,
+            });
+            run_file(
+                &file,
+                from_stage,
+                machine_key.as_deref(),
+                json,
+                &params,
+                report.as_ref(),
+            );
+        }
         Command::Backfill {
             file,
             from,
@@ -2334,12 +2362,46 @@ fn open_sealed(text: &str, machine_key: Option<&std::path::Path>, json: bool) ->
 }
 
 /// `run`: one pipeline, or a job file stage by stage; either may be sealed.
+/// Where `run --report` sends its reports (E39-8).
+struct Reporting {
+    server: Option<String>,
+    key_file: Option<std::path::PathBuf>,
+    json: bool,
+}
+
+impl Reporting {
+    /// Reports one run; a report that cannot be sent is a warning, not the run's failure.
+    fn send(
+        &self,
+        yaml: &str,
+        started: chrono::DateTime<chrono::Utc>,
+        result: &Result<pipeline_cli::RunReport, Vec<platform_core::Diagnostic>>,
+    ) {
+        match pipeline_cli::report::send(
+            self.server.as_deref(),
+            self.key_file.as_deref(),
+            yaml,
+            started,
+            result,
+        ) {
+            Ok(id) if !self.json => eprintln!("reported to the platform as run {id}"),
+            Ok(_) => {}
+            Err(errors) => {
+                for e in errors {
+                    eprintln!("warning: the run could not be reported: {}", e.redacted());
+                }
+            }
+        }
+    }
+}
+
 fn run_file(
     file: &std::path::Path,
     from_stage: usize,
     machine_key: Option<&std::path::Path>,
     json: bool,
     params: &ParamArgs,
+    report: Option<&Reporting>,
 ) {
     let mut text = read_input(file);
     if pipeline_cli::sealed::is_sealed(&text) {
@@ -2350,14 +2412,25 @@ fn run_file(
             parameters: params.parse(json),
             ..pipeline_cli::RunOptions::default()
         };
-        return print_run(pipeline_cli::run_yaml_with(&text, &options), json);
+        let started = chrono::Utc::now();
+        let result = pipeline_cli::run_yaml_with(&text, &options);
+        if let Some(report) = report {
+            report.send(&text, started, &result);
+        }
+        return print_run(result, json);
     };
     let bundle = bundle.unwrap_or_else(|e| fail(vec![e], json));
     let options = pipeline_cli::RunOptions {
         parameters: params.parse(json),
         ..pipeline_cli::RunOptions::default()
     };
+    // Each stage starts when the one before it ended.
+    let mut started = chrono::Utc::now();
     let steps = pipeline_cli::bundle::run(&bundle, from_stage, &options, |step| {
+        if let (Some(report), Some(yaml)) = (report, bundle.pipelines.get(&step.pipeline)) {
+            report.send(yaml, started, &step.outcome);
+        }
+        started = chrono::Utc::now();
         if json {
             return;
         }

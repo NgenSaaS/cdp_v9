@@ -57,7 +57,7 @@ const STATE = {
   queued: ['mut', 'Waiting'], retrying: ['warn', 'Retrying'], cancelled: ['mut', 'Cancelled'],
 };
 const runPill = (state) => pill(...(STATE[state] || ['mut', state]));
-const ranOn = (v) => (!v ? '' : v.startsWith('agent:') ? 'Agent ' + v.slice(6) : 'Zorvek cloud · ' + v);
+const ranOn = (v) => (!v ? '' : v.startsWith('agent:') ? 'Agent ' + v.slice(6) : v.startsWith('own:') ? 'Own machine · ' + v.slice(4) : 'Zorvek cloud · ' + v);
 const quote = (v) => "'" + String(v).replace(/'/g, "''") + "'";
 
 class ApiError extends Error {
@@ -1335,7 +1335,7 @@ async function runtimeScreen() {
   try { shown = JSON.parse(sessionStorage.getItem('cdp-shown') || 'null'); sessionStorage.removeItem('cdp-shown'); } catch (e) { shown = null; }
   const keep = (value, title, hint) => { try { sessionStorage.setItem('cdp-shown', JSON.stringify({ value, title, hint })); } catch (e) { /* ignore */ } };
   const cloud = (pipes || []).filter((p) => !p.runs_on);
-  const cloudRuns = (runs || []).filter((r) => !r.ran_on || !r.ran_on.startsWith('agent:'));
+  const cloudRuns = (runs || []).filter((r) => !r.ran_on || !(r.ran_on.startsWith('agent:') || r.ran_on.startsWith('own:')));
   const rows = agents.map((a) => [h('b', {}, a.name), [a.host, a.version ? 'v' + a.version : ''].filter(Boolean).join(' · ') || '—', ago(a.last_seen_at),
     a.last_error ? h('span', { title: a.last_error }, 'failed · ' + a.last_error.slice(0, 40)) : a.last_run_at ? 'done ' + ago(a.last_run_at) : '—',
     h('span', {}, pill(...(AGENT_HEALTH[a.health] || ['mut', a.health])), h('div', { class: 'note' }, a.jobs_waiting ? n(a.jobs_waiting) + ' job' + (a.jobs_waiting === 1 ? '' : 's') + ' waiting since ' + when(a.waiting_since) : n(a.pipelines) + ' pipeline' + (a.pipelines === 1 ? '' : 's') + ' on it')),

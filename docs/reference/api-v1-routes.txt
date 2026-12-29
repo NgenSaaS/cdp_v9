@@ -220,6 +220,7 @@ POST /v1/jobs/{name}/runs
 POST /v1/jobs/{name}/sealed
 POST /v1/pipelines
 POST /v1/pipelines/{name}/pause
+POST /v1/pipelines/{name}/reports
 POST /v1/pipelines/{name}/resume
 POST /v1/pipelines/{name}/runs
 POST /v1/pipelines/{name}/sealed

@@ -14,4 +14,5 @@ ends. The records are kept after the runs themselves are pruned, so they can bac
   line per client and day, with columns `workspace,day,runs,failed,rows_read,rows_written,bytes_written,run_seconds`.
 
 The records count what the platform ran. Runs on a client's own agent count like any other run.
-Portable and sealed runs on a client's machine do not report back, so they are not counted.
+Portable and sealed runs on a client's machine are counted only when run with `--report`
+(E39-8): they then count like any other run, with seconds from the reported start to the report.

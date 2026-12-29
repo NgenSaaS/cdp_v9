@@ -481,6 +481,62 @@ impl Control {
         Ok(u64::try_from(row.get::<_, i64>(0)).unwrap_or(0))
     }
 
+    /// Records a run that happened outside the platform (E39-8): a portable or sealed file run
+    /// on a machine of the client's own, reported afterwards. It becomes a finished job like any
+    /// other (`reason` `external`, `ran_on` `own:<host>`), through the same completion: its
+    /// evidence, catalog lineage, anomaly checks and usage. A failed report is not retried.
+    /// `version` of `None` is the pipeline's current version.
+    ///
+    /// # Errors
+    /// `PLAT-CTL-404` for an unknown pipeline or version; a database diagnostic.
+    pub fn record_external_run(
+        &mut self,
+        pipeline: &str,
+        version: Option<i32>,
+        started_at: DateTime<Utc>,
+        host: &str,
+        outcome: &Outcome,
+    ) -> Result<i64, Diagnostic> {
+        let s = self.s().to_owned();
+        let owner = format!("own:{host}");
+        let row = self
+            .client
+            .query_opt(
+                &format!(
+                    "INSERT INTO {s}.jobs (pipeline, version, scheduled_for, reason, max_attempts, attempts,
+                         state, lease_owner, lease_until, ran_on, started_at, heartbeat_at)
+                     SELECT p.name, coalesce($2, p.version), $3, 'external', 1, 1,
+                            'running', $4, now() + interval '1 minute', $4, $3, now()
+                     FROM {s}.pipelines p
+                     WHERE p.name = $1
+                       AND ($2::int IS NULL OR EXISTS (SELECT 1 FROM {s}.pipeline_versions v
+                                                       WHERE v.name = p.name AND v.version = $2))
+                     ON CONFLICT (pipeline, scheduled_for) DO NOTHING
+                     RETURNING id, version, scheduled_for"
+                ),
+                &[&pipeline, &version, &started_at, &owner],
+            )
+            .map_err(|e| db_error("record_external_run", &e))?
+            .ok_or_else(|| {
+                Diagnostic::invalid(
+                    "pipeline",
+                    format!("no pipeline {pipeline} with that version, or this run was reported already"),
+                )
+                .with_code("PLAT-CTL-003")
+            })?;
+        let job = Job {
+            id: row.get(0),
+            pipeline: pipeline.to_owned(),
+            version: row.get(1),
+            scheduled_for: row.get(2),
+            attempt: 1,
+            max_attempts: 1,
+            parameters: BTreeMap::new(),
+        };
+        self.complete(&job, &owner, outcome)?;
+        Ok(job.id)
+    }
+
     /// Records that a worker slot is alive and polling for work (E39-1). The metrics count a
     /// slot seen in the last two minutes, or one holding a running job's lease.
     ///
