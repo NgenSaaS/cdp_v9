@@ -218,8 +218,38 @@ fn a_customer_key_works_in_its_own_customer_only() {
         .find(|k| k["id"] == timed_id.as_str())
         .unwrap();
     assert!(row["expires_at"].is_string(), "{row}");
+    // Expiry reminders in the activity feed (E39-5): none while the key is far from expiry,
+    // a warning in its last two weeks, and a notice once it has expired.
+    let key_items = |feed: &Value| -> Vec<Value> {
+        feed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["key"] == timed_id.as_str())
+            .cloned()
+            .collect()
+    };
+    let (_, feed) = call(&a, admin, "GET", "/v1/activity?workspace=acme", None);
+    assert!(key_items(&feed).is_empty(), "30 days away: {feed}");
     let (mut raw, _) = connectors::pg::connect(&url, &Value::Null).unwrap();
+    raw.execute(&format!("UPDATE {schema}.customer_keys SET expires_at = now() + interval '3 days' + interval '1 hour' WHERE id = $1"), &[&timed_id]).unwrap();
+    let (_, feed) = call(&a, admin, "GET", "/v1/activity?workspace=acme", None);
+    let soon = key_items(&feed);
+    assert_eq!(soon.len(), 1, "{feed}");
+    assert_eq!(
+        (soon[0]["kind"].as_str(), soon[0]["level"].as_str()),
+        (Some("key_expiring"), Some("warning"))
+    );
+    assert!(
+        soon[0]["text"].as_str().unwrap().contains("in 3 day(s)"),
+        "{}",
+        soon[0]
+    );
     raw.execute(&format!("UPDATE {schema}.customer_keys SET expires_at = now() - interval '1 minute' WHERE id = $1"), &[&timed_id]).unwrap();
+    let (_, feed) = call(&a, admin, "GET", "/v1/activity?workspace=acme", None);
+    let gone = key_items(&feed);
+    assert_eq!(gone.len(), 1, "{feed}");
+    assert_eq!(gone[0]["kind"], "key_expired");
     assert_eq!(
         call(&a, &timed_key, "GET", "/v1/pipelines", None).0,
         401,

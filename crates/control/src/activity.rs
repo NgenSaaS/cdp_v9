@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 const MAX_ERROR: usize = 200;
 /// An agent that has been quiet this long, with work waiting this long, is an alert (E36-26).
 const AGENT_ALERT_MINUTES: i64 = 10;
+/// A client key's expiry is announced this many days ahead (E39-5).
+const KEY_NOTICE_DAYS: i32 = 14;
+/// An expired key stays in the feed this many days.
+const KEY_EXPIRED_DAYS: i32 = 7;
 /// Quarantined records count as a breach when this recent.
 const REJECT_WINDOW_HOURS: i64 = 24;
 
@@ -86,6 +90,60 @@ impl Control {
                 )
             })
             .collect())
+    }
+
+    /// Client API keys that expire within two weeks, or did in the last week (E39-5). The
+    /// warning is dated when the key entered the two weeks (or was made, if later), so the
+    /// feed's email and webhook delivery sends it once, and the expiry once more.
+    fn key_items(
+        &mut self,
+        s: &str,
+        workspace: &str,
+    ) -> Result<Vec<(DateTime<Utc>, Value)>, Diagnostic> {
+        let rows = self
+            .client
+            .query(
+                &format!(
+                    "SELECT id, name, created_at, expires_at FROM {s}.customer_keys
+                     WHERE workspace = $1 AND revoked_at IS NULL AND expires_at IS NOT NULL
+                       AND expires_at > now() - make_interval(days => $3)
+                       AND greatest(expires_at - make_interval(days => $2), created_at) <= now()"
+                ),
+                &[&workspace, &KEY_NOTICE_DAYS, &KEY_EXPIRED_DAYS],
+            )
+            .map_err(|e| db_error("activity", &e))?;
+        let now = Utc::now();
+        let mut out = Vec::new();
+        for r in &rows {
+            let (id, name): (String, String) = (r.get(0), r.get(1));
+            let (created, expires): (DateTime<Utc>, DateTime<Utc>) = (r.get(2), r.get(3));
+            if expires <= now {
+                out.push((
+                    expires,
+                    json!({
+                        "kind": "key_expired", "level": "error", "at": expires.to_rfc3339(),
+                        "text": format!("API key {name} expired; anything using it is refused. Make a new key and replace it"),
+                        "key": id, "name": name, "expires_at": expires.to_rfc3339(),
+                    }),
+                ));
+            } else {
+                let at =
+                    (expires - chrono::Duration::days(i64::from(KEY_NOTICE_DAYS))).max(created);
+                let days = (expires - now).num_days();
+                out.push((
+                    at,
+                    json!({
+                        "kind": "key_expiring", "level": "warning", "at": at.to_rfc3339(),
+                        "text": format!(
+                            "API key {name} expires {}; make a new key and replace it before then",
+                            if days < 1 { "within a day".to_owned() } else { format!("in {days} day(s)") }
+                        ),
+                        "key": id, "name": name, "expires_at": expires.to_rfc3339(),
+                    }),
+                ));
+            }
+        }
+        Ok(out)
     }
 
     /// The newest activity first, at most `limit` items.
@@ -191,6 +249,7 @@ impl Control {
 
         items.extend(self.freshness_items(workspace)?);
         items.extend(self.agent_items(&s, workspace)?);
+        items.extend(self.key_items(&s, workspace)?);
 
         items.sort_by_key(|i| std::cmp::Reverse(i.0));
         items.truncate(limit);
