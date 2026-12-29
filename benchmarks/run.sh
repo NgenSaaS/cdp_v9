@@ -10,9 +10,12 @@
 # tools are never installed or assumed: a row for a tool that did not run is
 # "not run", not a guess.
 #
-# Output: benchmarks/results/<timestamp>.json and a table on stdout. Copy the
-# machine, tool versions and the numbers into docs/BENCHMARKS.md when you
-# publish a run.
+# BENCH_REPEAT=n loads each size n times (default 1); every load is recorded.
+#
+# Output: benchmarks/results/<timestamp>.json (each load) and
+# <timestamp>.machine.json (CPU, memory, PostgreSQL, tool versions, commit), and
+# a table on stdout. Copy the machine, tool versions and the numbers into
+# docs/BENCHMARKS.md when you publish a run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${BENCH_PG_URL:?set BENCH_PG_URL, e.g. postgres://platform:platform@localhost:55432/platform_test}"
@@ -30,6 +33,43 @@ if cur.description: print(cur.fetchone()[0])
 P
 }
 now() { python3 -c 'import time;print(time.time())'; }
+REPEAT="${BENCH_REPEAT:-1}"
+# What the numbers were measured on.
+python3 - "${OUT%.json}.machine.json" "$CLI" "$BENCH_PG_URL" <<'P'
+import json, os, platform, subprocess, sys
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout.strip()
+    except Exception:
+        return None
+cpu = None
+try:
+    for line in open("/proc/cpuinfo"):
+        if line.startswith("model name"):
+            cpu = line.split(":", 1)[1].strip(); break
+except OSError:
+    pass
+mem = None
+try:
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemTotal"):
+            mem = line.split(":", 1)[1].strip(); break
+except OSError:
+    pass
+import psycopg2
+c = psycopg2.connect(sys.argv[3]); cur = c.cursor()
+cur.execute("select version()"); pg = cur.fetchone()[0]
+settings = {}
+for name in ("shared_buffers", "synchronous_commit", "wal_level", "max_wal_size", "fsync"):
+    cur.execute("select current_setting(%s)", (name,)); settings[name] = cur.fetchone()[0]
+json.dump({
+    "cpu": cpu, "cpus": os.cpu_count(), "memory": mem, "os": platform.platform(),
+    "postgresql": pg, "postgresql_settings": settings,
+    "cdp": run(sys.argv[2], "--version"), "sling": run("sling", "--version"),
+    "commit": os.environ.get("GITHUB_SHA") or run("git", "rev-parse", "HEAD"),
+    "runner": os.environ.get("RUNNER_NAME"), "repeat": int(os.environ.get("BENCH_REPEAT", "1")),
+}, open(sys.argv[1], "w"), indent=2)
+P
 echo '[' > "$OUT"; first=1
 record() { # tool rows seconds count
   [ $first = 1 ] || echo ',' >> "$OUT"; first=0
@@ -45,6 +85,7 @@ with open(sys.argv[1], "w") as f:
     for i in range(int(sys.argv[2])):
         f.write(f"{i},name{i % 1000},{random.randint(0, 100000) / 100:.2f},{'A' if i % 3 else 'B'}\n")
 P
+  for _ in $(seq 1 "$REPEAT"); do
   SQL "drop table if exists bench_cdp" >/dev/null
   SQL "create table bench_cdp (id text, name text, amount text, status text)" >/dev/null
   cat > "$WORK/p.yaml" <<Y
@@ -70,6 +111,7 @@ Y
   if [ "${BENCH_FAUCET:-0}" = 1 ] && command -v faucet-stream >/dev/null; then
     echo "faucet-stream: its command line is not wired in this script; add it here with the vendor's documented invocation" >&2
   fi
+  done
 done
 echo ']' >> "$OUT"
-echo "wrote $OUT"
+echo "wrote $OUT and ${OUT%.json}.machine.json"
