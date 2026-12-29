@@ -47,7 +47,10 @@ jobs:
           BENCH_PG_URL: postgres://platform:platform@localhost:55432/platform_test
           BENCH_SLING: "1"
           BENCH_REPEAT: "3"
-        run: benchmarks/run.sh 1000000 10000000 | tee /tmp/bench.txt
+        run: |
+          benchmarks/run.sh 1000000 10000000 | tee /tmp/bench.txt
+          # In the log too, so the numbers and their machine can be read from the run.
+          cat benchmarks/results/*.machine.json
       - name: Summary
         run: |
           {
