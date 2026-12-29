@@ -424,9 +424,10 @@ mod database {
             };
             let (status, _) = call(&app, &method, &uri, body, None).await;
             if route.permission == pipeline_cli::auth::Permission::Public {
-                if route.path == "/v1/agent/enrol" {
-                    // Public to the guard because its own bearer token, an enrolment token, is
-                    // the proof: with none, the answer is 401 from the handler.
+                if route.path == "/v1/agent/enrol" || route.path.starts_with("/scim/v2/") {
+                    // Public to the guard because its own bearer token is the proof (an
+                    // enrolment token; a client's SCIM token, E39-6): with none, the answer is
+                    // 401 from the handler.
                     assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
                     continue;
                 }
