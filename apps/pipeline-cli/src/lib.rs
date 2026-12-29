@@ -168,6 +168,7 @@ pub mod login;
 pub mod mapping;
 pub mod metrics;
 pub mod migration;
+pub mod net;
 pub mod notify;
 pub mod openlineage;
 pub mod product;

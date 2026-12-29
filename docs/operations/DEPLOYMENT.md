@@ -312,6 +312,23 @@ Only the agent calls out, so no port needs to be opened into the customer's netw
 4. Revoke with `DELETE /v1/agents/<name>`; refused while a pipeline is set to run on it. A
    suspended or archived customer's agents are refused.
 
+**Behind a proxy (E39-9).** The agent, `pipeline-cli remote`, `remote login` and `run --report`
+use the customer's HTTP proxy: `CDP_PROXY` if set, else `HTTPS_PROXY` (or `https_proxy`) for an
+https platform, `HTTP_PROXY` for http, then `ALL_PROXY`. `NO_PROXY` lists hosts reached directly
+(`example.com` also covers its subdomains; `*` means all). The usual variables never apply to this
+machine's own addresses; `CDP_PROXY` does. `CDP_PROXY=none` turns the proxy off. Only `http://`
+proxies are supported: the agent asks the proxy for a CONNECT tunnel, so TLS runs from the agent to
+the platform and the proxy sees only the host name. Proxy credentials go in the address
+(`http://user:password@proxy.corp:3128`, sent as basic proxy authorization; never printed); keep
+them in the service's environment file, not on a command line. A proxy that inspects TLS needs its
+certificate authority in the machine's trust store (on Linux, `SSL_CERT_FILE` can point at a
+bundle that holds it). A malformed proxy setting stops the agent with PLAT-NET-001, which names the
+variable but not its value.
+
+**Windows.** The agent and the command line are built and tested on Windows in CI (`windows`
+workflow): the agent integration tests run there against PostgreSQL. A token file's permissions
+are not narrowed on Windows; keep it in a folder only the service account can read.
+
 **Enrolling instead of copying a token (E36-25).** A long-lived token copied by hand is the weak
 point, so an admin can hand over a one-time enrolment instead: console **Where it runs**, "Enrol a
 new agent", or `POST /v1/agents/enrolments?workspace=<customer>` with

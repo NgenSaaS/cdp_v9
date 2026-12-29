@@ -5905,7 +5905,7 @@ fn relay_vector_writer(url: Option<&str>, token: &str) -> Value {
         return json!({"configured": false});
     };
     let down = |reason: &str| json!({"configured": true, "reachable": false, "reason": reason});
-    let call = ureq::AgentBuilder::new()
+    let call = connectors::http::builder()
         .timeout(std::time::Duration::from_secs(5))
         .redirects(0)
         .build()

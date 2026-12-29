@@ -126,7 +126,7 @@ impl Chroma {
             distance: c.distance,
             space: c.space(),
             token,
-            agent: ureq::AgentBuilder::new()
+            agent: crate::http_builder()
                 .timeout(Duration::from_secs(60))
                 .redirects(0)
                 .build(),

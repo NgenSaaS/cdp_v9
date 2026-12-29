@@ -19,8 +19,8 @@
 //!   Upserts need a native connector, or a `MERGE` run by the database.
 use crate::pg::SinkReport;
 use arrow_odbc::odbc_api::{
-    self, ColumnDescription, Connection, ConnectionOptions, DataType as Odbc, IntoParameter,
-    OwnedCursor, ResultSetMetadata, parameter::WithDataType,
+    self, ColumnDescription, Connection, ConnectionOptions, DataType as Odbc, OwnedCursor,
+    ResultSetMetadata, parameter::WithDataType,
 };
 use arrow_odbc::{OdbcReaderBuilder, OdbcWriter};
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
@@ -353,14 +353,22 @@ fn incremental_clause(
         let value = look_back(&after, incremental.get("lookback"))?;
         // The driver converts the text with the column's SQL type, in the
         // ODBC canonical format, whatever the session locale.
-        bound.push(WithDataType::new(value.into_parameter(), chosen[index].1));
+        // Narrow text on every platform (on Windows `into_parameter` gives wide text): the value
+        // is ASCII, a timestamp or number in the ODBC canonical format.
+        bound.push(WithDataType::new(
+            odbc_api::parameter::VarCharBox::from_string(value),
+            chosen[index].1,
+        ));
         let _ = write!(sql, " WHERE {} > ?", quote_with(quote, column));
     }
     let (from, to) = crate::files::range(incremental)?;
     for (value, operator) in [(from, ">="), (to, "<")] {
         if let Some(value) = value {
             let joiner = if bound.is_empty() { " WHERE" } else { " AND" };
-            bound.push(WithDataType::new(value.into_parameter(), chosen[index].1));
+            bound.push(WithDataType::new(
+                odbc_api::parameter::VarCharBox::from_string(value),
+                chosen[index].1,
+            ));
             let _ = write!(sql, "{joiner} {} {operator} ?", quote_with(quote, column));
         }
     }

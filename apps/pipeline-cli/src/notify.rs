@@ -69,7 +69,7 @@ pub fn approval_requested(kind: &str, workspace: &str, id: i64, requested_by: &s
     let Some(url) = target() else { return };
     let body = message(kind, workspace, id, requested_by);
     std::thread::spawn(move || {
-        let agent = ureq::AgentBuilder::new()
+        let agent = connectors::http::builder()
             .timeout(Duration::from_secs(5))
             .build();
         if let Err(e) = agent
@@ -191,7 +191,7 @@ fn why(e: ureq::Error) -> String {
 /// Why it was not delivered.
 pub fn send_activity_webhook(workspace: &str, items: &[Value]) -> Result<(), String> {
     let url = web_address(ACTIVITY_WEBHOOK_ENV).ok_or("the webhook address is not usable")?;
-    ureq::AgentBuilder::new()
+    connectors::http::builder()
         .timeout(Duration::from_secs(10))
         .build()
         .post(&url)
